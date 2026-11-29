@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  signer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Go container
+        run: docker build -t lute-airgap-go signer
+      - name: Formatting
+        run: test -z "$(signer/go.sh run cmd/gofmt -l . | tee /dev/stderr)"
+      - run: signer/go.sh vet ./...
+      - run: signer/go.sh test ./...
+      - run: signer/build.sh
+
+  image:
+    # Builds the test image and boots it in QEMU. Slow, so only where it
+    # can have changed.
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'image')
+    needs: signer
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow the build container to use KVM
+        run: sudo chmod 666 /dev/kvm || true
+      - run: os/build.sh test

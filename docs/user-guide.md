@@ -1,0 +1,156 @@
+---
+title: Use it
+layout: page
+---
+
+This page starts at the Lute Airgap welcome screen. If you are not there
+yet, [make the stick](make-the-stick.md) first.
+
+## 1. Choose a passphrase
+
+The first time, you are asked for a passphrase. It locks the keys on the
+stick, and you will type it at every start.
+
+- Use several unrelated words, such as four or five picked at random. Long
+  and typeable beats short and clever.
+- It protects you if the stick is lost or stolen.
+- It is **not** your backup. If you forget it, you recover each account from
+  its recovery phrase (next step).
+
+## 2. Create an account
+
+Choose **Create a new account**.
+
+1. **Pick the kind of key.** _Falcon-1024_ is the post-quantum option.
+   _Ed25519_ is the classic Algorand account with the lowest fees.
+2. **Write down the 25 words**, in order, with their numbers, and note the
+   kind of key next to them. This paper is the account. Anyone who reads it
+   can take the funds; if you lose both it and the stick, the funds are
+   gone.
+   - Do not photograph it.
+   - Do not type it into a phone or an online computer.
+   - Keep it somewhere safe from fire, water and other people.
+3. **Check your copy.** You are asked for three of the words.
+4. **Name the account**, for example _Savings_.
+
+## 3. Tell Lute about the account
+
+Lute needs the account's public address to show its balance and prepare
+transactions. The address is not secret.
+
+On the offline computer:
+
+1. Plug in the **transfer stick**.
+2. Choose **Accounts**, then **Send accounts to Lute**.
+3. Wait for the message that the stick is safely ejected, then unplug it.
+
+On your everyday computer:
+
+1. Plug in the transfer stick.
+2. In Lute, choose **Add account**, then **Airgap account**.
+3. Choose the file `accounts.json` in the `lute-airgap` folder on the stick.
+4. Compare each address with the one on the offline screen
+   (**Accounts** in the main menu), then choose **Add**.
+
+The account now appears in Lute, marked _Airgap_. You can receive funds
+to it straight away.
+
+## 4. Sign a transaction
+
+**In Lute**, on your everyday computer:
+
+1. Start the transaction as usual from your Airgap account and review it.
+2. When you choose **Sign**, Lute shows three steps. Choose **Download
+   request** and save the file into the `lute-airgap` folder on the transfer
+   stick. Its name ends in `.unsigned.json`.
+3. Leave Lute open on that screen and eject the stick.
+
+**On the offline computer** (start it from the key stick and unlock it if
+it is not already running):
+
+1. Plug in the transfer stick and choose **Sign transactions**.
+2. **Read every screen.** This screen, not the online one, shows what you are
+   really signing: who receives what, on which network, for what fee.
+   Anything unusual is marked with a red warning. If a warning surprises
+   you, press Esc.
+3. Give your decision on the last screen. What it asks for depends on the
+   request:
+
+   - **Enter to sign**: nothing is unusual about the request. Press Enter.
+   - **Type yes to sign**: the request raised a warning. Be sure you
+     understand and intend it, then type `yes` and press Enter.
+   - **To sign, type this code**: Lute Airgap cannot be sure the typing
+     comes from you, and asks for the six digits shown on the screen.
+     [Staying safe](safety.md#the-code) explains when and why.
+
+   Esc always rejects, and nothing is signed.
+
+4. Wait for the message that the stick is safely ejected, then unplug it.
+
+**Back in Lute:**
+
+1. Plug in the transfer stick.
+2. Choose **Choose signed file** and pick the file ending in
+   `.signed.json`.
+3. Lute sends the transaction.
+
+A request is only valid for a limited time, about 45 minutes; Lute shows
+how long. If it runs out, cancel and start again. Nothing is lost.
+
+### Clearing old requests
+
+Once the transaction is sent, its two files on the transfer stick are of
+no further use. Delete them, either on the everyday computer or on the
+offline one: when the stick holds signed requests, **Sign transactions**
+offers to **Delete the signed requests**. [Staying safe](safety.md)
+explains why it matters.
+
+## 5. When you are done
+
+Choose **Power off**, then unplug the key stick and store it. Nothing is
+left behind on the offline computer.
+
+If you leave it for 5 minutes without pressing a key, Lute Airgap locks
+itself and asks for the passphrase again. You can also choose **Lock** in
+the main menu.
+
+## Restoring an account
+
+If the key stick is lost, damaged or you forget the passphrase, make a new
+key stick, then choose **Restore an account** and type the 25 words. Pick
+the same kind of key the account was created with: the same words give a
+different address for each kind, and the screen shows the address so you
+can check.
+
+A recovery phrase also works in Lute itself (Add account, then _Falcon25
+account_ or _Algo25 account_, Import). Doing that puts the key on an online
+computer, which is exactly what Lute Airgap exists to avoid; treat it as a
+last resort.
+
+## Updating
+
+Lute Airgap updates itself from the transfer stick, and keeps your accounts
+and passphrase.
+
+1. From the [releases page](https://github.com/GalaxyPay/lute-airgap/releases),
+   download both update files for the new version:
+   `lute-airgap-update-<version>.efi` and the file of the same name ending in
+   `.minisig`, which is its signature.
+2. Save both into the `lute-airgap` folder on the transfer stick.
+3. On the offline computer, choose **Device**, then **Update Lute Airgap**.
+4. It checks the signature. If the update is genuine and newer, it shows
+   the version; choose **Install update**. Do not unplug anything until it
+   says it is done.
+5. It restarts into the new version. Unlock as usual.
+
+Lute Airgap installs only updates signed by the Lute Airgap release key, so
+a file changed on your everyday computer is refused. Delete the update files
+from the transfer stick afterwards.
+
+Do not write a new image over your key stick to update it: that erases the
+keys on it.
+
+## Text size
+
+Press **F2** on any screen to change the text size. The choice is
+remembered on the stick.

@@ -1,0 +1,205 @@
+# Lute Airgap
+
+A USB stick that turns any PC into an offline signing device for
+[Lute](https://lute.app), the Algorand wallet. Keys, including post-quantum
+Falcon-1024 keys that hardware wallets do not yet support, are created and
+kept on a computer with no way to reach a network; only signatures leave it.
+
+This README is for developers. **If you want to use Lute Airgap, read the
+[user documentation](https://galaxypay.github.io/lute-airgap/)** (source in
+[docs/](docs/)).
+
+## How it fits together
+
+```text
+  Online computer                               Offline computer
+  running Lute                                  booted from the Lute Airgap stick
+
+  build transaction  ── request file ──▶  review on screen, sign
+                        (transfer stick)
+  send to network    ◀── signed file ───  keys never leave
+```
+
+- **The image** is a Linux kernel with its root filesystem linked in, placed
+  on a FAT32 EFI partition as `EFI/BOOT/BOOTX64.EFI`, plus a small ext4
+  partition (`LUTEKEYS`) for the encrypted keystore. It boots on 64-bit
+  UEFI PCs with Secure Boot off.
+- **The kernel** is built with `CONFIG_NET` off, so it has no networking
+  code and cannot create a socket of any kind. It has no network, radio,
+  SATA, NVMe or SD drivers, no loadable modules, no swap and no core dumps.
+  The build refuses to produce an image if the resolved configuration says
+  otherwise ([post-build.sh](os/external/board/lute-airgap/post-build.sh)).
+- **Userspace** is BusyBox for start-up and one statically linked program,
+  the signer. There is no interpreter, package manager or shell prompt.
+- **The signer** is a full-screen terminal program in Go. It checks the
+  airgap at every start, keeps keys under Argon2id and AES-256-GCM, decodes
+  and explains every transaction before signing, and mounts the transfer
+  stick itself through system calls.
+- **Lute** adds an "Airgap" account type that holds only an address,
+  downloads a request file and waits for the signed file to be uploaded.
+
+The threat model, each defense with the file that implements it, and the
+known limits are in the [security model](technical/security-model.md). The
+files exchanged with Lute are specified in
+[file-format.md](technical/file-format.md).
+
+## Repository layout
+
+| Path                     | What                                                            |
+| ------------------------ | --------------------------------------------------------------- |
+| [signer/](signer/)       | The signer (Go).                                                |
+| [os/](os/)               | The bootable image: a Buildroot external tree, built in Docker. |
+| [technical/](technical/) | Security model and file format.                                 |
+| [docs/](docs/)           | User documentation, published with GitHub Pages.                |
+
+Inside `signer/internal/`:
+
+| Package    | What                                                                   |
+| ---------- | ---------------------------------------------------------------------- |
+| `app`      | The screens and their order. Driven end to end by a scripted terminal. |
+| `tui`      | Full-screen widgets, key parsing, console font switching.              |
+| `platform` | Appliance or development machine: airgap check, mounting, keyboards.   |
+| `keys`     | Mnemonics, derivation and signing for Falcon-1024 and Ed25519.         |
+| `keystore` | The encrypted key file.                                                |
+| `entropy`  | Seed generation: kernel generator plus key-press timings.              |
+| `review`   | Turns a request into what the user reads, with warnings.               |
+| `format`   | The request, signed and accounts files.                                |
+| `release`  | Release signatures (minisign format) and update checks.                |
+| `interop`  | Golden files shared with Lute's test suite.                            |
+
+## Supported keys
+
+| Type                        | In Lute  | Mnemonic |
+| --------------------------- | -------- | -------- |
+| Falcon-1024 (deterministic) | Falcon25 | 25 words |
+| Ed25519                     | Algo25   | 25 words |
+
+The signer uses the official
+[Algorand Go SDK](https://github.com/algorand/go-algorand-sdk), which links
+the reference Falcon implementation,
+[algorand/falcon](https://github.com/algorand/falcon). Lute uses the
+JavaScript SDK and a WebAssembly build of the same Falcon code. Two tests
+hold the two together:
+
+- fixed vectors: one seed must give the same recovery phrase, Falcon address
+  and Ed25519 address on both sides
+  ([keys_test.go](signer/internal/keys/keys_test.go));
+- a round trip: a request written by Lute is signed by the signer, and
+  Lute's test suite verifies the signatures it wrote
+  ([interop_test.go](signer/internal/interop/interop_test.go)). Its header
+  says how to regenerate the fixtures when the format changes.
+
+## Building
+
+Requires only Docker. On Windows, run the scripts from Git Bash or WSL.
+
+```sh
+# Test and build the signer (Go runs inside a container):
+signer/go.sh vet ./...
+signer/go.sh test ./...
+signer/build.sh             # -> signer/dist/lute-airgap-signer (static, ~7 MB)
+
+# The bootable image:
+os/build.sh                 # -> os/output/lute-airgap.img
+os/build.sh test            # test image, booted and driven in QEMU
+os/build.sh shell           # a shell in the build container
+```
+
+The first image build downloads and compiles a kernel and takes 15 to 30
+minutes; later builds take a minute or two. Build state is kept in the
+`lute-airgap-build` Docker volume.
+
+`os/build.sh test` builds a variant that also shows the signer on the
+serial port and also trusts a test release key
+([os/test/release-test.pub](os/test/release-test.pub), whose secret half is
+committed on purpose). It boots the image three times in QEMU with a network
+card attached and drives it through first run, account creation, export,
+unlock, signing, installing an update signed with the test key, and starting
+the updated stick ([boot_test.py](os/test/boot_test.py)). Release images
+have no serial console, and the image build refuses to make one whose signer
+trusts the test key.
+
+### Running the signer without the stick
+
+`signer/dist/lute-airgap-signer` runs in any Linux terminal. Without
+`LUTE_AIRGAP_APPLIANCE=1` it starts in development mode, says so on every
+screen, and keeps its keys and a stand-in transfer stick under `.dev/` (or
+`$LUTE_AIRGAP_DEV_DIR`). Text size (F2) can only be changed on a Linux virtual
+console.
+
+### Writing the image
+
+Write `os/output/lute-airgap.img` to a USB stick with
+[balenaEtcher](https://etcher.balena.io/) or `dd`.
+
+## Releasing
+
+Set `signer/VERSION`, then push a tag `v<version>`.
+[release.yml](.github/workflows/release.yml) runs the boot test, builds the
+release image, signs it, and attaches to a draft release:
+
+| File                                        | What                                     |
+| ------------------------------------------- | ---------------------------------------- |
+| `lute-airgap.img` (+ `.minisig`, `.sha256`) | The stick image, for a new stick.        |
+| `lute-airgap-update-<v>.efi` (+ `.minisig`) | The system file, installed by an update. |
+
+### Release signatures
+
+Signatures are [minisign](https://jedisct1.github.io/minisign/)'s (Ed25519
+over BLAKE2b-512), so users can check a download with the standard tool:
+
+```sh
+minisign -Vm lute-airgap.img -p release/lute-airgap.pub
+```
+
+The trusted comment, which the signature covers, names the file's kind and
+version (`lute-airgap-image 0.4.0`, `lute-airgap-update 0.4.0`), so an
+image signature cannot pass as an update or another version.
+
+The public keys in `release/*.pub` are built into the signer
+([signer/build.sh](signer/build.sh)). The device installs an update only if
+it is signed by one of them and is newer than the running version, and
+writes the bytes it checked, not a second read of the file
+([update.go](signer/internal/app/update.go)). The new system file is
+written beside the old one, read back, and renamed over it, so a failed
+update leaves the old system in place. The keys partition is never touched,
+so a new version must keep reading the keystore format of every earlier
+one.
+
+Setting up the key, once:
+
+```sh
+signer/release-tool.sh keygen -public release/lute-airgap.pub -secret ../lute-airgap-release.key
+```
+
+Commit `release/lute-airgap.pub`. Put the whole secret key file in the
+repository secret `LUTE_AIRGAP_SIGNING_KEY`, used only by the `release`
+environment (add required reviewers there), keep an offline backup, and
+delete other copies. The secret is not password protected, because the
+workflow must use it unattended.
+
+To replace the key, add the new public key beside the old one in
+`release/`, and publish a release signed with the old key. Every stick that
+installs it then trusts both, and later releases can be signed with the new
+key alone. If the old key leaks, sticks still on older versions trust it,
+so tell users to make new sticks from the new image.
+
+## Documentation site
+
+`docs/` is plain Markdown with a small Jekyll configuration, served by
+GitHub Pages from the `/docs` folder of the default branch (Settings >
+Pages > Deploy from a branch). It is written for people who will use the
+stick, not build it: keep source links and jargon out of it and put
+technical material in `technical/`.
+
+## Status
+
+Early. The signer and the Lute integration are covered by automated tests,
+and the image by a QEMU boot test, but nothing here has had an independent
+security review and the image has not been tried on a wide range of real
+hardware. Known gaps are listed in the
+[security model](technical/security-model.md#limits).
+
+## License
+
+[AGPL-3.0](LICENSE.md), the same as Lute.

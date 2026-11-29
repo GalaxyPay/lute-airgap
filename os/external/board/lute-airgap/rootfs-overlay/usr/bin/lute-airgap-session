@@ -1,0 +1,23 @@
+#!/bin/sh
+# Started by init on the console, and again whenever the signer exits.
+export LUTE_AIRGAP_APPLIANCE=1
+export HOME=/root
+export TERM=linux
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd /
+
+# UTF-8 console.
+printf '\033%%G'
+
+/usr/bin/lute-airgap-signer
+status=$?
+
+# Exit 0 means the user chose to power off, and the signer is doing so.
+# Anything else is a crash: say so and let init start a fresh session.
+if [ "$status" -ne 0 ]; then
+	echo
+	echo "The signer stopped unexpectedly (code $status). Restarting..."
+	sleep 5
+else
+	sleep 30
+fi

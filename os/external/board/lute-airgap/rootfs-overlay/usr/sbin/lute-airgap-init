@@ -1,0 +1,19 @@
+#!/bin/sh
+# Finds the key partition of this stick by label and mounts it at /data. The
+# signer reports a clear error if /data is not mounted, so this only tries.
+
+# A USB stick can take a few seconds to appear after the kernel starts.
+dev=""
+i=0
+while [ "$i" -lt 40 ]; do
+	dev=$(findfs LABEL=LUTEKEYS 2>/dev/null) && [ -n "$dev" ] && break
+	dev=""
+	sleep 0.5
+	i=$((i + 1))
+done
+
+if [ -n "$dev" ]; then
+	mount -t ext4 -o rw,noatime,nosuid,nodev,noexec "$dev" /data &&
+		chmod 0700 /data
+fi
+exit 0

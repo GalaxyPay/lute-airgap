@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.dev/
+os/output/
+os/dl/
+*.img
+*.img.xz
+coverage/

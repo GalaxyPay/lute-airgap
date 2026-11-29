@@ -1,0 +1,1223 @@
+// Package app is the screens and the order they come in. All input and
+// output goes through tui.UI and platform.Platform, so the whole program can
+// be driven by a scripted terminal.
+package app
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/GalaxyPay/lute-airgap/signer/internal/entropy"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/platform"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/release"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/tui"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/wordlist"
+)
+
+// Version is set at build time.
+var Version = "dev"
+
+// Exit says how a session ended.
+type Exit int
+
+const (
+	Quit Exit = iota
+	Poweroff
+	// Restart follows an installed update.
+	Restart
+	lock
+)
+
+// idleLock is how long the device waits for a key before locking.
+const idleLock = 5 * time.Minute
+
+// phraseIdleLock is the limit while a new recovery phrase is on screen:
+// writing 25 words by hand can take longer than idleLock, and the key is not
+// saved until the phrase has been checked, so locking would discard it.
+const phraseIdleLock = 15 * time.Minute
+
+// Options adjust the app for tests; the appliance uses the zero value.
+type Options struct {
+	// KDF overrides the keystore cost. Tests lower it.
+	KDF *keystore.KDF
+	// ReleaseKeys overrides the keys an update must be signed with. Tests
+	// use their own.
+	ReleaseKeys []release.PublicKey
+}
+
+type app struct {
+	ui       *tui.UI
+	platform platform.Platform
+	kdf      keystore.KDF
+	air      platform.AirgapReport
+	ks       *keystore.Keystore
+	// timings records when each key of this session arrived; it is mixed
+	// into every new key.
+	timings *entropy.KeyTimings
+	// dir is where the keystore and settings live; "" until it is known.
+	dir string
+	// releaseKeys are the keys an update must be signed with.
+	releaseKeys []release.PublicKey
+	// idled is set when the session locked itself, for the unlock screen
+	// to say why.
+	idled bool
+}
+
+// Run shows the signer on term until the user leaves.
+func Run(term tui.Terminal, p platform.Platform, opts Options) (Exit, error) {
+	return newApp(term, p, opts).start()
+}
+
+func newApp(term tui.Terminal, p platform.Platform, opts Options) *app {
+	a := &app{platform: p, kdf: keystore.DefaultKDF, air: p.Airgap(), timings: entropy.NewKeyTimings()}
+	if opts.KDF != nil {
+		a.kdf = *opts.KDF
+	}
+	a.releaseKeys = release.Keys()
+	if opts.ReleaseKeys != nil {
+		a.releaseKeys = opts.ReleaseKeys
+	}
+	a.ui = &tui.UI{
+		Term: term,
+		Status: func() tui.Status {
+			switch {
+			case a.air.OK:
+				return tui.Status{Text: "AIRGAP VERIFIED", OK: true}
+			case p.Appliance():
+				return tui.Status{Text: "NETWORK DETECTED"}
+			}
+			return tui.Status{Text: "DEV MODE - NOT AIRGAPPED"}
+		},
+		OnKey: func(k tui.Key) { a.timings.Add(k.Time) },
+		OnTextSize: func(name string) {
+			if a.dir != "" {
+				// A preference that fails to save is not worth a screen.
+				_ = saveSettings(a.dir, settings{TextSize: name})
+			}
+		},
+	}
+	return a
+}
+
+// start runs the screens, turning a vanished terminal into an error.
+func (a *app) start() (exit Exit, err error) {
+	defer func() {
+		if a.ks != nil {
+			a.ks.Lock()
+		}
+		if r := recover(); r != nil {
+			closed, ok := r.(tui.Closed)
+			if !ok {
+				panic(r)
+			}
+			exit, err = Quit, closed.Err
+		}
+	}()
+	return a.run(), nil
+}
+
+func (a *app) leave() Exit {
+	if a.platform.Appliance() {
+		return Poweroff
+	}
+	return Quit
+}
+
+func (a *app) run() Exit {
+	ui := a.ui
+	// Before the first screen, so that even an error is readable.
+	dir, err := a.platform.DataDir()
+	if err == nil {
+		a.dir = dir
+		ui.InitTextSize(loadSettings(dir).TextSize)
+	} else {
+		ui.InitTextSize("")
+	}
+	if a.platform.Appliance() && !a.air.OK {
+		// The one promise this system makes has failed; holding keys in
+		// memory here would be worse than refusing to start.
+		intro := ui.Para("Lute Airgap found working network hardware, which should be impossible on this system. It will not open your keys.", tui.Red)
+		intro = append(intro, "")
+		for _, f := range a.air.Findings {
+			intro = append(intro, ui.Para("- "+f, nil)...)
+		}
+		intro = append(intro, "")
+		intro = append(intro, ui.Para("The stick may have been tampered with. Do not use it. Create a new one from the official image on a computer you trust.", nil)...)
+		tui.Menu(ui, "This computer is not airgapped",
+			[]tui.MenuItem[bool]{{Label: "Power off", Value: true}},
+			tui.MenuOpts{NoEscape: true, Intro: intro})
+		return Poweroff
+	}
+
+	if err != nil {
+		ui.Error("Key storage is unavailable", err)
+		return Poweroff
+	}
+
+	for {
+		var opened bool
+		if keystore.Exists(dir) {
+			opened = a.unlock(dir)
+		} else {
+			opened = a.setup(dir)
+		}
+		if !opened {
+			return a.leave()
+		}
+		// Whoever typed the passphrase is at a real keyboard.
+		a.platform.TrustKeyboards()
+		next := a.session()
+		a.ks.Lock()
+		a.ks = nil
+		if next != lock {
+			return next
+		}
+	}
+}
+
+// ----- first run and unlock ------------------------------------------------
+
+func join(parts ...[]string) []string {
+	var out []string
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+var blank = []string{""}
+
+func (a *app) setup(dir string) bool {
+	ui := a.ui
+	ui.Message("Welcome", join(
+		ui.Para("This computer is now a signing device. It has no way to reach a network, and it cannot read or write this computer's own disks.", nil),
+		blank,
+		ui.Para("Your keys are kept on this USB stick, encrypted with a passphrase you are about to choose. You will type it every time you start the stick.", nil),
+		blank,
+		ui.Para("The passphrase protects the stick if it is lost or stolen. It is NOT your backup: each account has its own 25-word recovery phrase, which you will write on paper.", nil),
+	), "")
+	pass, ok := a.newPassphrase("Choose a passphrase")
+	if !ok {
+		return false
+	}
+	ui.Busy("Setting up", "Creating the encrypted key storage...")
+	ks, err := keystore.Create(dir, pass, a.kdf)
+	if err != nil {
+		ui.Error("Key storage could not be created", err)
+		return false
+	}
+	a.ks = ks
+	ui.Message("Key storage created", ui.Para("Next, create your first account, or restore one from a recovery phrase you already have.", nil), "")
+	return true
+}
+
+func (a *app) newPassphrase(title string) (string, bool) {
+	ui := a.ui
+	for {
+		first, ok := ui.Input(title, tui.InputOpts{
+			Label:    "Passphrase",
+			Mask:     true,
+			Intro:    ui.Para("Several unrelated words make a good passphrase: long, and easy to type. If you forget it, the keys on this stick can only be recovered from their 25-word recovery phrases.", nil),
+			Validate: keystore.PassphraseProblem,
+		})
+		if !ok {
+			return "", false
+		}
+		second, ok := ui.Input(title, tui.InputOpts{Label: "Type it again", Mask: true})
+		if !ok {
+			continue
+		}
+		if first == second {
+			return first, true
+		}
+		ui.Message(title, ui.Para("The two did not match. Try again.", tui.Red), "")
+	}
+}
+
+func (a *app) unlock(dir string) bool {
+	ui := a.ui
+	var note []string
+	if a.idled {
+		note = join(blank, ui.Para("Locked after 5 minutes without a key press.", tui.Yellow))
+		a.idled = false
+	}
+	for {
+		intro := ui.Para("Type the passphrase for the keys on this stick.", nil)
+		if a.platform.Appliance() {
+			intro = append(intro, ui.Para("Esc powers off.", tui.Dim)...)
+		}
+		body := join(intro, note)
+		// The input below the text takes four lines, and the art a blank.
+		if art := banner(ui.Cols(), ui.BodyRows()-len(body)-6); art != nil {
+			body = join(art, blank, body)
+		}
+		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: body})
+		if !ok {
+			return false
+		}
+		ui.Busy("Unlock", "Checking the passphrase...")
+		ks, err := keystore.Open(dir, pass)
+		if err == nil {
+			a.ks = ks
+			return true
+		}
+		if !errors.Is(err, keystore.ErrWrongPassphrase) {
+			ui.Error("Key storage cannot be read", err)
+			return false
+		}
+		note = []string{"", tui.Red("That passphrase is not right.")}
+	}
+}
+
+// ----- main menu -----------------------------------------------------------
+
+// session runs the main menu while the keys are open. Every screen in it
+// locks after idleLock without a key press.
+func (a *app) session() (exit Exit) {
+	a.ui.Idle = idleLock
+	defer func() {
+		a.ui.Idle = 0
+		if r := recover(); r != nil {
+			if _, ok := r.(tui.Idle); !ok {
+				panic(r)
+			}
+			a.idled = true
+			exit = lock
+		}
+	}()
+	return a.mainMenu()
+}
+
+func (a *app) mainMenu() Exit {
+	ui := a.ui
+	last := ""
+	for {
+		count := len(a.ks.List())
+		var items []tui.MenuItem[string]
+		add := func(value, label, hint string) {
+			items = append(items, tui.MenuItem[string]{Label: label, Value: value, Hint: hint})
+		}
+		if count > 0 {
+			add("sign", "Sign transactions", "Review and sign a request brought over from Lute on a USB stick")
+			add("accounts", fmt.Sprintf("Accounts (%d)", count), "Your accounts, new accounts, and sending addresses to Lute")
+		} else {
+			// Until there is an account, making one is the only thing to do.
+			add("new", "Create a new account", "Generate a fresh key on this device")
+			add("restore", "Restore an account", "From a 25-word recovery phrase")
+		}
+		add("device", "Device", "Updates, passphrase and system details")
+		add("lock", "Lock", "")
+		if a.platform.Appliance() {
+			add("off", "Power off", "")
+		} else {
+			add("off", "Quit", "")
+		}
+		initial := 0
+		for i, it := range items {
+			if it.Value == last {
+				initial = i
+			}
+		}
+		choice, _ := tui.Menu(ui, "Main menu", items, tui.MenuOpts{Initial: initial, NoEscape: true})
+		last = choice
+		var err error
+		switch choice {
+		case "sign":
+			err = a.signFlow()
+		case "accounts":
+			err = a.accountsFlow()
+		case "new":
+			err = a.createFlow()
+		case "restore":
+			err = a.restoreFlow()
+		case "device":
+			var restart bool
+			restart, err = a.deviceMenu()
+			if restart {
+				return Restart
+			}
+		case "lock":
+			return lock
+		case "off":
+			return a.leave()
+		}
+		if err != nil {
+			ui.Error("Something went wrong", err)
+		}
+	}
+}
+
+// deviceMenu holds what is used rarely. restart is true once an update has
+// been installed.
+func (a *app) deviceMenu() (restart bool, err error) {
+	ui := a.ui
+	items := []tui.MenuItem[string]{
+		{Label: "Update Lute Airgap", Value: "update", Hint: "Install a newer version from the transfer stick"},
+		{Label: "Change passphrase", Value: "pass"},
+		{Label: "About this device", Value: "about"},
+	}
+	last := 0
+	for {
+		choice, ok := tui.Menu(ui, "Device", items, tui.MenuOpts{Initial: last})
+		if !ok {
+			return false, nil
+		}
+		for i, it := range items {
+			if it.Value == choice {
+				last = i
+			}
+		}
+		switch choice {
+		case "update":
+			if restart, err := a.updateFlow(); restart || err != nil {
+				return restart, err
+			}
+		case "pass":
+			if err := a.changePassphrase(); err != nil {
+				return false, err
+			}
+		case "about":
+			a.about()
+		}
+	}
+}
+
+func (a *app) about() {
+	ui := a.ui
+	paint := tui.Yellow
+	if a.air.OK {
+		paint = tui.Green
+	}
+	body := []string{"Lute Airgap signer " + Version, "", tui.Bold("Airgap")}
+	for _, f := range a.air.Findings {
+		body = append(body, ui.Para("- "+f, paint)...)
+	}
+	body = join(body, blank, []string{tui.Bold("Keys")},
+		ui.Para("Stored on this stick, encrypted with AES-256-GCM under a key derived from your passphrase with Argon2id. They are never written anywhere else.", nil),
+		blank, []string{tui.Bold("Transfer")},
+		ui.Para(fmt.Sprintf("Requests are read from, and signatures written to, the %q folder of a second USB stick. Only signatures and public addresses ever leave this device.", format.TransferDir), nil),
+		blank, []string{tui.Bold("Updates")}, ui.Para(a.trustedKeys(), nil))
+	ui.Message("About this device", body, "")
+}
+
+// trustedKeys says which release keys an update must be signed with.
+func (a *app) trustedKeys() string {
+	if len(a.releaseKeys) == 0 {
+		return "This version trusts no release key, so it cannot install updates."
+	}
+	ids := make([]string, len(a.releaseKeys))
+	for i, k := range a.releaseKeys {
+		ids[i] = k.IDString()
+	}
+	return fmt.Sprintf("Installed only when signed with the Lute Airgap release %s %s.", plural(len(ids), "key", "keys"), strings.Join(ids, ", "))
+}
+
+// ----- transfer stick ------------------------------------------------------
+
+// withTransfer runs fn with a transfer volume mounted, then flushes and
+// unmounts it whatever happened. done is false if the user gave up.
+func (a *app) withTransfer(purpose string, fn func(platform.Volume) (bool, error)) (done bool, err error) {
+	ui := a.ui
+	defer a.platform.ReleaseTransfer()
+	volumes := a.platform.MountTransfer()
+	for len(volumes) == 0 {
+		retry := ui.Confirm("Insert the transfer stick", join(
+			ui.Para(fmt.Sprintf("Plug in the USB stick you use to carry files to and from Lute (%s). It must be formatted as FAT32 or exFAT, which is how sticks are sold.", purpose), nil),
+			blank,
+			ui.Para("No such stick was found.", tui.Yellow),
+		), "Look again", "Cancel")
+		if !retry {
+			return false, nil
+		}
+		ui.Busy("Looking for the stick", "Reading USB drives...")
+		volumes = a.platform.MountTransfer()
+	}
+	volume := volumes[0]
+	if len(volumes) > 1 {
+		items := make([]tui.MenuItem[platform.Volume], len(volumes))
+		for i, v := range volumes {
+			items[i] = tui.MenuItem[platform.Volume]{Label: v.Label, Value: v}
+		}
+		pick, ok := tui.Menu(ui, "Which stick?", items, tui.MenuOpts{Intro: ui.Para("More than one drive is attached.", nil)})
+		if !ok {
+			return false, nil
+		}
+		volume = pick
+	}
+	return fn(volume)
+}
+
+func (a *app) removeNote() []string {
+	if !a.platform.Appliance() {
+		return nil
+	}
+	return a.ui.Para("The stick has been safely ejected. You can unplug it now.", tui.Bold)
+}
+
+func writeDurable(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(content); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// ----- signing -------------------------------------------------------------
+
+type request struct {
+	path, name string
+	signed     bool
+	// clean marks the menu choice that deletes the signed requests.
+	clean bool
+}
+
+func signedPathFor(unsigned string) string {
+	name := filepath.Base(unsigned)
+	stem := name[:len(name)-len(format.UnsignedSuffix)]
+	return filepath.Join(filepath.Dir(unsigned), stem+format.SignedSuffix)
+}
+
+func findRequests(volume platform.Volume) []request {
+	var found []request
+	for _, dir := range []string{filepath.Join(volume.Path, format.TransferDir), volume.Path} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), format.UnsignedSuffix) {
+				continue
+			}
+			path := filepath.Join(dir, e.Name())
+			_, err := os.Stat(signedPathFor(path))
+			found = append(found, request{path: path, name: e.Name(), signed: err == nil})
+		}
+	}
+	// Unsigned requests first: they are what the user came for.
+	sort.SliceStable(found, func(i, j int) bool { return !found[i].signed && found[j].signed })
+	return found
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func (a *app) signFlow() error {
+	ui := a.ui
+	outName, count := "", 0
+	done, err := a.withTransfer("with the request to sign", func(volume platform.Volume) (bool, error) {
+		_ = os.MkdirAll(filepath.Join(volume.Path, format.TransferDir), 0o755)
+		var pick request
+		cleaned := false
+		for {
+			requests := findRequests(volume)
+			if len(requests) == 0 {
+				if cleaned {
+					return false, nil
+				}
+				ui.Message("No requests found", join(
+					ui.Para(fmt.Sprintf("There is no signing request on %s.", volume.Label), nil),
+					blank,
+					ui.Para(fmt.Sprintf("In Lute, start the transaction from your Airgap account, choose \"Download request\", and save the file into the %q folder on the stick. Its name ends in %s.", format.TransferDir, format.UnsignedSuffix), nil),
+				), "")
+				return false, nil
+			}
+			pick = requests[0]
+			if len(requests) == 1 && !pick.signed {
+				break
+			}
+			items := make([]tui.MenuItem[request], 0, len(requests)+1)
+			var signed []request
+			for _, r := range requests {
+				item := tui.MenuItem[request]{Label: review.Printable(r.name, 70), Value: r}
+				if r.signed {
+					item.Hint = "Already signed"
+					signed = append(signed, r)
+				}
+				items = append(items, item)
+			}
+			if len(signed) > 0 {
+				items = append(items, tui.MenuItem[request]{
+					Label: fmt.Sprintf("Delete the %d signed %s from the stick", len(signed), plural(len(signed), "request", "requests")),
+					Value: request{clean: true},
+				})
+			}
+			var ok bool
+			if pick, ok = tui.Menu(ui, "Choose a request", items, tui.MenuOpts{}); !ok {
+				return false, nil
+			}
+			if !pick.clean {
+				break
+			}
+			a.deleteSigned(signed)
+			cleaned = true
+		}
+		info, err := os.Stat(pick.path)
+		if err != nil {
+			return false, err
+		}
+		if info.Size() > format.MaxFileBytes {
+			return false, fmt.Errorf("%s is too big to be a signing request", review.Printable(pick.name, 70))
+		}
+		raw, err := os.ReadFile(pick.path)
+		if err != nil {
+			return false, err
+		}
+		req, err := format.ParseUnsigned(raw)
+		if err != nil {
+			return false, err
+		}
+		own := map[string]string{}
+		for _, k := range a.ks.List() {
+			own[k.Addr] = k.Name
+		}
+		rv := review.Review(req, review.Context{Own: own})
+		if !a.reviewScreens(pick.name, rv) {
+			return false, nil
+		}
+		ui.Busy("Signing", "Signing with your keys. Falcon keys take a few seconds...")
+		stxns, err := a.sign(req, rv)
+		if err != nil {
+			return false, err
+		}
+		out := signedPathFor(pick.path)
+		if err := writeDurable(out, format.BuildSigned(req.ID, stxns)); err != nil {
+			return false, err
+		}
+		outName, count = filepath.Base(out), rv.SignCount
+		return true, nil
+	})
+	if err != nil || !done {
+		return err
+	}
+	ui.Message("Signed", join(
+		[]string{tui.Green(fmt.Sprintf("%d %s signed.", count, plural(count, "transaction", "transactions"))), ""},
+		ui.Para(fmt.Sprintf("The signatures are on the stick as %s.", outName), nil),
+		ui.Para("Take the stick back to the computer running Lute and choose that file to send the transaction.", nil),
+		blank,
+		a.removeNote(),
+	), "")
+	return nil
+}
+
+// deleteSigned removes signed requests and their signatures from the
+// transfer stick, once the user agrees. A signature that has not been sent
+// yet can be sent by whoever holds the stick until it expires, and the rest
+// is a record of the user's transactions, so neither should be carried around.
+func (a *app) deleteSigned(signed []request) {
+	ui := a.ui
+	n := len(signed)
+	if !ui.Confirm("Delete signed requests?", join(
+		ui.Para(fmt.Sprintf("This deletes %d signed %s from the transfer stick, with %s signature %s.", n, plural(n, "request", "requests"), plural(n, "its", "their"), plural(n, "file", "files")), nil),
+		blank,
+		ui.Para("Once Lute has sent a transaction, its files are of no further use. Until then, anyone holding the stick could send it, and afterwards the files are still a record of your transactions.", nil),
+		blank,
+		ui.Para("If you have not sent one of them yet, deleting it means starting that transaction again in Lute.", tui.Yellow),
+	), "Delete", "Keep them") {
+		return
+	}
+	failed := 0
+	for _, r := range signed {
+		for _, p := range []string{signedPathFor(r.path), r.path} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				failed++
+			}
+		}
+	}
+	if failed > 0 {
+		ui.Message("Not all deleted", ui.Para(fmt.Sprintf("%d %s could not be deleted. The stick may be write-protected.", failed, plural(failed, "file", "files")), tui.Yellow), "")
+		return
+	}
+	ui.Message("Deleted", ui.Para(fmt.Sprintf("%d signed %s deleted from the stick.", n, plural(n, "request", "requests")), nil), "")
+}
+
+// signCode returns six random digits.
+func signCode() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		panic(err) // the kernel generator is gone; nothing is safe
+	}
+	return fmt.Sprintf("%06d", n.Int64())
+}
+
+// reviewScreens walks the user through the whole request. It is true only
+// on an explicit yes.
+func (a *app) reviewScreens(name string, rv review.File) bool {
+	ui := a.ui
+	n := len(rv.Txns)
+	flagged := len(rv.Warnings)
+	for _, t := range rv.Txns {
+		flagged += len(t.Warnings)
+	}
+	network := rv.Network.Name
+	if !rv.Network.Known {
+		network = tui.Yellow(network)
+	}
+	fee := review.FormatAmount(rv.FeeToSign, 6) + " " + rv.Network.Unit
+	overview := []string{"Request     " + review.Printable(name, 60)}
+	if rv.Origin != "" {
+		overview = append(overview, "Made by     "+rv.Origin+" (as the file claims)")
+	}
+	overview = append(overview,
+		"Network     "+network,
+		fmt.Sprintf("Contains    %d %s", n, plural(n, "transaction", "transactions")),
+		fmt.Sprintf("To sign     %d with keys on this device", rv.SignCount),
+		"Total fee   "+fee,
+	)
+	if len(rv.Warnings) > 0 {
+		overview = append(overview, "", tui.Red("WARNINGS"))
+		for _, w := range rv.Warnings {
+			overview = append(overview, ui.Para("! "+w, tui.Red)...)
+		}
+	}
+	overview = join(overview, blank, ui.Para("What this screen shows is what will be signed, whatever the online computer displayed. Read every transaction.", nil))
+
+	if rv.SignCount == 0 {
+		overview = join(overview, blank, ui.Para("Nothing in this request can be signed by this device: none of its accounts is asked to sign.", tui.Yellow))
+		ui.Message("Nothing to sign", overview, "")
+		return false
+	}
+	if ui.Pager("Signing request", overview, tui.PagerOpts{Footer: "Enter to review the transactions, Esc to cancel"}) == tui.KeyEscape {
+		return false
+	}
+
+	for i := 0; i < n; {
+		next := "the decision"
+		if i+1 < n {
+			next = "the next transaction"
+		}
+		key := ui.Pager(
+			fmt.Sprintf("Transaction %d of %d: %s", i+1, n, rv.Txns[i].Kind),
+			a.txnLines(rv.Txns[i]),
+			tui.PagerOpts{
+				Footer:       fmt.Sprintf("Enter for %s, Left to go back, Esc to cancel", next),
+				Keys:         []tui.KeyName{tui.KeyEnter, tui.KeyRight, tui.KeyLeft, tui.KeyEscape},
+				MustReachEnd: true,
+			})
+		switch key {
+		case tui.KeyEscape:
+			return false
+		case tui.KeyLeft:
+			if i > 0 {
+				i--
+			}
+		default:
+			i++
+		}
+	}
+
+	summary := join(
+		ui.Para(fmt.Sprintf("You have reviewed %d %s on %s.", n, plural(n, "transaction", "transactions"), rv.Network.Name), nil),
+		ui.Para(fmt.Sprintf("%d will be signed. Total fee %s.", rv.SignCount, fee), nil),
+	)
+	if flagged > 0 {
+		summary = join(summary, blank, ui.Para(fmt.Sprintf("This request raised %d %s. Sign only if you understand and intend each one.", flagged, plural(flagged, "warning", "warnings")), tui.Red))
+	}
+	return a.decide(summary, flagged > 0)
+}
+
+// decide asks for the signature. How much it asks depends on what could go
+// wrong: nothing unusual needs only Enter; a request that raised warnings
+// needs the word "yes", so that it cannot be agreed to by leaning on a key;
+// and a keyboard that may not be the user's needs a code that is only on
+// the screen, which something that can type but cannot see is unable to
+// give. The last two get one try: a wrong answer rejects the request.
+func (a *app) decide(summary []string, warned bool) bool {
+	ui := a.ui
+	if reason := a.platform.KeyboardSuspect(); reason != "" {
+		code := signCode()
+		summary = join(summary, blank,
+			ui.Para(reason+" To be sure it is you who is signing, a code is needed.", tui.Yellow),
+			blank, []string{"To sign, type this code:   " + tui.Bold(code[:3]+" "+code[3:])})
+		typed, ok := ui.Input("Sign?", tui.InputOpts{Label: "Code (Esc rejects)", Intro: summary, MaxLength: 8})
+		if !ok {
+			return false
+		}
+		if strings.Join(strings.Fields(typed), "") == code {
+			return true
+		}
+		ui.Message("Not signed", ui.Para("That was not the code, so nothing was signed. Open the request again if you want to sign it.", tui.Yellow), "")
+		return false
+	}
+	if warned {
+		typed, ok := ui.Input("Sign?", tui.InputOpts{Label: "Type yes to sign (Esc rejects)", Intro: summary, MaxLength: 8})
+		if !ok {
+			return false
+		}
+		if strings.EqualFold(strings.TrimSpace(typed), "yes") {
+			return true
+		}
+		ui.Message("Not signed", ui.Para("You did not type yes, so nothing was signed. Open the request again if you want to sign it.", tui.Yellow), "")
+		return false
+	}
+	return ui.Pager("Sign?", summary, tui.PagerOpts{Footer: "Enter to sign, Esc to reject"}) == tui.KeyEnter
+}
+
+func (a *app) txnLines(t review.Txn) []string {
+	ui := a.ui
+	lines := append(ui.Para(t.Headline, tui.Bold), "")
+	switch t.Status {
+	case review.Sign:
+		lines = append(lines, tui.Green("This device will sign this transaction."))
+	case review.NoKey:
+		lines = append(lines, ui.Para("Will NOT be signed: no key on this device for its signer.", tui.Yellow)...)
+	default:
+		lines = append(lines, ui.Para("Shown for context only. It is part of the request but signed by someone else.", tui.Dim)...)
+	}
+	if t.Group != nil {
+		lines = append(lines, ui.Para(fmt.Sprintf("Part %d of %d in an atomic group: all of them happen, or none.", t.Group.Position, t.Group.Size), tui.Dim)...)
+	}
+	if len(t.Warnings) > 0 {
+		lines = append(lines, "")
+		for _, w := range t.Warnings {
+			lines = append(lines, ui.Para("! "+w, tui.Red)...)
+		}
+	}
+	lines = append(lines, "")
+	for _, f := range t.Fields {
+		if f.Address {
+			lines = append(lines, tui.Cyan(f.Label))
+			for _, l := range tui.AddressLines(f.Value, ui.Cols()-4) {
+				lines = append(lines, "    "+l)
+			}
+			continue
+		}
+		wrapped := tui.Wrap(f.Label+": "+review.Printable(f.Value, 600), ui.Cols(), "    ")
+		// The first line starts at the margin, with its label colored.
+		wrapped[0] = tui.Cyan(f.Label) + wrapped[0][4+len(f.Label):]
+		lines = append(lines, wrapped...)
+	}
+	return lines
+}
+
+func (a *app) sign(req *format.Request, rv review.File) ([][]byte, error) {
+	derived := map[string]*keys.Key{}
+	defer func() {
+		for _, k := range derived {
+			k.Dispose()
+		}
+	}()
+	out := make([][]byte, len(rv.Txns))
+	for i, t := range rv.Txns {
+		if t.Status != review.Sign {
+			continue
+		}
+		key := derived[t.Signer]
+		if key == nil {
+			meta, ok := a.ks.Get(t.Signer)
+			if !ok {
+				return nil, errors.New("No key for that address on this device")
+			}
+			seed, err := a.ks.Seed(t.Signer)
+			if err != nil {
+				return nil, err
+			}
+			key, err = keys.Derive(meta.Type, seed)
+			wipe(seed)
+			if err != nil {
+				return nil, err
+			}
+			if key.Addr != t.Signer {
+				key.Dispose()
+				return nil, errors.New("A stored key does not match its address. The key storage is damaged.")
+			}
+			derived[t.Signer] = key
+		}
+		blob, err := key.Sign(req.Items[i].Txn)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = blob
+	}
+	return out, nil
+}
+
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+// ----- accounts ------------------------------------------------------------
+
+func (a *app) addressBlock(addr string) []string {
+	lines := []string{tui.Cyan("Address")}
+	for _, l := range tui.AddressLines(addr, a.ui.Cols()-4) {
+		lines = append(lines, "    "+l)
+	}
+	return lines
+}
+
+func (a *app) accountLines(k keystore.Meta) []string {
+	return join([]string{
+		"Name   " + review.Printable(k.Name, 64),
+		"Type   " + k.Type.Label(),
+		"",
+	}, a.addressBlock(k.Addr))
+}
+
+func (a *app) accountsFlow() error {
+	ui := a.ui
+	for {
+		list := a.ks.List()
+		if len(list) == 0 {
+			return nil
+		}
+		items := make([]tui.MenuItem[string], len(list), len(list)+3)
+		for i, k := range list {
+			items[i] = tui.MenuItem[string]{
+				Label: fmt.Sprintf("%s   %s...%s", review.Printable(k.Name, 40), k.Addr[:8], k.Addr[len(k.Addr)-8:]),
+				Value: k.Addr,
+				Hint:  k.Type.Label(),
+			}
+		}
+		// After the accounts, what can be done with them. An address is
+		// never one of these values.
+		items = append(items,
+			tui.MenuItem[string]{Label: "Create a new account", Value: "+new"},
+			tui.MenuItem[string]{Label: "Restore an account", Value: "+restore"},
+			tui.MenuItem[string]{Label: "Send accounts to Lute", Value: "+export", Hint: "Writes the public addresses to the transfer stick"},
+		)
+		pick, ok := tui.Menu(ui, "Accounts", items, tui.MenuOpts{})
+		if !ok {
+			return nil
+		}
+		switch pick {
+		case "+new":
+			return a.createFlow()
+		case "+restore":
+			return a.restoreFlow()
+		case "+export":
+			return a.exportFlow()
+		}
+		if err := a.accountFlow(pick); err != nil {
+			return err
+		}
+	}
+}
+
+func (a *app) accountFlow(addr string) error {
+	ui := a.ui
+	for {
+		k, ok := a.ks.Get(addr)
+		if !ok {
+			return nil
+		}
+		action, ok := tui.Menu(ui, "Account", []tui.MenuItem[string]{
+			{Label: "Back", Value: "back"},
+			{Label: "Rename", Value: "rename"},
+			{Label: "Show recovery phrase", Value: "phrase"},
+			{Label: "Remove from this device", Value: "remove"},
+		}, tui.MenuOpts{Intro: a.accountLines(k)})
+		if !ok || action == "back" {
+			return nil
+		}
+		switch action {
+		case "rename":
+			if name, ok := a.askName(k.Name); ok {
+				if err := a.ks.Rename(addr, name); err != nil {
+					return err
+				}
+			}
+		case "phrase":
+			if !a.reauth("Show recovery phrase") {
+				continue
+			}
+			seed, err := a.ks.Seed(addr)
+			if err != nil {
+				return err
+			}
+			mn, err := keys.SeedToMnemonic(seed)
+			wipe(seed)
+			if err != nil {
+				return err
+			}
+			a.showPhrase(strings.Fields(mn), k.Type)
+		case "remove":
+			_, ok := ui.Input("Remove account", tui.InputOpts{
+				Label: "Type REMOVE to confirm, or press Esc",
+				Intro: join(a.accountLines(k), blank,
+					ui.Para("This erases the key from the stick. The account and its funds stay on the blockchain, but you will only be able to sign for it again by restoring it from its 25-word recovery phrase. If you do not have that phrase on paper, STOP.", tui.Red)),
+				MaxLength: 8,
+				Validate: func(v string) string {
+					if strings.ToUpper(strings.TrimSpace(v)) == "REMOVE" {
+						return ""
+					}
+					return "Type the word REMOVE, or press Esc"
+				},
+			})
+			if ok {
+				return a.ks.Remove(addr)
+			}
+		}
+	}
+}
+
+// reauth asks for the passphrase again before showing secrets.
+func (a *app) reauth(title string) bool {
+	ui := a.ui
+	pass, ok := ui.Input(title, tui.InputOpts{Label: "Passphrase", Mask: true, Intro: ui.Para("Type your passphrase again to continue.", nil)})
+	if !ok {
+		return false
+	}
+	ui.Busy(title, "Checking the passphrase...")
+	if a.ks.Verify(pass) {
+		return true
+	}
+	ui.Message(title, ui.Para("That passphrase is not right.", tui.Red), "")
+	return false
+}
+
+func (a *app) askName(initial string) (string, bool) {
+	name, ok := a.ui.Input("Account name", tui.InputOpts{
+		Label:     "Name",
+		Initial:   initial,
+		MaxLength: 40,
+		Intro:     a.ui.Para("A name to tell your accounts apart, such as Savings. It is also shown in Lute.", nil),
+		Validate: func(v string) string {
+			if strings.TrimSpace(v) == "" {
+				return "Give the account a name"
+			}
+			return ""
+		},
+	})
+	return strings.TrimSpace(name), ok
+}
+
+func (a *app) defaultName() string {
+	return fmt.Sprintf("Account %d", len(a.ks.List())+1)
+}
+
+func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
+	ui := a.ui
+	intro := ui.Para("What kind of key should protect this account?", nil)
+	if restoring {
+		intro = ui.Para("Which kind of account does the phrase belong to? The same 25 words give a different address for each kind, so pick the one you used when the account was created.", nil)
+	}
+	return tui.Menu(ui, title, []tui.MenuItem[keys.Type]{
+		{Label: "Falcon-1024 (post-quantum)", Value: keys.Falcon25,
+			Hint: "Designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger."},
+		{Label: "Ed25519 (classic)", Value: keys.Algo25,
+			Hint: "The standard Algorand account. Smallest fees, but not quantum-resistant."},
+	}, tui.MenuOpts{Intro: intro})
+}
+
+func (a *app) showPhrase(words []string, t keys.Type) {
+	ui := a.ui
+	ui.Message("Recovery phrase", join(
+		ui.Para("Write these 25 words on paper, in order, with their numbers. Anyone who has them controls the account; if you lose them and this stick, the account is gone.", tui.Yellow),
+		ui.Para("Do not photograph them or type them into a phone or an online computer.", nil),
+		blank,
+		ui.WordGrid(words, len(words)),
+		blank,
+		ui.Para(fmt.Sprintf("Account type: %s. Note this next to the words.", t.Label()), nil),
+	), "Enter when you have written them down")
+}
+
+func randomIndex(n int) int {
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		panic(err)
+	}
+	return int(v.Int64())
+}
+
+// quizPhrase asks for three of the words back. It is true when all are right.
+func (a *app) quizPhrase(words []string) bool {
+	ui := a.ui
+	picked := map[int]bool{}
+	for len(picked) < 3 {
+		picked[randomIndex(len(words))] = true
+	}
+	var picks []int
+	for i := range picked {
+		picks = append(picks, i)
+	}
+	sort.Ints(picks)
+	for _, i := range picks {
+		answer, ok := ui.Input("Check your copy", tui.InputOpts{
+			Label:     fmt.Sprintf("Word number %d", i+1),
+			MaxLength: 12,
+			Intro:     ui.Para("To make sure the phrase on your paper is right, type the words asked for. Esc shows the phrase again.", nil),
+		})
+		if !ok {
+			return false
+		}
+		if strings.ToLower(strings.TrimSpace(answer)) != words[i] {
+			ui.Message("Check your copy", ui.Para(fmt.Sprintf("That is not word %d. Check your paper against the screen.", i+1), tui.Red), "")
+			return false
+		}
+	}
+	return true
+}
+
+func (a *app) created(meta keystore.Meta) {
+	ui := a.ui
+	ui.Message("Account ready", join(
+		[]string{tui.Green("The key is saved on this stick."), ""},
+		a.accountLines(meta),
+		blank,
+		ui.Para("To use it, choose Accounts, then \"Send accounts to Lute\", then add an Airgap account in Lute from the file it writes.", nil),
+	), "")
+}
+
+func (a *app) createFlow() error {
+	ui := a.ui
+	t, ok := a.askType("Create a new account", false)
+	if !ok {
+		return nil
+	}
+	ui.Busy("Generating", "Generating your key...")
+	seed, err := entropy.NewSeed(a.timings, nil)
+	if err != nil {
+		return err
+	}
+	defer wipe(seed)
+	mn, err := keys.SeedToMnemonic(seed)
+	if err != nil {
+		return err
+	}
+	addr, _, err := keys.PublicInfo(t, seed)
+	if err != nil {
+		return err
+	}
+	words := strings.Fields(mn)
+	if ui.Idle > 0 {
+		ui.Idle = phraseIdleLock
+		defer func() { ui.Idle = idleLock }()
+	}
+	for {
+		a.showPhrase(words, t)
+		if a.quizPhrase(words) {
+			break
+		}
+	}
+	name, ok := a.askName(a.defaultName())
+	if !ok || name == "" {
+		name = a.defaultName()
+	}
+	ui.Busy("Saving", "Encrypting and saving the key...")
+	meta, err := a.ks.Add(t, seed, name)
+	if err != nil {
+		return err
+	}
+	if meta.Addr != addr {
+		return errors.New("Key derivation was not repeatable")
+	}
+	a.created(meta)
+	return nil
+}
+
+func (a *app) restoreFlow() error {
+	ui := a.ui
+	t, ok := a.askType("Restore an account", true)
+	if !ok {
+		return nil
+	}
+	var seed []byte
+	for seed == nil {
+		words := ui.Words("Recovery phrase", keys.MnemonicWords, wordlist.English,
+			ui.Para("Type the 25 words in order. A few letters are usually enough for each.", nil))
+		if words == nil {
+			return nil
+		}
+		var err error
+		if seed, err = keys.MnemonicToSeed(strings.Join(words, " ")); err != nil {
+			ui.Error("Recovery phrase", err)
+			seed = nil
+		}
+	}
+	defer wipe(seed)
+	ui.Busy("Restoring", "Deriving the account from the phrase...")
+	addr, _, err := keys.PublicInfo(t, seed)
+	if err != nil {
+		return err
+	}
+	if _, exists := a.ks.Get(addr); exists {
+		ui.Message("Already here", ui.Para("That account is already on this device.", nil), "")
+		return nil
+	}
+	if !ui.Confirm("Is this the account?", join(
+		[]string{"Type   " + t.Label(), ""},
+		a.addressBlock(addr),
+		blank,
+		ui.Para("If this is not the address you expected, the phrase belongs to the other kind of account. Cancel and restore it as that kind.", nil),
+	), "Yes, save it", "") {
+		return nil
+	}
+	name, ok := a.askName(a.defaultName())
+	if !ok || name == "" {
+		name = a.defaultName()
+	}
+	ui.Busy("Saving", "Encrypting and saving the key...")
+	meta, err := a.ks.Add(t, seed, name)
+	if err != nil {
+		return err
+	}
+	a.created(meta)
+	return nil
+}
+
+func (a *app) exportFlow() error {
+	ui := a.ui
+	var accounts []format.Account
+	for _, k := range a.ks.List() {
+		accounts = append(accounts, format.Account{Addr: k.Addr, Type: string(k.Type), Name: k.Name, FalconPK: k.FalconPK})
+	}
+	done, err := a.withTransfer("to receive your account list", func(volume platform.Volume) (bool, error) {
+		path := filepath.Join(volume.Path, format.TransferDir, format.AccountsFile)
+		return true, writeDurable(path, format.BuildAccounts(accounts))
+	})
+	if err != nil || !done {
+		return err
+	}
+	n := len(accounts)
+	ui.Message("Accounts written", join(
+		ui.Para(fmt.Sprintf("%d %s written to %s/%s on the stick. The file holds public addresses only: nothing in it can spend your funds.", n, plural(n, "account", "accounts"), format.TransferDir, format.AccountsFile), nil),
+		blank,
+		ui.Para("In Lute, choose Add account, then \"Airgap account\", and pick that file.", nil),
+		blank,
+		a.removeNote(),
+	), "")
+	return nil
+}
+
+func (a *app) changePassphrase() error {
+	ui := a.ui
+	if !a.reauth("Change passphrase") {
+		return nil
+	}
+	pass, ok := a.newPassphrase("New passphrase")
+	if !ok {
+		return nil
+	}
+	ui.Busy("Change passphrase", "Re-encrypting the key storage...")
+	if err := a.ks.ChangePassphrase(pass, a.kdf); err != nil {
+		return err
+	}
+	ui.Message("Change passphrase", ui.Para("The passphrase has been changed.", nil), "")
+	return nil
+}

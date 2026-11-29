@@ -1,0 +1,587 @@
+// Package review turns a request into what the person holding the keys must
+// read before signing. Nothing here trusts the file beyond the transaction
+// bytes: names and decimals supplied by the wallet are shown as claims beside
+// raw values.
+package review
+
+import (
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/algorand/go-algorand-sdk/v2/crypto"
+	"github.com/algorand/go-algorand-sdk/v2/types"
+
+	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
+)
+
+// Field is one labeled value of a transaction.
+type Field struct {
+	Label string
+	Value string
+	// Address values are rendered in full, on a line of their own.
+	Address bool
+}
+
+// Status says what this device will do with a transaction.
+type Status int
+
+const (
+	// Sign: a key on this device will sign it.
+	Sign Status = iota
+	// NoKey: it wants a signature from a key this device does not hold.
+	NoKey
+	// ContextOnly: it is included only so the group can be read.
+	ContextOnly
+)
+
+// Group is a transaction's place in its atomic group.
+type Group struct {
+	Position, Size int
+}
+
+// Txn is the review of one transaction.
+type Txn struct {
+	Index int
+	Kind  string
+	// Headline is one plain sentence saying what the transaction does.
+	Headline string
+	Fields   []Field
+	// Warnings are things that move funds or control in ways easy to miss.
+	Warnings []string
+	Status   Status
+	Signer   string
+	Group    *Group
+}
+
+// Network identifies the chain a transaction is for.
+type Network struct {
+	Name  string
+	Known bool
+	// Unit is the ticker of the native coin.
+	Unit string
+}
+
+// File is the review of a whole request.
+type File struct {
+	ID       string
+	Origin   string
+	Network  Network
+	Txns     []Txn
+	Warnings []string
+	// FeeToSign is the total fee of the transactions this device will sign,
+	// in base units.
+	FeeToSign uint64
+	SignCount int
+}
+
+type knownNetwork struct{ name, unit, id string }
+
+var networks = map[string]knownNetwork{
+	"wGHE2Pwdvd7S12BL5FaOP20EGYesN73ktiC1qzkkit8=": {"Algorand MainNet", "ALGO", "mainnet-v1.0"},
+	"SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=": {"Algorand TestNet", "ALGO", "testnet-v1.0"},
+	"mFgazF+2uRS1tMiL9dsj01hJGySEmPN28B/TjjvpVW0=": {"Algorand BetaNet", "ALGO", "betanet-v1.0"},
+	"r20fSQI8gWe/kFZziNonSPCXLwcQmH/nxROvnnueWOk=": {"Voi MainNet", "VOI", "voimain-v1.0"},
+}
+
+// localNetworks are development networks, matched by genesis id alone: every
+// LocalNet makes a new genesis hash when it is created or reset, so there is
+// no hash to record. "sandnet-v1" is the older name of the same genesis.
+var localNetworks = map[string]bool{"dockernet-v1": true, "sandnet-v1": true}
+
+var b64 = base64.StdEncoding
+
+// NetworkOf names the network of a transaction from its genesis hash.
+func NetworkOf(tx types.Transaction) Network {
+	hash := ""
+	if tx.GenesisHash != (types.Digest{}) {
+		hash = b64.EncodeToString(tx.GenesisHash[:])
+	}
+	// The hash alone identifies a network; a mismatched id is someone's typo
+	// at best, so it is not allowed to borrow the known name.
+	n, knownHash := networks[hash]
+	if knownHash && (tx.GenesisID == "" || tx.GenesisID == n.id) {
+		return Network{Name: n.name, Known: true, Unit: n.unit}
+	}
+	// A public network's hash with a LocalNet id is not a LocalNet: such a
+	// transaction is invalid everywhere, so it stays unrecognized.
+	if !knownHash && hash != "" && localNetworks[tx.GenesisID] {
+		return Network{Name: "LocalNet (development)", Known: true, Unit: "ALGO"}
+	}
+	id := tx.GenesisID
+	if id == "" {
+		id = "?"
+	}
+	if hash == "" {
+		hash = "no genesis hash"
+	}
+	return Network{
+		Name: fmt.Sprintf("Unrecognized network %q (%s)", Printable(id, 40), hash),
+		Unit: "coin",
+	}
+}
+
+// FormatAmount renders an integer amount with a decimal point, exactly.
+func FormatAmount(amount uint64, decimals int) string {
+	digits := strconv.FormatUint(amount, 10)
+	for len(digits) <= decimals {
+		digits = "0" + digits
+	}
+	whole := digits[:len(digits)-decimals]
+	frac := strings.TrimRight(digits[len(digits)-decimals:], "0")
+	var grouped strings.Builder
+	for i, c := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			grouped.WriteByte(',')
+		}
+		grouped.WriteRune(c)
+	}
+	if frac != "" {
+		return grouped.String() + "." + frac
+	}
+	return grouped.String()
+}
+
+// Printable drops control characters, so file contents cannot drive the
+// terminal, and cuts the text to max runes.
+func Printable(s string, max int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == max {
+			b.WriteString("...")
+			break
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == utf8.RuneError {
+			r = '?'
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+// ShortAddr abbreviates an address for running text. Addresses that must be
+// compared are always also shown in full.
+func ShortAddr(addr string) string {
+	if len(addr) < 14 {
+		return addr
+	}
+	return addr[:6] + "..." + addr[len(addr)-6:]
+}
+
+func describeBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	text := true
+	for _, c := range b {
+		if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') || c > 0x7e {
+			text = false
+			break
+		}
+	}
+	if text {
+		clean := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(string(b))
+		return `"` + Printable(clean, 200) + `"`
+	}
+	enc := b64.EncodeToString(b)
+	if len(enc) > 88 {
+		enc = enc[:88] + "..."
+	}
+	return fmt.Sprintf("%d bytes, base64 %s", len(b), enc)
+}
+
+func programHash(p []byte) string {
+	sum := sha512.Sum512_256(p)
+	return hex.EncodeToString(sum[:])
+}
+
+var onComplete = map[types.OnCompletion]string{
+	types.NoOpOC:              "Call",
+	types.OptInOC:             "Opt in",
+	types.CloseOutOC:          "Close out",
+	types.ClearStateOC:        "Clear state",
+	types.UpdateApplicationOC: "Update application",
+	types.DeleteApplicationOC: "Delete application",
+}
+
+// Context is what the device knows when reviewing.
+type Context struct {
+	// Own maps the addresses of accounts on this device to their names.
+	Own    map[string]string
+	Assets map[string]format.AssetHint
+}
+
+const highFee = 1_000_000
+
+type describer struct {
+	ctx    Context
+	net    Network
+	fields []Field
+	warns  []string
+}
+
+func (d *describer) who(addr string) string {
+	if name, ok := d.ctx.Own[addr]; ok {
+		return fmt.Sprintf("%s (%q, on this device)", ShortAddr(addr), Printable(name, 40))
+	}
+	return ShortAddr(addr)
+}
+
+func (d *describer) field(label, value string) {
+	d.fields = append(d.fields, Field{Label: label, Value: value})
+}
+
+func (d *describer) addr(label string, a types.Address) {
+	s := a.String()
+	if name, ok := d.ctx.Own[s]; ok {
+		d.field(label+" is", fmt.Sprintf("%q, an account on this device", Printable(name, 40)))
+	}
+	d.fields = append(d.fields, Field{Label: label, Value: s, Address: true})
+}
+
+func (d *describer) warn(format string, a ...any) {
+	d.warns = append(d.warns, fmt.Sprintf(format, a...))
+}
+
+func (d *describer) coin(amount uint64) string {
+	return FormatAmount(amount, 6) + " " + d.net.Unit
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func describe(item format.Item, index int, ctx Context) Txn {
+	tx := item.Txn
+	d := &describer{ctx: ctx, net: NetworkOf(tx)}
+	sender := tx.Sender.String()
+	zeroAddr := types.Address{}
+	kind := string(tx.Type)
+	headline := fmt.Sprintf("Transaction of type %q", Printable(kind, 16))
+
+	d.addr("From", tx.Sender)
+
+	switch tx.Type {
+	case types.PaymentTx:
+		amount := uint64(tx.Amount)
+		kind = "Payment"
+		headline = fmt.Sprintf("Send %s to %s", d.coin(amount), d.who(tx.Receiver.String()))
+		d.field("Amount", d.coin(amount))
+		d.addr("To", tx.Receiver)
+		if tx.CloseRemainderTo != zeroAddr {
+			d.addr("Close account to", tx.CloseRemainderTo)
+			d.warn("CLOSES THE ACCOUNT: after this payment, the ENTIRE remaining %s balance of %s is sent to %s.",
+				d.net.Unit, ShortAddr(sender), d.who(tx.CloseRemainderTo.String()))
+		}
+
+	case types.AssetTransferTx:
+		id := strconv.FormatUint(uint64(tx.XferAsset), 10)
+		to := tx.AssetReceiver.String()
+		raw := fmt.Sprintf("%s base units of asset %s", FormatAmount(tx.AssetAmount, 0), id)
+		kind = "Asset transfer"
+		optIn := tx.AssetAmount == 0 && to == sender && tx.AssetSender == zeroAddr && tx.AssetCloseTo == zeroAddr
+		if optIn {
+			headline = "Opt in to asset " + id
+		} else {
+			headline = fmt.Sprintf("Send %s to %s", raw, d.who(to))
+		}
+		d.field("Asset ID", id)
+		d.field("Amount", FormatAmount(tx.AssetAmount, 0)+" base units")
+		if hint, ok := ctx.Assets[id]; ok {
+			label := hint.Unit
+			if label == "" {
+				label = hint.Name
+			}
+			if label == "" {
+				label = "units"
+			}
+			name := ""
+			if hint.Name != "" {
+				name = " (" + Printable(hint.Name, 64) + ")"
+			}
+			d.field("Wallet says", fmt.Sprintf("%s %s%s. Unverified: check the asset ID.",
+				FormatAmount(tx.AssetAmount, hint.Decimals), Printable(label, 32), name))
+		}
+		d.addr("To", tx.AssetReceiver)
+		if tx.AssetSender != zeroAddr {
+			d.addr("Clawback from", tx.AssetSender)
+			d.warn("CLAWBACK: takes the asset out of %s, not out of the sender's account.", d.who(tx.AssetSender.String()))
+		}
+		if tx.AssetCloseTo != zeroAddr {
+			d.addr("Close asset to", tx.AssetCloseTo)
+			d.warn("CLOSES THE ASSET HOLDING: ALL remaining units of asset %s are sent to %s and the account opts out.",
+				id, d.who(tx.AssetCloseTo.String()))
+		}
+
+	case types.AssetConfigTx:
+		p := tx.AssetParams
+		type role struct {
+			label string
+			addr  types.Address
+		}
+		var roles []role
+		for _, r := range []role{{"Manager", p.Manager}, {"Reserve", p.Reserve}, {"Freeze", p.Freeze}, {"Clawback", p.Clawback}} {
+			if r.addr != zeroAddr {
+				roles = append(roles, r)
+			}
+		}
+		id := strconv.FormatUint(uint64(tx.ConfigAsset), 10)
+		switch {
+		case tx.ConfigAsset == 0:
+			kind = "Asset creation"
+			headline = fmt.Sprintf("Create asset %q", Printable(p.AssetName, 64))
+			d.field("Name", Printable(p.AssetName, 64))
+			d.field("Unit", Printable(p.UnitName, 16))
+			d.field("Total", fmt.Sprintf("%s base units, %d decimals", FormatAmount(p.Total, 0), p.Decimals))
+			if p.URL != "" {
+				d.field("URL", Printable(p.URL, 200))
+			}
+			if p.DefaultFrozen {
+				d.field("Default frozen", "yes")
+			}
+		case len(roles) == 0:
+			kind = "Asset destruction"
+			headline = "Destroy asset " + id
+			d.field("Asset ID", id)
+			d.warn("DESTROYS asset %s, or permanently removes every management address from it. This cannot be undone.", id)
+		default:
+			kind = "Asset reconfiguration"
+			headline = "Change who controls asset " + id
+			d.field("Asset ID", id)
+			d.warn("Changes the management addresses of asset %s. Any role not listed below is removed for good.", id)
+		}
+		for _, r := range roles {
+			d.addr(r.label+" address", r.addr)
+		}
+
+	case types.AssetFreezeTx:
+		id := strconv.FormatUint(uint64(tx.FreezeAsset), 10)
+		verb := "Unfreeze"
+		if tx.AssetFrozen {
+			verb = "Freeze"
+		}
+		kind = "Asset freeze"
+		headline = fmt.Sprintf("%s asset %s for %s", verb, id, d.who(tx.FreezeAccount.String()))
+		d.field("Asset ID", id)
+		d.addr("Account", tx.FreezeAccount)
+
+	case types.KeyRegistrationTx:
+		kind = "Key registration"
+		switch {
+		case tx.Nonparticipation:
+			headline = "Mark the account as permanently non-participating"
+			d.warn("PERMANENT: the account can never take part in consensus again.")
+		case tx.VotePK != (types.VotePK{}):
+			headline = "Register participation keys (go online)"
+			d.field("Vote key", b64.EncodeToString(tx.VotePK[:]))
+			d.field("Selection key", b64.EncodeToString(tx.SelectionPK[:]))
+			if tx.StateProofPK != (types.MerkleVerifier{}) {
+				d.field("State proof key", b64.EncodeToString(tx.StateProofPK[:]))
+			}
+			d.field("Valid rounds", fmt.Sprintf("%d to %d", tx.VoteFirst, tx.VoteLast))
+			d.field("Key dilution", strconv.FormatUint(tx.VoteKeyDilution, 10))
+		default:
+			headline = "Take the account offline"
+		}
+
+	case types.ApplicationCallTx:
+		id := strconv.FormatUint(uint64(tx.ApplicationID), 10)
+		action, ok := onComplete[tx.OnCompletion]
+		if !ok {
+			action = fmt.Sprintf("On-complete %d", tx.OnCompletion)
+		}
+		if tx.ApplicationID == 0 {
+			kind = "Application creation"
+			headline = "Create a new application"
+		} else {
+			kind = "Application call"
+			headline = fmt.Sprintf("%s: application %s", action, id)
+			d.field("Application ID", id)
+		}
+		d.field("Action", action)
+		if len(tx.ApprovalProgram) > 0 {
+			d.field("Approval program", fmt.Sprintf("%d bytes, sha512/256 %s", len(tx.ApprovalProgram), programHash(tx.ApprovalProgram)))
+		}
+		if len(tx.ClearStateProgram) > 0 {
+			d.field("Clear program", fmt.Sprintf("%d bytes, sha512/256 %s", len(tx.ClearStateProgram), programHash(tx.ClearStateProgram)))
+		}
+		for i, arg := range tx.ApplicationArgs {
+			v := describeBytes(arg)
+			if v == "" {
+				v = "(empty)"
+			}
+			d.field(fmt.Sprintf("Argument %d", i), v)
+		}
+		for i, a := range tx.Accounts {
+			d.addr(fmt.Sprintf("Account ref %d", i+1), a)
+		}
+		if len(tx.ForeignApps) > 0 {
+			d.field("App refs", joinNumbers(tx.ForeignApps))
+		}
+		if len(tx.ForeignAssets) > 0 {
+			d.field("Asset refs", joinNumbers(tx.ForeignAssets))
+		}
+		if len(tx.BoxReferences) > 0 {
+			d.field("Box refs", strconv.Itoa(len(tx.BoxReferences)))
+		}
+		if len(tx.Access) > 0 {
+			d.field("Access list", fmt.Sprintf("%d entries", len(tx.Access)))
+		}
+		if tx.OnCompletion == types.UpdateApplicationOC {
+			d.warn("REPLACES THE CODE of application %s.", id)
+		}
+		if tx.OnCompletion == types.DeleteApplicationOC {
+			d.warn("DELETES application %s.", id)
+		}
+		if tx.ApplicationID != 0 {
+			d.warn("A smart contract call can move funds in ways this screen cannot show. Sign only if you trust the application.")
+		}
+
+	default:
+		d.warn("This device does not know how to explain %q transactions. Do not sign unless you know exactly what it is.", Printable(kind, 16))
+	}
+
+	fee := uint64(tx.Fee)
+	d.field("Fee", d.coin(fee))
+	if fee >= highFee {
+		d.warn("UNUSUALLY HIGH FEE: %s.", d.coin(fee))
+	}
+	if tx.RekeyTo != zeroAddr {
+		d.addr("Rekey to", tx.RekeyTo)
+		if tx.RekeyTo == tx.Sender {
+			d.warn("REKEY: returns signing authority over %s to its own key.", ShortAddr(sender))
+		} else {
+			d.warn("REKEY: hands ALL control of %s to %s. Its current key will no longer be able to sign for it.",
+				ShortAddr(sender), d.who(tx.RekeyTo.String()))
+		}
+	}
+	if len(tx.Note) > 0 {
+		d.field("Note", describeBytes(tx.Note))
+	}
+	if tx.Lease != [32]byte{} {
+		d.field("Lease", b64.EncodeToString(tx.Lease[:]))
+	}
+	d.field("Valid rounds", fmt.Sprintf("%d to %d", tx.FirstValid, tx.LastValid))
+	d.field("Transaction ID", crypto.GetTxID(tx))
+
+	status := ContextOnly
+	if item.Signer != "" {
+		if _, ok := ctx.Own[item.Signer]; ok {
+			status = Sign
+		} else {
+			status = NoKey
+		}
+		if item.Signer != sender {
+			d.fields = append(d.fields, Field{Label: "Signing key", Value: item.Signer, Address: true})
+		}
+	}
+	return Txn{
+		Index: index, Kind: kind, Headline: headline, Fields: d.fields,
+		Warnings: d.warns, Status: status, Signer: item.Signer,
+	}
+}
+
+func joinNumbers[T ~uint64](ids []T) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatUint(uint64(id), 10)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// checkGroups verifies that every atomic group in the file is whole. A group
+// is all or nothing on chain, so a missing member is a transaction the user
+// would be agreeing to without seeing.
+func checkGroups(items []format.Item, txns []Txn, warnings *[]string) {
+	groups := map[types.Digest][]int{}
+	var order []types.Digest
+	for i, item := range items {
+		g := item.Txn.Group
+		if g == (types.Digest{}) {
+			continue
+		}
+		if _, seen := groups[g]; !seen {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], i)
+	}
+	for _, g := range order {
+		idxs := groups[g]
+		bare := make([]types.Transaction, len(idxs))
+		for pos, i := range idxs {
+			txns[i].Group = &Group{Position: pos + 1, Size: len(idxs)}
+			bare[pos] = items[i].Txn
+			bare[pos].Group = types.Digest{}
+		}
+		gid, err := crypto.ComputeGroupID(bare)
+		if err == nil && gid == g {
+			continue
+		}
+		nums := make([]string, len(idxs))
+		for k, i := range idxs {
+			nums[k] = strconv.Itoa(i + 1)
+		}
+		*warnings = append(*warnings, fmt.Sprintf(
+			"INCOMPLETE GROUP: %s %s %s to an atomic group whose other members are missing from this file or out of order. They would execute together with transactions you cannot see here.",
+			plural(len(idxs), "transaction", "transactions"), strings.Join(nums, ", "), plural(len(idxs), "belongs", "belong")))
+		for _, i := range idxs {
+			txns[i].Warnings = append([]string{"Part of an incomplete group: see the summary."}, txns[i].Warnings...)
+		}
+	}
+}
+
+// Review explains a whole request.
+func Review(req *format.Request, ctx Context) File {
+	if req.Assets != nil {
+		ctx.Assets = req.Assets
+	}
+	first := req.Items[0].Txn
+	out := File{ID: req.ID, Origin: Printable(req.Origin, 128), Network: NetworkOf(first)}
+	for _, item := range req.Items {
+		if item.Txn.GenesisHash != first.GenesisHash || item.Txn.GenesisID != first.GenesisID {
+			out.Warnings = append(out.Warnings, "MIXED NETWORKS: the transactions in this file are not all for the same network.")
+			break
+		}
+	}
+	if !out.Network.Known {
+		out.Warnings = append(out.Warnings, out.Network.Name+". Amounts are shown in that network's base coin.")
+	}
+	for i, item := range req.Items {
+		out.Txns = append(out.Txns, describe(item, i, ctx))
+	}
+	checkGroups(req.Items, out.Txns, &out.Warnings)
+
+	missing := map[string]bool{}
+	noKey := 0
+	for i, t := range out.Txns {
+		switch t.Status {
+		case Sign:
+			out.SignCount++
+			out.FeeToSign += uint64(req.Items[i].Txn.Fee)
+		case NoKey:
+			noKey++
+			missing[ShortAddr(t.Signer)] = true
+		}
+	}
+	if noKey > 0 {
+		addrs := make([]string, 0, len(missing))
+		for a := range missing {
+			addrs = append(addrs, a)
+		}
+		sort.Strings(addrs)
+		out.Warnings = append(out.Warnings, fmt.Sprintf(
+			"No key on this device for %s: %d %s will be left unsigned.",
+			strings.Join(addrs, ", "), noKey, plural(noKey, "transaction", "transactions")))
+	}
+	return out
+}

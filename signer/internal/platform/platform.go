@@ -1,0 +1,558 @@
+// Package platform holds what differs between the appliance (the booted
+// stick) and a developer's machine: where keys live, how the transfer stick
+// is reached, and whether the absence of networking can be asserted.
+package platform
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Volume is a mounted transfer medium.
+type Volume struct {
+	Label string
+	Path  string
+}
+
+// AirgapReport is the result of looking for any way onto a network.
+type AirgapReport struct {
+	OK bool
+	// Findings say what was checked and found, for the status screen.
+	Findings []string
+}
+
+// Platform is the environment the signer runs in.
+type Platform interface {
+	// Appliance is true on the booted stick and false in development.
+	Appliance() bool
+	Airgap() AirgapReport
+	// DataDir is the folder holding the keystore.
+	DataDir() (string, error)
+	// MountTransfer mounts whatever transfer media are attached.
+	MountTransfer() []Volume
+	// ReleaseTransfer flushes and unmounts; the stick can then be pulled.
+	ReleaseTransfer()
+	// TrustKeyboards records the keyboards attached now as the user's own.
+	// The app calls it once the passphrase has been typed, which only a
+	// person at a real keyboard can do.
+	TrustKeyboards()
+	// KeyboardSuspect gives a reason to doubt that the keys being typed
+	// come from the user, or "" when there is none.
+	KeyboardSuspect() string
+	// InstallSystem replaces the system file on this stick's boot
+	// partition with image, which the caller has already verified. The
+	// keys partition is not touched. On error the old system is still the
+	// one that starts.
+	InstallSystem(image []byte) error
+	Poweroff()
+	Restart()
+}
+
+// MaxSystemBytes is the largest system file an update may install. The
+// boot partition is 64 MiB and holds the old file while the new one is
+// written, so neither may take much more than half of it.
+const MaxSystemBytes = 30 << 20
+
+// systemPath is where UEFI firmware looks for the system on a removable
+// drive, relative to the boot partition.
+const systemPath = "EFI/BOOT/BOOTX64.EFI"
+
+// writeSystem puts image in place under root, which holds the boot
+// partition's files. The new file is written beside the old one, flushed
+// and read back, and only then renamed over it, so a failure or a power
+// cut at any earlier point leaves the old system in place.
+func writeSystem(root string, image []byte) error {
+	final := filepath.Join(root, filepath.FromSlash(systemPath))
+	tmp := strings.TrimSuffix(final, ".EFI") + ".NEW"
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(tmp) // left by an earlier attempt that was cut short
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(image)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		var back []byte
+		back, err = os.ReadFile(tmp)
+		if err == nil && string(back) != string(image) {
+			err = errors.New("the new system file did not read back as it was written")
+		}
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("The update could not be written, and the current version is still installed: %w", err)
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("The update could not be put in place, and the current version is still installed: %w", err)
+	}
+	if d, err := os.Open(filepath.Dir(final)); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+func read(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func list(path string) []string {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+const (
+	dataMount    = "/data"
+	transferRoot = "/run/transfer"
+)
+
+// Appliance is the booted stick. Its kernel has no networking code and no
+// network, radio or internal-disk drivers. This type re-checks that at run
+// time instead of taking the build's word for it, and does its own mounting
+// through system calls, so the signer never starts another program.
+type Appliance struct {
+	mounted []string
+	// trusted holds the keyboards present when the passphrase was typed.
+	trusted map[string]bool
+}
+
+func (*Appliance) Appliance() bool { return true }
+
+// Airgap looks for anything that could carry data off the machine.
+func (*Appliance) Airgap() AirgapReport {
+	var problems []string
+	var ifaces []string
+	for _, n := range list("/sys/class/net") {
+		if n != "lo" {
+			ifaces = append(ifaces, n)
+		}
+	}
+	if len(ifaces) > 0 {
+		problems = append(problems, "Network interface present: "+strings.Join(ifaces, ", "))
+	}
+	// The strongest evidence: the kernel cannot create a socket at all.
+	for _, family := range []struct {
+		af   int
+		name string
+	}{{unix.AF_INET, "IPv4"}, {unix.AF_INET6, "IPv6"}, {unix.AF_PACKET, "raw packet"}, {unix.AF_BLUETOOTH, "Bluetooth"}} {
+		fd, err := unix.Socket(family.af, unix.SOCK_DGRAM, 0)
+		if err == nil {
+			unix.Close(fd)
+			problems = append(problems, "This kernel can open "+family.name+" sockets")
+		}
+	}
+	if exists("/proc/sys/net/ipv4") || exists("/proc/sys/net/ipv6") {
+		problems = append(problems, "This kernel contains a TCP/IP stack")
+	}
+	for _, s := range [][2]string{
+		{"/sys/class/ieee80211", "Wi-Fi"},
+		{"/sys/class/bluetooth", "Bluetooth"},
+		{"/sys/class/rfkill", "A radio"},
+		{"/sys/class/wwan", "A cellular modem"},
+	} {
+		if len(list(s[0])) > 0 {
+			problems = append(problems, s[1]+" subsystem is active")
+		}
+	}
+	if len(problems) > 0 {
+		return AirgapReport{Findings: problems}
+	}
+	return AirgapReport{OK: true, Findings: []string{
+		"The kernel refuses to create a network socket of any kind.",
+		"No network interface exists on this system.",
+		"No Wi-Fi, Bluetooth, cellular or other radio subsystem is present.",
+	}}
+}
+
+func mountedAt(point string) (device string, ok bool) {
+	for _, line := range strings.Split(read("/proc/mounts"), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == point {
+			return f[0], true
+		}
+	}
+	return "", false
+}
+
+func (*Appliance) DataDir() (string, error) {
+	if _, ok := mountedAt(dataMount); !ok {
+		return "", errors.New("The key storage partition of this stick could not be opened. The stick may be damaged or was not written completely. Create it again from the official image.")
+	}
+	return dataMount, nil
+}
+
+// bootDisk is the disk this system keeps its keys on, which is never a
+// transfer medium.
+func bootDisk() string {
+	dev, ok := mountedAt(dataMount)
+	if !ok {
+		return ""
+	}
+	part := strings.TrimPrefix(dev, "/dev/")
+	for _, d := range list("/sys/block") {
+		if exists(filepath.Join("/sys/block", d, part)) {
+			return d
+		}
+	}
+	return ""
+}
+
+var notMedia = regexp.MustCompile(`^(loop|ram|zram|sr|dm-|md)`)
+
+func describe(disk, part string) string {
+	vendor := read("/sys/block/" + disk + "/device/vendor")
+	model := read("/sys/block/" + disk + "/device/model")
+	name := strings.TrimSpace(vendor + " " + model)
+	if name == "" {
+		name = "USB drive"
+	}
+	sectors, _ := strconv.ParseFloat(read("/sys/block/"+disk+"/size"), 64)
+	gb := sectors * 512 / 1e9
+	size := fmt.Sprintf("%.0f GB", gb)
+	if gb < 1 {
+		size = fmt.Sprintf("%.0f MB", gb*1000)
+	}
+	return fmt.Sprintf("%s, %s (%s)", name, size, part)
+}
+
+func (a *Appliance) isMounted(mnt string) bool {
+	for _, m := range a.mounted {
+		if m == mnt {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Appliance) scan() []Volume {
+	boot := bootDisk()
+	var found []Volume
+	const flags = unix.MS_NOEXEC | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOATIME
+	for _, disk := range list("/sys/block") {
+		if notMedia.MatchString(disk) || disk == boot || read("/sys/block/"+disk+"/size") == "0" {
+			continue
+		}
+		var parts []string
+		for _, p := range list("/sys/block/" + disk) {
+			if strings.HasPrefix(p, disk) {
+				parts = append(parts, p)
+			}
+		}
+		// A stick formatted without a partition table is one big volume.
+		if len(parts) == 0 {
+			parts = []string{disk}
+		}
+		for _, part := range parts {
+			mnt := filepath.Join(transferRoot, part)
+			if a.isMounted(mnt) {
+				found = append(found, Volume{describe(disk, part), mnt})
+				continue
+			}
+			if os.MkdirAll(mnt, 0o700) != nil {
+				continue
+			}
+			dev := "/dev/" + part
+			err := unix.Mount(dev, mnt, "vfat", flags, "flush,utf8,shortname=mixed")
+			if err != nil {
+				err = unix.Mount(dev, mnt, "exfat", flags, "")
+			}
+			if err != nil {
+				os.Remove(mnt)
+				continue
+			}
+			a.mounted = append(a.mounted, mnt)
+			found = append(found, Volume{describe(disk, part), mnt})
+		}
+	}
+	return found
+}
+
+func (a *Appliance) MountTransfer() []Volume {
+	// A stick plugged in a moment ago may still be enumerating.
+	for attempt := 0; attempt < 8; attempt++ {
+		if found := a.scan(); len(found) > 0 {
+			return found
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return nil
+}
+
+func (a *Appliance) ReleaseTransfer() {
+	unix.Sync()
+	for _, mnt := range a.mounted {
+		if unix.Unmount(mnt, 0) == nil {
+			os.Remove(mnt)
+		}
+	}
+	a.mounted = nil
+}
+
+// ----- keyboards -----------------------------------------------------------
+//
+// A USB stick with hostile firmware can also announce itself as a keyboard
+// and type. It cannot see the screen, so it cannot have typed the
+// passphrase. Two things give such a device away: a keyboard that appears
+// after the passphrase was typed, and a keyboard that sits on the same USB
+// device or hub as a storage stick. Both are heuristics, and both err
+// towards asking the user for more.
+
+const keyEnter = 28 // KEY_ENTER in <linux/input-event-codes.h>
+
+// keyboards returns the sysfs device path of every input device able to
+// send Enter. Buttons such as power and lid cannot, and are left out.
+func keyboards() []string {
+	var out []string
+	for _, name := range list("/sys/class/input") {
+		if !strings.HasPrefix(name, "input") {
+			continue
+		}
+		dir := filepath.Join("/sys/class/input", name)
+		// The bitmap is printed as hex words, most significant first.
+		words := strings.Fields(read(filepath.Join(dir, "capabilities/key")))
+		if len(words) == 0 {
+			continue
+		}
+		low, err := strconv.ParseUint(words[len(words)-1], 16, 64)
+		if err != nil || low&(1<<keyEnter) == 0 {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			out = append(out, real)
+		}
+	}
+	return out
+}
+
+var (
+	usbInterface = regexp.MustCompile(`^\d+-[\d.]+:\d+\.\d+$`)
+	usbDevice    = regexp.MustCompile(`^\d+-[\d.]+$`)
+)
+
+// usbPlace finds where on the USB tree a sysfs path sits: the device it
+// belongs to, and the hub that device is plugged into ("" for a port on the
+// computer itself). Both are "" for something that is not on USB.
+func usbPlace(path string) (device, hub string) {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	for i, p := range parts {
+		if !usbInterface.MatchString(p) || i == 0 {
+			continue
+		}
+		device = strings.Join(parts[:i], "/")
+		if i >= 2 && usbDevice.MatchString(parts[i-2]) {
+			hub = strings.Join(parts[:i-1], "/")
+		}
+		return device, hub
+	}
+	return "", ""
+}
+
+func (a *Appliance) TrustKeyboards() {
+	a.trusted = map[string]bool{}
+	for _, k := range keyboards() {
+		a.trusted[k] = true
+	}
+}
+
+// suspect is the decision, apart from sysfs so it can be tested.
+func suspect(keyboards, disks []string, trusted map[string]bool) string {
+	for _, k := range keyboards {
+		if trusted != nil && !trusted[k] {
+			return "A keyboard was connected after you typed your passphrase."
+		}
+	}
+	for _, d := range disks {
+		diskDev, diskHub := usbPlace(d)
+		if diskDev == "" {
+			continue
+		}
+		for _, k := range keyboards {
+			keyDev, keyHub := usbPlace(k)
+			if keyDev == diskDev {
+				return "A USB stick attached to this computer is also acting as a keyboard."
+			}
+			if diskHub != "" && (keyHub == diskHub || keyDev == diskHub) {
+				return "A keyboard and a USB stick are attached through the same hub, so the stick cannot be told apart from the keyboard."
+			}
+		}
+	}
+	return ""
+}
+
+func (a *Appliance) KeyboardSuspect() string {
+	boot := bootDisk()
+	var disks []string
+	for _, disk := range list("/sys/block") {
+		if notMedia.MatchString(disk) || disk == boot {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks("/sys/block/" + disk); err == nil {
+			disks = append(disks, real)
+		}
+	}
+	return suspect(keyboards(), disks, a.trusted)
+}
+
+const bootMount = "/run/boot"
+
+// bootPartition finds this stick's boot partition: the partition of the
+// boot disk whose FAT32 volume label is LUTE-BOOT.
+func bootPartition() (string, error) {
+	disk := bootDisk()
+	if disk == "" {
+		return "", errors.New("This stick's own drive could not be found")
+	}
+	for _, p := range list("/sys/block/" + disk) {
+		if !strings.HasPrefix(p, disk) {
+			continue
+		}
+		f, err := os.Open("/dev/" + p)
+		if err != nil {
+			continue
+		}
+		sector := make([]byte, 512)
+		_, err = io.ReadFull(f, sector)
+		f.Close()
+		// The FAT32 boot sector keeps the volume label at offset 71 and
+		// the file system type at 82.
+		if err == nil && string(sector[71:82]) == "LUTE-BOOT  " && string(sector[82:90]) == "FAT32   " {
+			return "/dev/" + p, nil
+		}
+	}
+	return "", errors.New("This stick's boot partition could not be found")
+}
+
+// InstallSystem mounts the boot partition, which is otherwise never
+// mounted, for just as long as it takes to write the new system.
+func (a *Appliance) InstallSystem(image []byte) error {
+	if len(image) > MaxSystemBytes {
+		return errors.New("The update is too large for this stick")
+	}
+	dev, err := bootPartition()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(bootMount, 0o700); err != nil {
+		return err
+	}
+	const flags = unix.MS_NOEXEC | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOATIME
+	if err := unix.Mount(dev, bootMount, "vfat", flags, "flush,utf8"); err != nil {
+		return fmt.Errorf("The boot partition could not be opened: %w", err)
+	}
+	defer func() {
+		unix.Sync()
+		_ = unix.Unmount(bootMount, 0)
+	}()
+	var st unix.Statfs_t
+	if unix.Statfs(bootMount, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) < uint64(len(image))+(1<<20) {
+		return errors.New("There is not enough room on the boot partition for the update")
+	}
+	return writeSystem(bootMount, image)
+}
+
+func (a *Appliance) shutdown(cmd int) {
+	a.ReleaseTransfer()
+	unix.Sync()
+	// The keystore is already flushed on every write; this is tidiness.
+	_ = unix.Unmount(dataMount, 0)
+	unix.Sync()
+	_ = unix.Reboot(cmd)
+}
+
+func (a *Appliance) Poweroff() { a.shutdown(unix.LINUX_REBOOT_CMD_POWER_OFF) }
+
+func (a *Appliance) Restart() { a.shutdown(unix.LINUX_REBOOT_CMD_RESTART) }
+
+// Dev is a normal computer, for working on the signer. Folders stand in for
+// the key partition and the transfer stick, and the airgap is reported as
+// absent because it is.
+type Dev struct {
+	Root string
+}
+
+// NewDev uses $LUTE_AIRGAP_DEV_DIR, or .dev under the current directory.
+func NewDev() *Dev {
+	root := os.Getenv("LUTE_AIRGAP_DEV_DIR")
+	if root == "" {
+		root = ".dev"
+	}
+	abs, err := filepath.Abs(root)
+	if err == nil {
+		root = abs
+	}
+	return &Dev{Root: root}
+}
+
+func (*Dev) Appliance() bool { return false }
+
+func (*Dev) Airgap() AirgapReport {
+	return AirgapReport{Findings: []string{
+		"Development mode on an ordinary computer: there is no airgap.",
+		"Use only throwaway keys here.",
+	}}
+}
+
+func (d *Dev) DataDir() (string, error) {
+	dir := filepath.Join(d.Root, "data")
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+func (d *Dev) MountTransfer() []Volume {
+	dir := filepath.Join(d.Root, "transfer")
+	if os.MkdirAll(dir, 0o755) != nil {
+		return nil
+	}
+	return []Volume{{Label: "Folder " + dir, Path: dir}}
+}
+
+func (*Dev) ReleaseTransfer() {}
+
+func (*Dev) TrustKeyboards() {}
+
+func (*Dev) KeyboardSuspect() string { return "" }
+
+// InstallSystem writes to the boot folder under Root.
+func (d *Dev) InstallSystem(image []byte) error {
+	if len(image) > MaxSystemBytes {
+		return errors.New("The update is too large for this stick")
+	}
+	return writeSystem(filepath.Join(d.Root, "boot"), image)
+}
+
+func (*Dev) Poweroff() {}
+
+func (*Dev) Restart() {}

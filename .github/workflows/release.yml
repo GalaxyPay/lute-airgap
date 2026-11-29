@@ -1,0 +1,62 @@
+name: Release
+
+# Pushing a tag like v0.4.0 builds the image, signs it and the update file
+# with the release key, and attaches everything to a draft release for a
+# maintainer to review and publish.
+#
+# Needs the repository secret LUTE_AIRGAP_SIGNING_KEY: the secret key made
+# by `signer/release-tool.sh keygen`, whose public half is
+# release/lute-airgap.pub. See README, Releasing.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the signer version
+        run: test "v$(cat signer/VERSION)" = "$GITHUB_REF_NAME"
+      - name: Allow the build container to use KVM
+        run: sudo chmod 666 /dev/kvm || true
+      - name: Test image boots, signs and updates
+        run: os/build.sh test
+      - name: Release image
+        run: os/build.sh release
+      - name: Sign
+        env:
+          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
+        run: |
+          v=$(cat signer/VERSION)
+          update="os/output/lute-airgap-update-$v.efi"
+          mv os/output/lute-airgap.efi "$update"
+          (cd os/output && sha256sum "$(basename "$update")" > "$(basename "$update").sha256")
+          bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY \
+            -kind lute-airgap-image -version "$v" os/output/lute-airgap.img
+          bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY \
+            -kind lute-airgap-update -version "$v" "$update"
+          # Check against the committed public key, which is the one built
+          # into the signer and published in the docs.
+          bash signer/release-tool.sh verify -public release/lute-airgap.pub \
+            -kind lute-airgap-image -version "$v" os/output/lute-airgap.img
+          bash signer/release-tool.sh verify -public release/lute-airgap.pub \
+            -kind lute-airgap-update -version "$v" "$update"
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(cat signer/VERSION)
+          gh release create "$GITHUB_REF_NAME" --draft --generate-notes \
+            os/output/lute-airgap.img \
+            os/output/lute-airgap.img.minisig \
+            os/output/lute-airgap.img.sha256 \
+            "os/output/lute-airgap-update-$v.efi" \
+            "os/output/lute-airgap-update-$v.efi.minisig" \
+            "os/output/lute-airgap-update-$v.efi.sha256" \
+            signer/dist/lute-airgap-signer.sha256

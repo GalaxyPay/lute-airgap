@@ -1,0 +1,732 @@
+package app
+
+// Drives the real screens with a scripted keyboard, end to end: first run,
+// a new Falcon account, the export to Lute, and signing round trips.
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/algorand/go-algorand-sdk/v2/crypto"
+	"github.com/algorand/go-algorand-sdk/v2/encoding/msgpack"
+	"github.com/algorand/go-algorand-sdk/v2/mnemonic"
+	"github.com/algorand/go-algorand-sdk/v2/types"
+
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/platform"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/release"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/testutil"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/tui"
+)
+
+const (
+	enter = "\r"
+	esc   = "\x1b"
+	down  = "\x1b[B"
+	home  = "\x1b[H"
+	f2    = "\x1b[[B" // as the Linux console sends it
+	pass  = "correct horse battery"
+	// idle is a step's answer meaning: press nothing until the device
+	// gives up waiting.
+	idle = "<idle>"
+)
+
+var fastKDF = keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1}
+
+// step answers one screen. when must be on screen for it to act.
+type step struct {
+	when   string
+	keys   func(screen string) string
+	repeat bool // keep answering while the screen matches, then move on
+}
+
+func typed(s string) func(string) string { return func(string) string { return s } }
+
+// pick presses Down until the highlighted menu line contains label, then
+// Enter.
+func pick(label string) func(string) string {
+	return func(screen string) string {
+		for _, line := range strings.Split(screen, "\n") {
+			if strings.HasPrefix(strings.TrimLeft(line, " "), ">  ") {
+				if strings.Contains(line, label) {
+					return enter
+				}
+				break
+			}
+		}
+		return down
+	}
+}
+
+var controlRE = regexp.MustCompile(`\x1b\[[HJK]|\r`)
+
+// scripted is a terminal whose keyboard reacts to what is on screen.
+type scripted struct {
+	raw     string
+	steps   []step
+	at      int
+	fired   bool
+	pending []tui.Key
+	clock   int64
+	screens []string
+	// fonts records every font asked for; cols and rows override the size.
+	fonts      []string
+	cols, rows int
+	// waits records how long each read was allowed to wait; 0 is forever.
+	waits []time.Duration
+	// within is the limit of the read in progress.
+	within time.Duration
+}
+
+func (s *scripted) ReadKeyWithin(d time.Duration) (tui.Key, error) {
+	s.within = d
+	defer func() { s.within = 0 }()
+	return s.ReadKey()
+}
+
+func (s *scripted) Size() (int, int) {
+	if s.cols > 0 {
+		return s.cols, s.rows
+	}
+	return 100, 60
+}
+
+func (s *scripted) SetFont(name string) error {
+	s.fonts = append(s.fonts, name)
+	return nil
+}
+func (s *scripted) Close() {}
+
+func (s *scripted) Write(text string) {
+	if strings.HasPrefix(text, "\x1b[H") {
+		s.raw = ""
+	}
+	s.raw += text
+}
+
+func (s *scripted) screen() string { return controlRE.ReplaceAllString(tui.Plain(s.raw), "") }
+
+func (s *scripted) ReadKey() (tui.Key, error) {
+	for len(s.pending) == 0 {
+		screen := s.screen()
+		s.screens = append(s.screens, screen)
+		if s.at >= len(s.steps) {
+			return tui.Key{}, fmt.Errorf("script ended but the app wants a key at:\n%s", screen)
+		}
+		st := s.steps[s.at]
+		switch {
+		case strings.Contains(screen, st.when):
+			s.waits = append(s.waits, s.within)
+			answer := st.keys(screen)
+			if answer == idle {
+				s.at++
+				s.fired = false
+				if s.within == 0 {
+					return tui.Key{}, fmt.Errorf("left idle at a screen that waits forever:\n%s", screen)
+				}
+				return tui.Key{}, tui.ErrIdle
+			}
+			// Uneven gaps, as real typing has.
+			s.clock += 90_000_000 + int64(len(s.screens)*7919%100_000_000)
+			s.pending = append(s.pending, tui.ParseKeys([]byte(answer), s.clock)...)
+			s.fired = true
+			if !st.repeat {
+				s.at++
+				s.fired = false
+			}
+		case st.repeat && s.fired:
+			s.at++
+			s.fired = false
+		default:
+			return tui.Key{}, fmt.Errorf("expected a screen with %q (step %d) but got:\n%s", st.when, s.at, screen)
+		}
+	}
+	k := s.pending[0]
+	s.pending = s.pending[1:]
+	return k, nil
+}
+
+func (s *scripted) done() bool {
+	return s.at >= len(s.steps) || (s.at == len(s.steps)-1 && s.fired)
+}
+
+func (s *scripted) shown() string { return strings.Join(s.screens, "\n") }
+
+// testPlatform is a development platform that counts ejects and can claim
+// that the keyboard is not to be trusted.
+type testPlatform struct {
+	*platform.Dev
+	released int
+	trusted  int
+	suspect  string
+}
+
+func (p *testPlatform) ReleaseTransfer()        { p.released++ }
+func (p *testPlatform) TrustKeyboards()         { p.trusted++ }
+func (p *testPlatform) KeyboardSuspect() string { return p.suspect }
+
+func run(t *testing.T, root string, steps []step) (*scripted, *testPlatform) {
+	t.Helper()
+	return runWith(t, root, steps, "")
+}
+
+// runWith is run with a reason to distrust the keyboard.
+func runWith(t *testing.T, root string, steps []step, suspect string) (*scripted, *testPlatform) {
+	t.Helper()
+	return runOpts(t, root, steps, runOptions{suspect: suspect})
+}
+
+type runOptions struct {
+	suspect string
+	keys    []release.PublicKey
+	want    Exit
+}
+
+func runOpts(t *testing.T, root string, steps []step, o runOptions) (*scripted, *testPlatform) {
+	t.Helper()
+	term := &scripted{steps: steps}
+	p := &testPlatform{Dev: &platform.Dev{Root: root}, suspect: o.suspect}
+	keys := o.keys
+	if keys == nil {
+		keys = []release.PublicKey{}
+	}
+	exit, err := Run(term, p, Options{KDF: &fastKDF, ReleaseKeys: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit != o.want {
+		t.Fatalf("exit = %v, want %v", exit, o.want)
+	}
+	if !term.done() {
+		t.Fatalf("script stopped at step %d of %d", term.at, len(steps))
+	}
+	return term, p
+}
+
+var (
+	wordRE     = regexp.MustCompile(`(\d+)\. ([a-z]+)`)
+	wordNumRE  = regexp.MustCompile(`Word number (\d+):`)
+	wordOfRE   = regexp.MustCompile(`Word (\d+) of 25:`)
+	codeRE     = regexp.MustCompile(`type this code:\s+(\d{3}) (\d{3})`)
+	addressRE  = regexp.MustCompile(`Address\s*\n\s+((?:[A-Z2-7]{2,4} ?)+)`)
+	firstSetup = []step{
+		{when: "Welcome", keys: typed(enter)},
+	}
+)
+
+func readCode(screen string) string {
+	m := codeRE.FindStringSubmatch(screen)
+	return m[1] + m[2] + enter
+}
+
+func lutePath(root string, name string) string {
+	return filepath.Join(root, "transfer", "lute-airgap", name)
+}
+
+// Creates a Falcon account through the screens and returns its address and
+// recovery words.
+func createAccount(t *testing.T, root string) (addr string, words []string) {
+	t.Helper()
+	steps := append(append([]step{}, firstSetup...), []step{
+		{when: "Choose a passphrase", keys: typed("short" + enter)},
+		// Too short: the same screen must come back with the reason.
+		{when: "Use at least", keys: typed(strings.Repeat("\x7f", 5) + pass + enter)},
+		{when: "Type it again", keys: typed(pass + enter)},
+		{when: "Key storage created", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Create a new account"), repeat: true},
+		{when: "What kind of key", keys: typed(enter)},
+		{when: "Write these 25 words", keys: func(screen string) string {
+			for _, m := range wordRE.FindAllStringSubmatch(screen, -1) {
+				words = append(words, m[2])
+			}
+			return enter
+		}},
+		// A wrong answer sends the user back to the phrase.
+		{when: "Check your copy", keys: typed("zzzz" + enter)},
+		{when: "That is not word", keys: typed(enter)},
+		{when: "Write these 25 words", keys: typed(enter)},
+		{when: "Word number", repeat: true, keys: func(screen string) string {
+			n, _ := strconv.Atoi(wordNumRE.FindStringSubmatch(screen)[1])
+			return words[n-1] + enter
+		}},
+		{when: "Account name", keys: typed(strings.Repeat("\x7f", 9) + "Savings" + enter)},
+		{when: "Account ready", keys: func(screen string) string {
+			addr = strings.Join(strings.Fields(addressRE.FindStringSubmatch(screen)[1]), "")
+			return enter
+		}},
+		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		{when: "Send accounts to Lute", keys: pick("Send accounts to Lute"), repeat: true},
+		{when: "Accounts written", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Quit"), repeat: true},
+	}...)
+	term, p := run(t, root, steps)
+	if !slices.Contains(term.waits, phraseIdleLock) || !slices.Contains(term.waits, idleLock) {
+		t.Fatalf("waits %v: the new phrase must allow %v, other screens %v", term.waits, phraseIdleLock, idleLock)
+	}
+	if p.released != 1 {
+		t.Fatalf("transfer stick released %d times, want 1", p.released)
+	}
+	return addr, words
+}
+
+func TestCreateAccountAndExport(t *testing.T) {
+	root := t.TempDir()
+	addr, words := createAccount(t, root)
+	if len(words) != 25 {
+		t.Fatalf("read %d words", len(words))
+	}
+	seed, err := keys.MnemonicToSeed(strings.Join(words, " "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAddr, wantPK, _ := keys.PublicInfo(keys.Falcon25, seed)
+	if addr != wantAddr {
+		t.Fatalf("screen showed %s, phrase gives %s", addr, wantAddr)
+	}
+
+	var file struct {
+		Format   string
+		Accounts []map[string]string
+	}
+	raw, err := os.ReadFile(lutePath(root, "accounts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.Unmarshal(raw, &file)
+	want := map[string]string{"addr": addr, "type": "falcon25", "name": "Savings", "falconPk": base64.StdEncoding.EncodeToString(wantPK)}
+	if file.Format != "lute-airgap/accounts" || len(file.Accounts) != 1 || fmt.Sprint(file.Accounts[0]) != fmt.Sprint(want) {
+		t.Fatalf("accounts file: %s", raw)
+	}
+
+	// Nothing secret may sit in the keystore in clear.
+	ks, _ := os.ReadFile(filepath.Join(root, "data", "keystore.json"))
+	for _, w := range words {
+		if len(w) > 5 && strings.Contains(string(ks), w) {
+			t.Fatalf("recovery word %q is in the keystore file", w)
+		}
+	}
+}
+
+func TestReviewAndSign(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	other := testutil.RandomAddress()
+	g := testutil.Group(testutil.Pay(addr, other, 2_500_000), testutil.Pay(other, addr, 1))
+	os.WriteFile(lutePath(root, "lute-testreq001.unsigned.json"), testutil.Unsigned("testreq001",
+		[]testutil.Item{{Txn: g[0], Signer: addr}, {Txn: g[1]}}, map[string]any{"origin": "Lute test"}), 0o644)
+
+	open := []step{
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Signing request", keys: typed(enter)},
+		{when: "Transaction 1 of 2: Payment", keys: typed(enter), repeat: true},
+		{when: "Transaction 2 of 2: Payment", keys: typed(enter), repeat: true},
+	}
+	steps := []step{
+		{when: "Unlock", keys: typed("not the passphrase" + enter)},
+		{when: "not right", keys: typed(pass + enter)},
+	}
+	steps = append(steps, open...)
+	// Nothing unusual about this request: Esc rejects, Enter signs.
+	steps = append(steps, step{when: "Enter to sign, Esc to reject", keys: typed(esc)})
+	steps = append(steps, open...)
+	steps = append(steps,
+		step{when: "Enter to sign, Esc to reject", keys: typed(enter)},
+		step{when: "1 transaction signed", keys: typed(enter)},
+		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+	term, p := run(t, root, steps)
+	if p.trusted != 1 {
+		t.Fatalf("keyboards trusted %d times, want once, after the passphrase", p.trusted)
+	}
+	if strings.Contains(term.shown(), "type this code") || strings.Contains(term.shown(), "Type yes") {
+		t.Fatal("a plain request asked for more than Enter")
+	}
+
+	shown := term.shown()
+	for _, want := range []string{
+		"Send 2.5 ALGO to", "Algorand MainNet", `"Savings", an account on this device`,
+		"Shown for context only", "Part 1 of 2 in an atomic group", "Lute test (as the file claims)",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("never shown: %q", want)
+		}
+	}
+
+	var signed struct {
+		Format, ID string
+		Stxns      []*string
+	}
+	raw, err := os.ReadFile(lutePath(root, "lute-testreq001.signed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.Unmarshal(raw, &signed)
+	if signed.Format != "lute-airgap/signed" || signed.ID != "testreq001" || len(signed.Stxns) != 2 || signed.Stxns[1] != nil {
+		t.Fatalf("signed file: %s", raw)
+	}
+	blob, _ := base64.StdEncoding.DecodeString(*signed.Stxns[0])
+	var stx types.SignedTxn
+	if err := msgpack.Decode(blob, &stx); err != nil {
+		t.Fatal(err)
+	}
+	if crypto.GetTxID(stx.Txn) != crypto.GetTxID(g[0]) {
+		t.Fatal("signed a different transaction")
+	}
+	if crypto.PQAddressFromSig(stx.PQsig).String() != addr || !crypto.VerifyPQSig(crypto.TransactionBytesToSign(g[0]), stx.PQsig) {
+		t.Fatal("signature is not a valid Falcon signature from the account")
+	}
+}
+
+func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	thief := testutil.RandomAddress()
+	tx := testutil.Pay(addr, thief, 0)
+	tx.RekeyTo = testutil.Addr(thief)
+	path := lutePath(root, "lute-rekeyreq01.unsigned.json")
+	os.WriteFile(path, testutil.Unsigned("rekeyreq01", []testutil.Item{{Txn: tx, Signer: addr}}, nil), 0o644)
+
+	signedPath := strings.Replace(path, ".unsigned.", ".signed.", 1)
+	open := []step{
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Signing request", keys: typed(enter)},
+		{when: "REKEY: hands ALL control", keys: typed(enter), repeat: true},
+	}
+	steps := []step{{when: "Unlock", keys: typed(pass + enter)}}
+	steps = append(steps, open...)
+	steps = append(steps, step{when: "raised 1 warning", keys: typed(esc)})
+	// Enter alone must not sign a request with warnings: anything but yes
+	// rejects it, with no second try.
+	steps = append(steps, open...)
+	steps = append(steps,
+		step{when: "Type yes to sign", keys: typed(enter)},
+		step{when: "You did not type yes", keys: typed(enter)},
+		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+	run(t, root, steps)
+	if _, err := os.Stat(signedPath); err == nil {
+		t.Fatal("a signed file was written")
+	}
+
+	steps = []step{{when: "Unlock", keys: typed(pass + enter)}}
+	steps = append(steps, open...)
+	steps = append(steps,
+		step{when: "Type yes to sign", keys: typed("Yes" + enter)},
+		step{when: "1 transaction signed", keys: typed(enter)},
+		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+	run(t, root, steps)
+	if _, err := os.Stat(signedPath); err != nil {
+		t.Fatal("typing yes did not sign")
+	}
+}
+
+func TestSignedRequestsCanBeDeleted(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	write := func(id string, signed bool) {
+		os.WriteFile(lutePath(root, "lute-"+id+".unsigned.json"), testutil.Unsigned(id,
+			[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil), 0o644)
+		if signed {
+			os.WriteFile(lutePath(root, "lute-"+id+".signed.json"), []byte("{}"), 0o644)
+		}
+	}
+	write("oldreq0001", true)
+	write("oldreq0002", true)
+	write("newreq0001", false)
+
+	steps := []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		// Keeping them is the first answer, and changes nothing.
+		{when: "Choose a request", keys: pick("Delete the 2 signed requests"), repeat: true},
+		{when: "Delete signed requests?", keys: typed(enter)},
+		{when: "Choose a request", keys: pick("Delete the 2 signed requests"), repeat: true},
+		{when: "Delete signed requests?", keys: pick("Delete"), repeat: true},
+		{when: "2 signed requests deleted", keys: typed(enter)},
+		// The one unsigned request is left, and opens without a menu.
+		{when: "Signing request", keys: typed(esc)},
+		{when: "Main menu", keys: pick("Quit"), repeat: true},
+	}
+	run(t, root, steps)
+	left, _ := os.ReadDir(filepath.Dir(lutePath(root, "x")))
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != "accounts.json lute-newreq0001.unsigned.json" {
+		t.Fatalf("left on the stick: %s", got)
+	}
+}
+
+func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	path := lutePath(root, "lute-codereq001.unsigned.json")
+	os.WriteFile(path, testutil.Unsigned("codereq001",
+		[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil), 0o644)
+	signedPath := strings.Replace(path, ".unsigned.", ".signed.", 1)
+	const reason = "A keyboard was connected after you typed your passphrase."
+
+	open := []step{
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Signing request", keys: typed(enter)},
+		{when: "Transaction 1 of 1: Payment", keys: typed(enter), repeat: true},
+	}
+	steps := []step{{when: "Unlock", keys: typed(pass + enter)}}
+	steps = append(steps, open...)
+	// The word yes will not do, and a wrong code gets no second try.
+	steps = append(steps,
+		step{when: "type this code", keys: typed("yes" + enter)},
+		step{when: "That was not the code", keys: typed(enter)},
+		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+	term, _ := runWith(t, root, steps, reason)
+	if !strings.Contains(strings.Join(strings.Fields(term.shown()), " "), reason) {
+		t.Fatal("the reason for the code was never shown")
+	}
+	if _, err := os.Stat(signedPath); err == nil {
+		t.Fatal("a signed file was written without the code")
+	}
+
+	steps = []step{{when: "Unlock", keys: typed(pass + enter)}}
+	steps = append(steps, open...)
+	steps = append(steps,
+		step{when: "type this code", keys: readCode},
+		step{when: "1 transaction signed", keys: typed(enter)},
+		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+	runWith(t, root, steps, reason)
+	if _, err := os.Stat(signedPath); err != nil {
+		t.Fatal("the right code did not sign")
+	}
+}
+
+func TestTextSizeIsChosenRememberedAndRestored(t *testing.T) {
+	root := t.TempDir()
+	createAccount(t, root)
+	// With nothing saved, the largest font that leaves a usable screen.
+	// F2 works on every screen, the passphrase prompt included: from Large
+	// it goes round to Small, then Medium.
+	term, _ := run(t, root, []step{
+		{when: "Unlock", keys: typed(f2 + pass + enter)},
+		{when: "Main menu", keys: typed(f2)},
+		{when: "Main menu", keys: pick("Quit"), repeat: true},
+	})
+	if got := strings.Join(term.fonts, " "); got != "TER16x32 VGA8x16 10x18" {
+		t.Fatalf("fonts set: %s", got)
+	}
+	if strings.Contains(term.shown(), "Text size") {
+		t.Fatal("text size is still in a menu; F2 is the way to change it")
+	}
+	raw, _ := os.ReadFile(filepath.Join(root, "data", "settings.json"))
+	if string(raw) != `{"textSize":"Medium"}` {
+		t.Fatalf("settings file: %s", raw)
+	}
+	term, _ = run(t, root, []step{{when: "Unlock", keys: typed(esc)}})
+	if got := strings.Join(term.fonts, " "); got != "10x18" {
+		t.Fatalf("fonts set on the next start: %s", got)
+	}
+}
+
+func TestBannerFitsOrIsLeftOut(t *testing.T) {
+	width := func(lines []string) int {
+		w := 0
+		for _, l := range lines {
+			if n := len([]rune(tui.Plain(l))); n > w {
+				w = n
+			}
+		}
+		return w
+	}
+	full := banner(92, 40)
+	if len(full) != 16 || !strings.Contains(strings.Join(full, "\n"), "A I R G A P") {
+		t.Fatalf("full banner has %d lines", len(full))
+	}
+	if w := width(full); w > 92 {
+		t.Fatalf("full banner is %d wide", w)
+	}
+	word := banner(60, 14)
+	if len(word) != 13 || width(word) > 60 {
+		t.Fatalf("wordmark banner: %d lines, %d wide", len(word), width(word))
+	}
+	if banner(92, 8) != nil || banner(30, 40) != nil {
+		t.Fatal("a banner was drawn where it does not fit")
+	}
+	for _, l := range append(full, word...) {
+		for _, r := range tui.Plain(l) {
+			if r > 0x7e {
+				t.Fatalf("banner uses %q: keep it to ASCII, which every console font has", r)
+			}
+		}
+	}
+}
+
+func TestRestoreEd25519FromTypedWords(t *testing.T) {
+	root := t.TempDir()
+	seed := []byte("an ed25519 seed of 32 bytes.....")
+	mn, _ := mnemonic.FromKey(seed)
+	words := strings.Fields(mn)
+	want, _, _ := keys.PublicInfo(keys.Algo25, seed)
+
+	term, _ := run(t, root, append(append([]step{}, firstSetup...), []step{
+		{when: "Choose a passphrase", keys: typed(pass + enter)},
+		{when: "Type it again", keys: typed(pass + enter)},
+		{when: "Key storage created", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Restore an account"), repeat: true},
+		{when: "Which kind of account", keys: pick("Ed25519"), repeat: true},
+		{when: "Word ", repeat: true, keys: func(screen string) string {
+			// Four letters identify a word; shorter words are typed whole.
+			n, _ := strconv.Atoi(wordOfRE.FindStringSubmatch(screen)[1])
+			w := words[n-1]
+			if len(w) > 4 {
+				w = w[:4]
+			}
+			return w + " "
+		}},
+		{when: "All words entered", keys: typed(enter)},
+		{when: "Is this the account?", keys: typed(down + enter)},
+		{when: "Account name", keys: typed(enter)},
+		{when: "Account ready", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Quit"), repeat: true},
+	}...))
+	if !strings.Contains(strings.Join(strings.Fields(term.shown()), ""), want) {
+		t.Fatal("restored address never shown")
+	}
+	raw, _ := os.ReadFile(filepath.Join(root, "data", "keystore.json"))
+	if !strings.Contains(string(raw), want) {
+		t.Fatal("restored account not in the keystore")
+	}
+}
+
+func TestEveryKeyPressFeedsThePool(t *testing.T) {
+	// The timing pool must see every key any screen reads, with no screen
+	// having to ask for it.
+	term := &scripted{steps: []step{
+		{when: "Welcome", keys: typed(enter)},
+		{when: "Choose a passphrase", keys: typed("abc" + esc)},
+	}}
+	a := newApp(term, &testPlatform{Dev: &platform.Dev{Root: t.TempDir()}}, Options{KDF: &fastKDF})
+	if exit, err := a.start(); err != nil || exit != Quit {
+		t.Fatalf("exit %v, err %v", exit, err)
+	}
+	if got := a.timings.Count(); got != 5 {
+		t.Fatalf("pool saw %d keys, the screens read 5", got)
+	}
+}
+
+func TestIdleSessionLocksItself(t *testing.T) {
+	root := t.TempDir()
+	createAccount(t, root)
+	term, _ := run(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		// Left alone, even deep in a menu, the device locks.
+		{when: "Send accounts to Lute", keys: typed(idle)},
+		{when: "Locked after 5 minutes", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Quit"), repeat: true},
+	})
+	if term.waits[0] != 0 {
+		t.Fatalf("the unlock screen gave up waiting after %v", term.waits[0])
+	}
+	// The art marks the lock screen, and only the lock screen.
+	for _, screen := range term.screens {
+		art := strings.Contains(screen, "A I R G A P")
+		if locked := strings.Contains(screen, "\n  Unlock\n"); art != locked {
+			t.Fatalf("art shown: %v, on the lock screen: %v, at:\n%s", art, locked, screen)
+		}
+	}
+	if !strings.Contains(term.shown(), "A I R G A P") {
+		t.Fatal("no art on the lock screen")
+	}
+}
+
+// writeUpdate puts a signed update on the transfer stick.
+func writeUpdate(t *testing.T, root string, sk release.SecretKey, version string, content []byte) string {
+	t.Helper()
+	path := lutePath(root, "lute-airgap-update-"+version+".efi")
+	sig, err := sk.Sign(content, release.KindUpdate+" "+version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(path, content, 0o644)
+	os.WriteFile(path+".minisig", sig, 0o644)
+	return path
+}
+
+func installed(root string) string {
+	raw, _ := os.ReadFile(filepath.Join(root, "boot", "EFI", "BOOT", "BOOTX64.EFI"))
+	return string(raw)
+}
+
+func TestSignedUpdateInstallsAndRestarts(t *testing.T) {
+	root := t.TempDir()
+	createAccount(t, root)
+	sk, _ := release.GenerateKey()
+	writeUpdate(t, root, sk, "9.0.0", []byte("version 9.0.0"))
+	// A newer file whose contents were changed after signing is ignored.
+	tampered := writeUpdate(t, root, sk, "9.1.0", []byte("version 9.1.0"))
+	os.WriteFile(tampered, []byte("version 9.1.0, changed"), 0o644)
+
+	term, _ := runOpts(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+		{when: "Update Lute Airgap", keys: pick("Update Lute Airgap"), repeat: true},
+		// Cancel is first, so a stray Enter installs nothing.
+		{when: "Install update?", keys: typed(enter)},
+		{when: "Update Lute Airgap", keys: pick("Update Lute Airgap"), repeat: true},
+		{when: "Install update?", keys: pick("Install update"), repeat: true},
+		{when: "Update installed", keys: typed(enter)},
+	}, runOptions{keys: []release.PublicKey{sk.Public()}, want: Restart})
+	if got := installed(root); got != "version 9.0.0" {
+		t.Fatalf("installed %q", got)
+	}
+	shown := strings.Join(strings.Fields(term.shown()), " ")
+	for _, want := range []string{"Version 9.0.0 is ready to install", sk.Public().IDString(), "accounts and passphrase stay as they are"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("never shown: %q", want)
+		}
+	}
+}
+
+func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
+	root := t.TempDir()
+	createAccount(t, root)
+	ours, _ := release.GenerateKey()
+	theirs, _ := release.GenerateKey()
+	old := Version
+	Version = "1.0.0"
+	defer func() { Version = old }()
+
+	writeUpdate(t, root, theirs, "2.0.0", []byte("not ours"))
+	writeUpdate(t, root, ours, "0.9.0", []byte("older"))
+	os.WriteFile(lutePath(root, "lute-airgap-update-3.0.0.efi"), []byte("no signature"), 0o644)
+
+	term, _ := runOpts(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+		{when: "Update Lute Airgap", keys: pick("Update Lute Airgap"), repeat: true},
+		{when: "Nothing installed", keys: typed(enter)},
+		{when: "Update Lute Airgap", keys: typed(esc)},
+		{when: "Main menu", keys: pick("Quit"), repeat: true},
+	}, runOptions{keys: []release.PublicKey{ours.Public()}})
+	if installed(root) != "" {
+		t.Fatal("something was installed")
+	}
+	shown := strings.Join(strings.Fields(term.shown()), " ")
+	for _, want := range []string{
+		"not signed with a Lute Airgap release key",
+		"version 0.9.0, and this stick already runs 1.0.0",
+		"lute-airgap-update-3.0.0.efi.minisig, is missing",
+		"may have been changed on the computer it came from",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("never shown: %q", want)
+		}
+	}
+}

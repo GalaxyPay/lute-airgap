@@ -1,0 +1,11 @@
+# The user documentation, published with GitHub Pages from this folder
+# (Settings > Pages > Deploy from a branch > /docs). GitHub builds it with
+# its own Jekyll; there is nothing to install or run.
+title: Lute Airgap
+description: Keep the keys to your Algorand accounts on a computer that cannot go online.
+theme: minima
+header_pages:
+  - make-the-stick.md
+  - user-guide.md
+  - safety.md
+  - troubleshooting.md
