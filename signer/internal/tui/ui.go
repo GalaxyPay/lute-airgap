@@ -129,6 +129,73 @@ type UI struct {
 	// inHotkey is true while a hotkey runs; the others are off meanwhile,
 	// so a hotkey's own screens cannot start another.
 	inHotkey bool
+	// toast is the note on screen, if any.
+	toast *toast
+	// redraw draws the last screen again, to take a toast off it.
+	redraw func()
+}
+
+// toast is a short note drawn just above the key legend.
+type toast struct {
+	text  string
+	paint func(string) string
+	until time.Time
+}
+
+// ToastFor is how long a toast stays on screen.
+const ToastFor = 5 * time.Second
+
+// Toast shows a note on the screens that follow, until ToastFor has passed
+// or a key is pressed. It is for news that asks nothing of the user, such as
+// a task done; anything they must read or act on belongs in a Message. paint
+// may be nil. A toast only covers rows the screen leaves blank, so it never
+// hides what a screen shows. On a terminal that is not an IdleTerminal it
+// stays until the next key.
+func (u *UI) Toast(text string, paint func(string) string) {
+	u.toast = &toast{text, paint, time.Now().Add(ToastFor)}
+}
+
+// clearToast takes the toast off the screen.
+func (u *UI) clearToast() {
+	u.toast = nil
+	if u.redraw != nil {
+		u.redraw()
+	}
+}
+
+// toastLines lays the toast out as a solid block of at most room rows,
+// indented like the body and clear of the screen's last column.
+func (u *UI) toastLines(total, room int) []string {
+	t := u.toast
+	if t == nil || room < 1 || !time.Now().Before(t.until) {
+		return nil
+	}
+	width := total - 6
+	if width > u.Cols()-2 {
+		width = u.Cols() - 2
+	}
+	text := Wrap(t.text, width, "")
+	if len(text) > room {
+		text = text[:room]
+		last := []rune(text[room-1])
+		if len(last) > width-3 {
+			last = last[:width-3]
+		}
+		text[room-1] = string(last) + "..."
+	}
+	block := 0
+	for _, l := range text {
+		block = max(block, utf8.RuneCountInString(l))
+	}
+	paint := t.paint
+	if paint == nil {
+		paint = func(s string) string { return s }
+	}
+	out := make([]string, len(text))
+	for i, l := range text {
+		out[i] = "  " + paint(Reverse(" "+l+strings.Repeat(" ", block-utf8.RuneCountInString(l))+" "))
+	}
+	return out
 }
 
 // Hint is one entry of the key legend: a key, and what it does here.
@@ -238,14 +305,43 @@ func (u *UI) Para(text string, paint func(string) string) []string {
 	return lines
 }
 
-// Key waits for the next key.
+// Key waits for the next key. A toast on screen is taken off when it
+// expires, without ending the wait, and when the key comes.
 func (u *UI) Key() Key {
 	var k Key
 	var err error
-	if it, ok := u.Term.(IdleTerminal); ok && u.Idle > 0 {
-		k, err = it.ReadKeyWithin(u.Idle)
-	} else {
-		k, err = u.Term.ReadKey()
+	it, timed := u.Term.(IdleTerminal)
+	idleLeft := u.Idle
+	for {
+		wait, forToast := idleLeft, false
+		if !timed {
+			wait = 0
+		} else if t := u.toast; t != nil {
+			left := time.Until(t.until)
+			if left <= 0 {
+				u.clearToast()
+				continue
+			}
+			if wait == 0 || left < wait {
+				wait, forToast = left, true
+			}
+		}
+		start := time.Now()
+		if wait > 0 {
+			k, err = it.ReadKeyWithin(wait)
+		} else {
+			k, err = u.Term.ReadKey()
+		}
+		if forToast && errors.Is(err, ErrIdle) {
+			if idleLeft > 0 {
+				if idleLeft -= time.Since(start); idleLeft <= 0 {
+					panic(Idle{})
+				}
+			}
+			u.clearToast()
+			continue
+		}
+		break
 	}
 	if errors.Is(err, ErrIdle) {
 		panic(Idle{})
@@ -253,6 +349,8 @@ func (u *UI) Key() Key {
 	if err != nil {
 		panic(Closed{err})
 	}
+	// Every screen redraws after a key, which takes the toast off.
+	u.toast = nil
 	if u.OnKey != nil {
 		u.OnKey(k)
 	}
@@ -275,6 +373,8 @@ func (u *UI) Key() Key {
 func (u *UI) runHotkey(h Hotkey) {
 	u.inHotkey = true
 	defer func() { u.inHotkey = false }()
+	// A lock or power-off screen is no place for news.
+	u.toast = nil
 	h.Run()
 }
 
@@ -336,6 +436,7 @@ func (u *UI) Draw(title string, body []string, hints []Hint, scroll int) {
 }
 
 func (u *UI) draw(title string, body []string, legend []string, scroll int) {
+	u.redraw = func() { u.draw(title, body, legend, scroll) }
 	total, _ := u.Term.Size()
 	st := u.Status()
 	left := " " + product + " "
@@ -378,6 +479,14 @@ func (u *UI) draw(title string, body []string, legend []string, scroll int) {
 	if len(legend) < 2 {
 		lines = append(lines, "")
 	}
+	// A toast takes the blank rows just above the legend, never a row the
+	// screen has put something on.
+	room := 0
+	for i := len(lines) - 1; i >= 4 && strings.TrimSpace(lines[i]) == ""; i-- {
+		room++
+	}
+	toast := u.toastLines(total, room)
+	copy(lines[len(lines)-len(toast):], toast)
 	lines = append(lines, legend...)
 	u.Term.Write(esc + "H" + strings.Join(lines, esc+"K\r\n") + esc + "K" + esc + "J")
 }

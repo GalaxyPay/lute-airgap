@@ -418,8 +418,7 @@ func TestReviewAndSign(t *testing.T) {
 		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
 		{when: "Transaction 1 of 2: Payment", keys: typed(enter), repeat: true},
 		{when: "Transaction 2 of 2: Payment", keys: typed(enter), repeat: true},
-		{when: "1 transaction signed", keys: typed(enter)},
-		{when: "Main menu", keys: typed(quit)},
+		{when: "1 transaction signed", keys: typed(quit)},
 	}
 	term, p := run(t, root, steps)
 	if p.trusted != 1 {
@@ -497,8 +496,7 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	steps = append(steps, open...)
 	steps = append(steps,
 		step{when: "Type yes to sign", keys: typed("Yes" + enter)},
-		step{when: "1 transaction signed", keys: typed(enter)},
-		step{when: "Main menu", keys: typed(quit)})
+		step{when: "1 transaction signed", keys: typed(quit)})
 	run(t, root, steps)
 	if _, err := os.Stat(signedPath); err != nil {
 		t.Fatal("typing yes did not sign")
@@ -527,12 +525,17 @@ func TestSignedRequestsCanBeDeleted(t *testing.T) {
 		{when: "Delete signed requests?", keys: typed(enter)},
 		{when: "Choose a request", keys: pick("Delete the 2 signed requests"), repeat: true},
 		{when: "Delete signed requests?", keys: pick("Delete"), repeat: true},
-		{when: "2 signed requests deleted", keys: typed(enter)},
-		// The one unsigned request is left, and opens without a menu.
-		{when: "Transaction 1 of 1: Payment", keys: typed(esc)},
+		// The one unsigned request is left, and opens without a menu, with
+		// the news of the deletion on it.
+		{when: "2 signed requests deleted", keys: typed(esc)},
 		{when: "Main menu", keys: typed(quit)},
 	}
-	run(t, root, steps)
+	term, _ := run(t, root, steps)
+	for _, screen := range term.screens {
+		if strings.Contains(screen, "2 signed requests deleted") && !strings.Contains(screen, "Transaction 1 of 1: Payment") {
+			t.Fatalf("the unsigned request did not open after the deletion:\n%s", screen)
+		}
+	}
 	left, _ := os.ReadDir(filepath.Dir(lutePath(root, "x")))
 	var names []string
 	for _, e := range left {
@@ -575,8 +578,7 @@ func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 	steps = append(steps, open...)
 	steps = append(steps,
 		step{when: "type this code", keys: readCode},
-		step{when: "1 transaction signed", keys: typed(enter)},
-		step{when: "Main menu", keys: typed(quit)})
+		step{when: "1 transaction signed", keys: typed(quit)})
 	runWith(t, root, steps, reason)
 	if _, err := os.Stat(signedPath); err != nil {
 		t.Fatal("the right code did not sign")

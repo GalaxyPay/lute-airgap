@@ -238,11 +238,11 @@ def second_boot(stick, transfer, addr, update):
     if "type this code" in seen or "Type yes" in seen:
         raise SystemExit("FAIL: a plain request asked for more than Enter")
     child.send(ENTER)
+    # The signing is reported in a toast on the main menu, which is drawn
+    # before it in the same frame; no key is needed to get back there.
     child.expect("1 transaction signed")
     step("request reviewed and signed")
-    child.send(ENTER)
 
-    child.expect("Main menu")
     child.send("3")  # Device
     child.send(ENTER)
     child.expect("Update Lute Airgap")
