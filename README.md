@@ -134,9 +134,12 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 ## Releasing
 
-Set `signer/VERSION`, then push a tag `v<version>`.
+Work happens on `dev`. To release, bump `signer/VERSION` and merge a pull
+request from `dev` into `main`; CI on that pull request boot-tests the image
+and fails if the version is already released. On the merge,
 [release.yml](.github/workflows/release.yml) runs the boot test, builds the
-release image, signs it, and attaches to a draft release:
+release image, signs it, tags the commit `v<version>`, and attaches to a
+draft release for a maintainer to publish:
 
 | File                                        | What                                     |
 | ------------------------------------------- | ---------------------------------------- |

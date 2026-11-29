@@ -1,28 +1,59 @@
 name: Release
 
-# Pushing a tag like v0.4.0 builds the image, signs it and the update file
-# with the release key, and attaches everything to a draft release for a
-# maintainer to review and publish.
+# A push to main (a merged pull request) whose signer/VERSION has not been
+# released yet builds the image, signs it and the update file with the
+# release key, tags the commit v<version>, and attaches everything to a
+# draft release for a maintainer to review and publish. A push that keeps an
+# already released version builds nothing.
 #
-# Needs the repository secret LUTE_AIRGAP_SIGNING_KEY: the secret key made
-# by `signer/release-tool.sh keygen`, whose public half is
+# Needs the secret LUTE_AIRGAP_SIGNING_KEY in the release environment: the
+# secret key made by `signer/release-tool.sh keygen`, whose public half is
 # release/lute-airgap.pub. See README, Releasing.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: write
 
+# Two quick merges must not both try to release the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(cat signer/VERSION)
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+          # A draft release has no tag yet, so check for both.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null ||
+             gh release view "v$v" >/dev/null 2>&1; then
+            echo "::notice::v$v is already released; bump signer/VERSION to release this."
+            echo "new=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "new=true" >>"$GITHUB_OUTPUT"
+          fi
+
   image:
+    needs: version
+    if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Tag matches the signer version
-        run: test "v$(cat signer/VERSION)" = "$GITHUB_REF_NAME"
       - name: Allow the build container to use KVM
         run: sudo chmod 666 /dev/kvm || true
       - name: Test image boots, signs and updates
@@ -33,7 +64,7 @@ jobs:
         env:
           LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
         run: |
-          v=$(cat signer/VERSION)
+          v=$VERSION
           update="os/output/lute-airgap-update-$v.efi"
           mv os/output/lute-airgap.efi "$update"
           (cd os/output && sha256sum "$(basename "$update")" > "$(basename "$update").sha256")
@@ -47,12 +78,14 @@ jobs:
             -kind lute-airgap-image -version "$v" os/output/lute-airgap.img
           bash signer/release-tool.sh verify -public release/lute-airgap.pub \
             -kind lute-airgap-update -version "$v" "$update"
-      - name: Draft release
+      - name: Tag and draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(cat signer/VERSION)
-          gh release create "$GITHUB_REF_NAME" --draft --generate-notes \
+          v=$VERSION
+          git tag "v$v" "$GITHUB_SHA"
+          git push origin "v$v"
+          gh release create "v$v" --draft --verify-tag --generate-notes \
             os/output/lute-airgap.img \
             os/output/lute-airgap.img.minisig \
             os/output/lute-airgap.img.sha256 \
