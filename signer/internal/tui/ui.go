@@ -118,11 +118,28 @@ type UI struct {
 	// Idle, when not zero, is how long Key waits for a key before giving
 	// up with an Idle panic. It needs a terminal that is an IdleTerminal.
 	Idle time.Duration
+	// Hotkeys work on every screen that reads a key, and are listed in the
+	// key legend.
+	Hotkeys []Hotkey
 
 	// size indexes TextSizes; sizable is false where the terminal cannot
 	// change its font.
 	size    int
 	sizable bool
+	// inHotkey is true while a hotkey runs; the others are off meanwhile,
+	// so a hotkey's own screens cannot start another.
+	inHotkey bool
+}
+
+// Hint is one entry of the key legend: a key, and what it does here.
+type Hint struct{ Key, Action string }
+
+// Hotkey is a key that works on every screen. Run may panic to unwind the
+// screens; when it returns, the screen that read the key carries on.
+type Hotkey struct {
+	Key  KeyName
+	Hint Hint
+	Run  func()
 }
 
 const product = "LUTE AIRGAP"
@@ -244,11 +261,81 @@ func (u *UI) Key() Key {
 	if k.Name == KeyF2 && u.sizable {
 		u.SetTextSize((u.size + 1) % len(TextSizes))
 	}
+	if !u.inHotkey {
+		for _, h := range u.Hotkeys {
+			if h.Key == k.Name {
+				u.runHotkey(h)
+				break
+			}
+		}
+	}
 	return k
 }
 
-// Draw shows a screen. A body longer than the screen is cut from scroll.
-func (u *UI) Draw(title string, body []string, footer string, scroll int) {
+func (u *UI) runHotkey(h Hotkey) {
+	u.inHotkey = true
+	defer func() { u.inHotkey = false }()
+	h.Run()
+}
+
+// globalHints are the legend entries for keys that work everywhere.
+func (u *UI) globalHints() []Hint {
+	var hints []Hint
+	if u.sizable {
+		hints = append(hints, Hint{"F2", "Text size"})
+	}
+	if !u.inHotkey {
+		for _, h := range u.Hotkeys {
+			hints = append(hints, h.Hint)
+		}
+	}
+	return hints
+}
+
+func hintWidth(h Hint) int { return len(h.Key) + 3 + len(h.Action) }
+
+// pack lays hints out on one line of width, leaving out any that do not fit.
+func pack(hints []Hint, width int) (string, int) {
+	line, used := "", 0
+	for _, h := range hints {
+		w := hintWidth(h)
+		if used > 0 {
+			w += 2
+		}
+		if used+w > width {
+			continue
+		}
+		if used > 0 {
+			line += "  "
+		}
+		line += Reverse(" "+h.Key+" ") + " " + h.Action
+		used += w
+	}
+	return line, used
+}
+
+// legend is the key legend for the bottom of the screen: the screen's own
+// keys on the left and the global ones on the right, or on two lines when
+// both do not fit on one.
+func (u *UI) legend(hints []Hint, total int) []string {
+	width := total - 2
+	globals := u.globalHints()
+	left, lw := pack(hints, width)
+	right, rw := pack(globals, width)
+	if lw+2+rw <= width {
+		return []string{" " + left + strings.Repeat(" ", width-lw-rw) + right}
+	}
+	return []string{" " + left, " " + strings.Repeat(" ", width-rw) + right}
+}
+
+// Draw shows a screen with a key legend at the bottom. A body longer than
+// the screen is cut from scroll.
+func (u *UI) Draw(title string, body []string, hints []Hint, scroll int) {
+	total, _ := u.Term.Size()
+	u.draw(title, body, u.legend(hints, total), scroll)
+}
+
+func (u *UI) draw(title string, body []string, legend []string, scroll int) {
 	total, _ := u.Term.Size()
 	st := u.Status()
 	left := " " + product + " "
@@ -261,16 +348,24 @@ func (u *UI) Draw(title string, body []string, footer string, scroll int) {
 	if st.OK {
 		paint = Green
 	}
-	lines := []string{
-		Reverse(left+strings.Repeat(" ", gap)) + paint(Reverse(right)),
-		"",
-		"  " + Bold(title),
-		"",
-	}
 	rows := u.BodyRows()
 	end := scroll + rows
 	if end > len(body) {
 		end = len(body)
+	}
+	// Where a long body is, at the right of the title.
+	heading := "  " + Bold(title)
+	if len(body) > rows {
+		more := fmt.Sprintf("lines %d-%d of %d", scroll+1, end, len(body))
+		if pad := total - 3 - utf8.RuneCountInString(Plain(title)) - len(more) - 1; pad >= 2 {
+			heading += strings.Repeat(" ", pad) + Dim(more)
+		}
+	}
+	lines := []string{
+		Reverse(left+strings.Repeat(" ", gap)) + paint(Reverse(right)),
+		"",
+		heading,
+		"",
 	}
 	for _, l := range body[scroll:end] {
 		lines = append(lines, "  "+l)
@@ -278,21 +373,19 @@ func (u *UI) Draw(title string, body []string, footer string, scroll int) {
 	for i := end - scroll; i < rows; i++ {
 		lines = append(lines, "")
 	}
-	more := ""
-	if len(body) > rows {
-		more = fmt.Sprintf("  lines %d-%d of %d", scroll+1, end, len(body))
+	// The legend sits on the bottom row, and takes the one above it too
+	// when it needs two.
+	if len(legend) < 2 {
+		lines = append(lines, "")
 	}
-	if u.sizable {
-		more += "  F2 changes text size"
-	}
-	more = Dim(more)
-	lines = append(lines, more, "  "+Dim(footer))
+	lines = append(lines, legend...)
 	u.Term.Write(esc + "H" + strings.Join(lines, esc+"K\r\n") + esc + "K" + esc + "J")
 }
 
 // Busy shows a screen with no input, while something slow runs.
 func (u *UI) Busy(title, text string) {
-	u.Draw(title, u.Para(text, nil), "Please wait...", 0)
+	// No key is read here, so the legend offers none.
+	u.draw(title, u.Para(text, nil), []string{" " + Dim("Please wait...")}, 0)
 	// Lets a slow terminal paint before a long computation starts.
 	time.Sleep(30 * time.Millisecond)
 }
@@ -302,6 +395,8 @@ type MenuOpts struct {
 	Intro    []string
 	Initial  int
 	NoEscape bool
+	// Esc says what Esc does, for the legend; default "Back".
+	Esc string
 }
 
 // Menu returns the chosen value, or ok=false on Esc.
@@ -310,9 +405,9 @@ func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value
 	if sel < 0 || sel >= len(items) {
 		sel = 0
 	}
-	footer := "Up/Down to move, Enter to choose"
+	hints := []Hint{{"Up/Down", "Move"}, {"Enter", "Choose"}}
 	if !opts.NoEscape {
-		footer += ", Esc to go back"
+		hints = append(hints, Hint{"Esc", or(opts.Esc, "Back")})
 	}
 	for {
 		body := append([]string{}, opts.Intro...)
@@ -344,7 +439,7 @@ func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value
 				scroll = 0
 			}
 		}
-		u.Draw(title, body, footer, scroll)
+		u.Draw(title, body, hints, scroll)
 		key := u.Key()
 		switch key.Name {
 		case KeyUp:
@@ -378,6 +473,15 @@ type InputOpts struct {
 	MaxLength int
 	// Validate returns a problem to show, or "".
 	Validate func(string) string
+	// Esc says what Esc does, for the legend; default "Back".
+	Esc string
+}
+
+func or(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
 }
 
 // Input returns the typed text, or ok=false on Esc.
@@ -401,7 +505,7 @@ func (u *UI) Input(title string, opts InputOpts) (string, bool) {
 		if problem != "" {
 			body = append(body, u.Para(problem, Red)...)
 		}
-		u.Draw(title, body, "Enter to confirm, Esc to go back", 0)
+		u.Draw(title, body, []Hint{{"Enter", "Confirm"}, {"Esc", or(opts.Esc, "Back")}}, 0)
 		key := u.Key()
 		switch key.Name {
 		case KeyChar:
@@ -437,7 +541,8 @@ func wipe(r []rune) {
 
 // PagerOpts adjusts a pager.
 type PagerOpts struct {
-	Footer string
+	// Hints label the keys that end the pager; default Enter to continue.
+	Hints []Hint
 	// Keys end the pager; default Enter and Esc.
 	Keys []KeyName
 	// MustReachEnd makes ending keys other than Esc page down until the
@@ -451,9 +556,9 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 	if keys == nil {
 		keys = []KeyName{KeyEnter, KeyEscape}
 	}
-	footerEnd := opts.Footer
-	if footerEnd == "" {
-		footerEnd = "Enter to continue"
+	endHints := opts.Hints
+	if endHints == nil {
+		endHints = []Hint{{"Enter", "Continue"}}
 	}
 	scroll := 0
 	for {
@@ -466,14 +571,21 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 			scroll = maxScroll
 		}
 		atEnd := scroll >= maxScroll
-		footer := footerEnd
+		hints := endHints
 		if !atEnd {
-			footer = "Down/PgDn to read on"
-			if !opts.MustReachEnd {
-				footer += ", " + footerEnd
+			if opts.MustReachEnd {
+				// Enter pages down here, so it is not yet what the hint says.
+				hints = []Hint{{"Enter/PgDn", "Read on"}}
+				for _, h := range endHints {
+					if h.Key != "Enter" {
+						hints = append(hints, h)
+					}
+				}
+			} else {
+				hints = append([]Hint{{"PgDn", "Read on"}}, endHints...)
 			}
 		}
-		u.Draw(title, body, footer, scroll)
+		u.Draw(title, body, hints, scroll)
 		key := u.Key()
 		page := rows - 1
 		switch {
@@ -507,9 +619,10 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 	}
 }
 
-// Message shows text and waits for Enter.
-func (u *UI) Message(title string, body []string, footer string) {
-	u.Pager(title, body, PagerOpts{Footer: footer, Keys: []KeyName{KeyEnter}})
+// Message shows text and waits for Enter. enter says what Enter does, for
+// the legend; "" is Continue.
+func (u *UI) Message(title string, body []string, enter string) {
+	u.Pager(title, body, PagerOpts{Hints: []Hint{{"Enter", or(enter, "Continue")}}, Keys: []KeyName{KeyEnter}})
 }
 
 // Error shows an error and waits for Enter.
@@ -523,7 +636,7 @@ func (u *UI) Confirm(title string, intro []string, yes, no string) bool {
 	if no == "" {
 		no = "Cancel"
 	}
-	v, ok := Menu(u, title, []MenuItem[bool]{{Label: no, Value: false}, {Label: yes, Value: true}}, MenuOpts{Intro: intro})
+	v, ok := Menu(u, title, []MenuItem[bool]{{Label: no, Value: false}, {Label: yes, Value: true}}, MenuOpts{Intro: intro, Esc: "Cancel"})
 	return ok && v
 }
 
@@ -551,9 +664,9 @@ func (u *UI) Words(title string, count int, wordlist []string, intro []string) [
 		}
 		body = append(body, u.WordGrid(words, count)...)
 		body = append(body, "")
-		footer := "Enter to continue, Backspace to correct"
+		hints := []Hint{{"Enter", "Continue"}, {"Backspace", "Correct"}, {"Esc", "Cancel"}}
 		if len(words) < count {
-			footer = "Space or Enter accepts a word, Backspace corrects, Esc cancels"
+			hints = []Hint{{"Space/Enter", "Accept word"}, {"Backspace", "Correct"}, {"Esc", "Cancel"}}
 			hint := ""
 			switch {
 			case current != "" && len(matches) == 0:
@@ -568,7 +681,7 @@ func (u *UI) Words(title string, count int, wordlist []string, intro []string) [
 		if note != "" {
 			body = append(body, Red(note))
 		}
-		u.Draw(title, body, footer, 0)
+		u.Draw(title, body, hints, 0)
 		key := u.Key()
 		note = ""
 		if key.Name == KeyEscape {

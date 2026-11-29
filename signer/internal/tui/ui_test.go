@@ -64,6 +64,57 @@ func TestTextSizeDefaultsToTheLargestUsableAndCycles(t *testing.T) {
 	}
 }
 
+func TestF9AndF10Parse(t *testing.T) {
+	keys := ParseKeys([]byte("\x1b[20~\x1b[21~"), 0)
+	if len(keys) != 2 || keys[0].Name != KeyF9 || keys[1].Name != KeyF10 {
+		t.Fatalf("parsed as %+v", keys)
+	}
+}
+
+// sizedTerm is a screen of a given size that remembers the last frame.
+type sizedTerm struct {
+	cols, rows int
+	frame      string
+}
+
+func (s *sizedTerm) Size() (int, int)      { return s.cols, s.rows }
+func (s *sizedTerm) Write(text string)     { s.frame = text }
+func (s *sizedTerm) ReadKey() (Key, error) { return Key{}, nil }
+func (s *sizedTerm) Close()                {}
+
+func (s *sizedTerm) lines() []string {
+	text := Plain(strings.NewReplacer("\x1b[H", "", "\x1b[K", "", "\x1b[J", "", "\r", "").Replace(s.frame))
+	return strings.Split(text, "\n")
+}
+
+func TestLegendIsOnTheBottomRowAndFits(t *testing.T) {
+	hints := []Hint{{"Enter/PgDn", "Read on"}, {"Left", "Previous"}, {"Esc", "Cancel"}}
+	for _, size := range [][2]int{{120, 30}, {80, 24}, {64, 24}, {40, 20}} {
+		term := &sizedTerm{cols: size[0], rows: size[1]}
+		ui := &UI{Term: term, Status: func() Status { return Status{} }, sizable: true,
+			Hotkeys: []Hotkey{{Key: KeyF9, Hint: Hint{"F9", "Lock"}}, {Key: KeyF10, Hint: Hint{"F10", "Power off"}}}}
+		ui.Draw("Title", []string{"body"}, hints, 0)
+		lines := term.lines()
+		if len(lines) != size[1] {
+			t.Errorf("%dx%d: drew %d rows", size[0], size[1], len(lines))
+		}
+		// The header bar spans the screen on purpose; no other row may reach
+		// the last column, where the console would wrap it.
+		for _, l := range lines[1:] {
+			if n := len([]rune(l)); n >= size[0] {
+				t.Errorf("%dx%d: a line is %d wide: %q", size[0], size[1], n, l)
+			}
+		}
+		last := lines[len(lines)-1]
+		if size[0] >= 80 && !strings.Contains(last, "F10  Power off") {
+			t.Errorf("%dx%d: bottom row is %q", size[0], size[1], last)
+		}
+		if size[0] == 120 && !strings.Contains(last, "Esc  Cancel") {
+			t.Errorf("a wide screen did not fit the legend on one row: %q", last)
+		}
+	}
+}
+
 // plainTerm hides SetFont.
 type plainTerm struct{ t *fontTerm }
 

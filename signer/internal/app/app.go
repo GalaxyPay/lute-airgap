@@ -39,12 +39,10 @@ const (
 	lock
 )
 
-// idleLock is how long the device waits for a key before locking.
-const idleLock = 5 * time.Minute
-
-// phraseIdleLock is the limit while a new recovery phrase is on screen:
-// writing 25 words by hand can take longer than idleLock, and the key is not
-// saved until the phrase has been checked, so locking would discard it.
+// phraseIdleLock is the least limit while a new recovery phrase is on
+// screen: writing 25 words by hand can take longer than the auto-lock, and
+// the key is not saved until the phrase has been checked, so locking would
+// discard it.
 const phraseIdleLock = 15 * time.Minute
 
 // Options adjust the app for tests; the appliance uses the zero value.
@@ -67,11 +65,11 @@ type app struct {
 	timings *entropy.KeyTimings
 	// dir is where the keystore and settings live; "" until it is known.
 	dir string
+	// settings are the preferences loaded from dir, kept whole so that
+	// saving one does not lose the others.
+	settings settings
 	// releaseKeys are the keys an update must be signed with.
 	releaseKeys []release.PublicKey
-	// idled is set when the session locked itself, for the unlock screen
-	// to say why.
-	idled bool
 }
 
 // Run shows the signer on term until the user leaves.
@@ -101,13 +99,57 @@ func newApp(term tui.Terminal, p platform.Platform, opts Options) *app {
 		},
 		OnKey: func(k tui.Key) { a.timings.Add(k.Time) },
 		OnTextSize: func(name string) {
-			if a.dir != "" {
-				// A preference that fails to save is not worth a screen.
-				_ = saveSettings(a.dir, settings{TextSize: name})
-			}
+			a.settings.TextSize = name
+			// A preference that fails to save is not worth a screen.
+			_ = a.saveSettings()
 		},
 	}
+	a.ui.Hotkeys = []tui.Hotkey{a.offKey()}
 	return a
+}
+
+// leaving and locking are panic values that unwind every screen, so that
+// whatever a flow defers (wiping a seed, ejecting the transfer stick) still
+// runs. start recovers leaving and session recovers locking.
+type (
+	leaving struct{}
+	locking struct{}
+)
+
+// offKey powers off, or quits outside the appliance, from any screen once
+// the user confirms it.
+func (a *app) offKey() tui.Hotkey {
+	label := a.offLabel()
+	return tui.Hotkey{Key: tui.KeyF10, Hint: tui.Hint{Key: "F10", Action: label}, Run: func() {
+		if a.confirmLeave() {
+			panic(leaving{})
+		}
+	}}
+}
+
+func (a *app) offLabel() string {
+	if a.platform.Appliance() {
+		return "Power off"
+	}
+	return "Quit"
+}
+
+// confirmLeave asks before powering off, so a stray key cannot.
+func (a *app) confirmLeave() bool {
+	ui := a.ui
+	label := a.offLabel()
+	text := "The signer will close. Anything not finished on this screen is lost; your keys stay encrypted on the stick."
+	if a.platform.Appliance() {
+		text = "The computer will shut down. Anything not finished on this screen is lost; your keys stay encrypted on this stick."
+	}
+	return ui.Confirm(label+"?", ui.Para(text, nil), label, "Cancel")
+}
+
+// lockKey locks the keys from any screen of the session.
+func (a *app) lockKey() tui.Hotkey {
+	return tui.Hotkey{Key: tui.KeyF9, Hint: tui.Hint{Key: "F9", Action: "Lock"}, Run: func() {
+		panic(locking{})
+	}}
 }
 
 // start runs the screens, turning a vanished terminal into an error.
@@ -117,11 +159,14 @@ func (a *app) start() (exit Exit, err error) {
 			a.ks.Lock()
 		}
 		if r := recover(); r != nil {
-			closed, ok := r.(tui.Closed)
-			if !ok {
+			switch v := r.(type) {
+			case tui.Closed:
+				exit, err = Quit, v.Err
+			case leaving:
+				exit, err = a.leave(), nil
+			default:
 				panic(r)
 			}
-			exit, err = Quit, closed.Err
 		}
 	}()
 	return a.run(), nil
@@ -140,7 +185,8 @@ func (a *app) run() Exit {
 	dir, err := a.platform.DataDir()
 	if err == nil {
 		a.dir = dir
-		ui.InitTextSize(loadSettings(dir).TextSize)
+		a.settings = loadSettings(dir)
+		ui.InitTextSize(a.settings.TextSize)
 	} else {
 		ui.InitTextSize("")
 	}
@@ -248,23 +294,18 @@ func (a *app) newPassphrase(title string) (string, bool) {
 func (a *app) unlock(dir string) bool {
 	ui := a.ui
 	var note []string
-	if a.idled {
-		note = join(blank, ui.Para("Locked after 5 minutes without a key press.", tui.Yellow))
-		a.idled = false
-	}
 	for {
-		intro := ui.Para("Type the passphrase for the keys on this stick.", nil)
-		if a.platform.Appliance() {
-			intro = append(intro, ui.Para("Esc powers off.", tui.Dim)...)
-		}
-		body := join(intro, note)
+		body := join(ui.Para("Type the passphrase for the keys on this stick.", nil), note)
 		// The input below the text takes four lines, and the art a blank.
 		if art := banner(ui.Cols(), ui.BodyRows()-len(body)-6); art != nil {
 			body = join(art, blank, body)
 		}
-		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: body})
+		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: body, Esc: a.offLabel()})
 		if !ok {
-			return false
+			if a.confirmLeave() {
+				return false
+			}
+			continue
 		}
 		ui.Busy("Unlock", "Checking the passphrase...")
 		ks, err := keystore.Open(dir, pass)
@@ -283,17 +324,20 @@ func (a *app) unlock(dir string) bool {
 // ----- main menu -----------------------------------------------------------
 
 // session runs the main menu while the keys are open. Every screen in it
-// locks after idleLock without a key press.
+// locks after the chosen auto-lock time without a key press, or on F9.
 func (a *app) session() (exit Exit) {
-	a.ui.Idle = idleLock
+	a.ui.Idle = a.autoLock().After
+	a.ui.Hotkeys = []tui.Hotkey{a.lockKey(), a.offKey()}
 	defer func() {
 		a.ui.Idle = 0
+		a.ui.Hotkeys = []tui.Hotkey{a.offKey()}
 		if r := recover(); r != nil {
-			if _, ok := r.(tui.Idle); !ok {
+			switch r.(type) {
+			case tui.Idle, locking:
+				exit = lock
+			default:
 				panic(r)
 			}
-			a.idled = true
-			exit = lock
 		}
 	}()
 	return a.mainMenu()
@@ -316,13 +360,8 @@ func (a *app) mainMenu() Exit {
 			add("new", "Create a new account", "Generate a fresh key on this device")
 			add("restore", "Restore an account", "From a 25-word recovery phrase")
 		}
+		// Lock and power off are F9 and F10, from any screen.
 		add("device", "Device", "Updates, passphrase and system details")
-		add("lock", "Lock", "")
-		if a.platform.Appliance() {
-			add("off", "Power off", "")
-		} else {
-			add("off", "Quit", "")
-		}
 		initial := 0
 		for i, it := range items {
 			if it.Value == last {
@@ -347,10 +386,6 @@ func (a *app) mainMenu() Exit {
 			if restart {
 				return Restart
 			}
-		case "lock":
-			return lock
-		case "off":
-			return a.leave()
 		}
 		if err != nil {
 			ui.Error("Something went wrong", err)
@@ -364,11 +399,13 @@ func (a *app) deviceMenu() (restart bool, err error) {
 	ui := a.ui
 	items := []tui.MenuItem[string]{
 		{Label: "Update Lute Airgap", Value: "update", Hint: "Install a newer version from the transfer stick"},
+		{Label: "Auto-lock", Value: "autolock"},
 		{Label: "Change passphrase", Value: "pass"},
 		{Label: "About this device", Value: "about"},
 	}
 	last := 0
 	for {
+		items[1].Hint = autoLockHint(a.autoLock())
 		choice, ok := tui.Menu(ui, "Device", items, tui.MenuOpts{Initial: last})
 		if !ok {
 			return false, nil
@@ -383,6 +420,8 @@ func (a *app) deviceMenu() (restart bool, err error) {
 			if restart, err := a.updateFlow(); restart || err != nil {
 				return restart, err
 			}
+		case "autolock":
+			a.chooseAutoLock()
 		case "pass":
 			if err := a.changePassphrase(); err != nil {
 				return false, err
@@ -391,6 +430,53 @@ func (a *app) deviceMenu() (restart bool, err error) {
 			a.about()
 		}
 	}
+}
+
+// autoLock is the chosen time the session waits for a key before locking.
+func (a *app) autoLock() autoLock { return findAutoLock(a.settings.AutoLock) }
+
+func autoLockHint(c autoLock) string {
+	if c.After == 0 {
+		return "Disabled: lock with F9"
+	}
+	return "Locks after " + c.Label + " without a key press"
+}
+
+// chooseAutoLock lets the user pick how long an untouched session stays
+// open, and applies it at once.
+func (a *app) chooseAutoLock() {
+	ui := a.ui
+	current := a.autoLock()
+	items := make([]tui.MenuItem[string], len(autoLocks))
+	initial := 0
+	for i, c := range autoLocks {
+		items[i] = tui.MenuItem[string]{Label: c.Label, Value: c.Name}
+		if c.Name == current.Name {
+			initial = i
+		}
+	}
+	items[len(items)-1].Hint = "The keys stay open until you press F9 or power off"
+	choice, ok := tui.Menu(ui, "Auto-lock", items, tui.MenuOpts{
+		Initial: initial,
+		Intro:   ui.Para("How long the device waits without a key press before it locks the keys and asks for the passphrase again.", nil),
+	})
+	if !ok || choice == current.Name {
+		return
+	}
+	a.settings.AutoLock = choice
+	ui.Idle = a.autoLock().After
+	if err := a.saveSettings(); err != nil {
+		ui.Error("The setting could not be saved", err)
+	}
+}
+
+// saveSettings writes a.settings beside the keystore, once its place is
+// known.
+func (a *app) saveSettings() error {
+	if a.dir == "" {
+		return nil
+	}
+	return saveSettings(a.dir, a.settings)
 }
 
 func (a *app) about() {
@@ -700,20 +786,25 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 		ui.Message("Nothing to sign", overview, "")
 		return false
 	}
-	if ui.Pager("Signing request", overview, tui.PagerOpts{Footer: "Enter to review the transactions, Esc to cancel"}) == tui.KeyEscape {
+	if ui.Pager("Signing request", overview, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Review transactions"}, {Key: "Esc", Action: "Cancel"}}}) == tui.KeyEscape {
 		return false
 	}
 
 	for i := 0; i < n; {
-		next := "the decision"
+		next := "Decision"
 		if i+1 < n {
-			next = "the next transaction"
+			next = "Next transaction"
 		}
+		hints := []tui.Hint{{Key: "Enter", Action: next}}
+		if i > 0 {
+			hints = append(hints, tui.Hint{Key: "Left", Action: "Previous"})
+		}
+		hints = append(hints, tui.Hint{Key: "Esc", Action: "Cancel"})
 		key := ui.Pager(
 			fmt.Sprintf("Transaction %d of %d: %s", i+1, n, rv.Txns[i].Kind),
 			a.txnLines(rv.Txns[i]),
 			tui.PagerOpts{
-				Footer:       fmt.Sprintf("Enter for %s, Left to go back, Esc to cancel", next),
+				Hints:        hints,
 				Keys:         []tui.KeyName{tui.KeyEnter, tui.KeyRight, tui.KeyLeft, tui.KeyEscape},
 				MustReachEnd: true,
 			})
@@ -752,7 +843,7 @@ func (a *app) decide(summary []string, warned bool) bool {
 		summary = join(summary, blank,
 			ui.Para(reason+" To be sure it is you who is signing, a code is needed.", tui.Yellow),
 			blank, []string{"To sign, type this code:   " + tui.Bold(code[:3]+" "+code[3:])})
-		typed, ok := ui.Input("Sign?", tui.InputOpts{Label: "Code (Esc rejects)", Intro: summary, MaxLength: 8})
+		typed, ok := ui.Input("Sign?", tui.InputOpts{Label: "Code", Intro: summary, MaxLength: 8, Esc: "Reject"})
 		if !ok {
 			return false
 		}
@@ -763,7 +854,7 @@ func (a *app) decide(summary []string, warned bool) bool {
 		return false
 	}
 	if warned {
-		typed, ok := ui.Input("Sign?", tui.InputOpts{Label: "Type yes to sign (Esc rejects)", Intro: summary, MaxLength: 8})
+		typed, ok := ui.Input("Sign?", tui.InputOpts{Label: "Type yes to sign", Intro: summary, MaxLength: 8, Esc: "Reject"})
 		if !ok {
 			return false
 		}
@@ -773,7 +864,7 @@ func (a *app) decide(summary []string, warned bool) bool {
 		ui.Message("Not signed", ui.Para("You did not type yes, so nothing was signed. Open the request again if you want to sign it.", tui.Yellow), "")
 		return false
 	}
-	return ui.Pager("Sign?", summary, tui.PagerOpts{Footer: "Enter to sign, Esc to reject"}) == tui.KeyEnter
+	return ui.Pager("Sign?", summary, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Sign"}, {Key: "Esc", Action: "Reject"}}}) == tui.KeyEnter
 }
 
 func (a *app) txnLines(t review.Txn) []string {
@@ -1025,16 +1116,19 @@ func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
 	}, tui.MenuOpts{Intro: intro})
 }
 
-func (a *app) showPhrase(words []string, t keys.Type) {
+// showPhrase shows the words to copy down. It is false when the user
+// presses Esc to leave.
+func (a *app) showPhrase(words []string, t keys.Type) bool {
 	ui := a.ui
-	ui.Message("Recovery phrase", join(
+	k := ui.Pager("Recovery phrase", join(
 		ui.Para("Write these 25 words on paper, in order, with their numbers. Anyone who has them controls the account; if you lose them and this stick, the account is gone.", tui.Yellow),
 		ui.Para("Do not photograph them or type them into a phone or an online computer.", nil),
 		blank,
 		ui.WordGrid(words, len(words)),
 		blank,
 		ui.Para(fmt.Sprintf("Account type: %s. Note this next to the words.", t.Label()), nil),
-	), "Enter when you have written them down")
+	), tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Written down"}, {Key: "Esc", Action: "Cancel"}}})
+	return k != tui.KeyEscape
 }
 
 func randomIndex(n int) int {
@@ -1105,12 +1199,17 @@ func (a *app) createFlow() error {
 		return err
 	}
 	words := strings.Fields(mn)
-	if ui.Idle > 0 {
+	if prev := ui.Idle; prev > 0 && prev < phraseIdleLock {
 		ui.Idle = phraseIdleLock
-		defer func() { ui.Idle = idleLock }()
+		defer func() { ui.Idle = prev }()
 	}
 	for {
-		a.showPhrase(words, t)
+		if !a.showPhrase(words, t) {
+			if ui.Confirm("Cancel account creation?", ui.Para("The new key has not been saved. If you cancel, it is thrown away and these words will never control an account.", nil), "Yes, cancel", "Keep going") {
+				return nil
+			}
+			continue
+		}
 		if a.quizPhrase(words) {
 			break
 		}

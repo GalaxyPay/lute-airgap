@@ -38,6 +38,9 @@ const (
 	// KeyF2 changes the text size. UI.Key acts on it before any screen
 	// sees it, so it works everywhere.
 	KeyF2
+	// KeyF9 and KeyF10 are free for UI.Hotkeys.
+	KeyF9
+	KeyF10
 	KeyUnknown
 )
 
@@ -68,6 +71,8 @@ var csi = map[string]KeyName{
 	"5~": KeyPageUp, "6~": KeyPageDown, "7~": KeyHome, "8~": KeyEnd,
 	// F2 as sent by the Linux console, by xterm, and by older terminals.
 	"[B": KeyF2, "Q": KeyF2, "12~": KeyF2,
+	// F9 and F10 are the same on all of them.
+	"20~": KeyF9, "21~": KeyF10,
 }
 
 // ErrIdle is returned by ReadKeyWithin when no key came in time.
