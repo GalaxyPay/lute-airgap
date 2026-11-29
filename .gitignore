@@ -6,3 +6,4 @@ os/dl/
 *.img
 *.img.xz
 coverage/
+__pycache__/
