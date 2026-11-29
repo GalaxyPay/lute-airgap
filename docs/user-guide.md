@@ -112,8 +112,9 @@ it. Nothing is left behind on the offline computer. F10 works on any
 screen, and always asks first, so a stray press does nothing.
 
 If you leave it for 5 minutes without pressing a key, Lute Airgap locks
-itself and asks for the passphrase again. Press **F9** to lock it straight
-away, from any screen.
+itself and asks for the passphrase again. To wait longer (10 or 30
+minutes), or never lock by itself, open **Device**, then **Auto-lock**.
+Press **F9** to lock it straight away, from any screen.
 
 The bottom row of every screen lists the keys that work there.
 

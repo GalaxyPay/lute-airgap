@@ -275,8 +275,8 @@ func createAccount(t *testing.T, root string) (addr string, words []string) {
 		{when: "Main menu", keys: typed(quit)},
 	}...)
 	term, p := run(t, root, steps)
-	if !slices.Contains(term.waits, phraseIdleLock) || !slices.Contains(term.waits, idleLock) {
-		t.Fatalf("waits %v: the new phrase must allow %v, other screens %v", term.waits, phraseIdleLock, idleLock)
+	if def := autoLocks[0].After; !slices.Contains(term.waits, phraseIdleLock) || !slices.Contains(term.waits, def) {
+		t.Fatalf("waits %v: the new phrase must allow %v, other screens %v", term.waits, phraseIdleLock, def)
 	}
 	if p.released != 1 {
 		t.Fatalf("transfer stick released %d times, want 1", p.released)
@@ -368,13 +368,7 @@ func TestLockAndPowerOffKeys(t *testing.T) {
 			return enter
 		}},
 		{when: "Send accounts to Lute", keys: typed(f9)},
-		// Locked by hand, not for being idle.
-		{when: "Unlock", keys: func(screen string) string {
-			if strings.Contains(screen, "Locked after") {
-				t.Error("a lock by F9 was blamed on idleness")
-			}
-			return pass + enter
-		}},
+		{when: "Unlock", keys: typed(pass + enter)},
 		{when: "Main menu", keys: typed(quit)},
 	})
 	for _, gone := range []string{"Lock", "Quit", "Power off"} {
@@ -713,11 +707,14 @@ func TestIdleSessionLocksItself(t *testing.T) {
 		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
 		// Left alone, even deep in a menu, the device locks.
 		{when: "Send accounts to Lute", keys: typed(idle)},
-		{when: "Locked after 5 minutes", keys: typed(pass + enter)},
+		{when: "Unlock", keys: typed(pass + enter)},
 		{when: "Main menu", keys: typed(quit)},
 	})
 	if term.waits[0] != 0 {
 		t.Fatalf("the unlock screen gave up waiting after %v", term.waits[0])
+	}
+	if strings.Contains(term.shown(), "Locked after") {
+		t.Fatal("the lock screen still says why it locked")
 	}
 	// The art marks the lock screen, and only the lock screen.
 	for _, screen := range term.screens {
@@ -728,6 +725,55 @@ func TestIdleSessionLocksItself(t *testing.T) {
 	}
 	if !strings.Contains(term.shown(), "A I R G A P") {
 		t.Fatal("no art on the lock screen")
+	}
+}
+
+// The auto-lock time is chosen under Device, applies at once, is kept
+// beside the text size, and can be turned off.
+func TestAutoLockIsChosenAndRemembered(t *testing.T) {
+	root := t.TempDir()
+	createAccount(t, root)
+	os.WriteFile(filepath.Join(root, "data", "settings.json"), []byte(`{"textSize":"Medium"}`), 0o644)
+	var device string
+	term, _ := run(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+		{when: "Update Lute Airgap", keys: func(screen string) string {
+			device = screen
+			return pick("Auto-lock")(screen)
+		}, repeat: true},
+		// The current choice is highlighted; Esc changes nothing.
+		{when: "How long the device waits", keys: typed(esc)},
+		{when: "Update Lute Airgap", keys: pick("Auto-lock"), repeat: true},
+		{when: "How long the device waits", keys: pick("30 minutes"), repeat: true},
+		{when: "Update Lute Airgap", keys: typed(esc)},
+		{when: "Main menu", keys: typed(quit)},
+	})
+	if !strings.Contains(device, "Locks after 5 minutes") {
+		t.Errorf("the default is not 5 minutes:\n%s", device)
+	}
+	if !slices.Contains(term.waits, 30*time.Minute) {
+		t.Errorf("waits %v: the new choice did not apply at once", term.waits)
+	}
+	raw, _ := os.ReadFile(filepath.Join(root, "data", "settings.json"))
+	if string(raw) != `{"textSize":"Medium","autoLock":"30m"}` {
+		t.Fatalf("settings file: %s", raw)
+	}
+
+	// The next start uses it, and Disabled never gives up waiting.
+	term, _ = run(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+		{when: "Locks after 30 minutes", keys: pick("Auto-lock"), repeat: true},
+		{when: "How long the device waits", keys: pick("Disabled"), repeat: true},
+		{when: "Disabled: lock with F9", keys: typed(esc)},
+		{when: "Main menu", keys: typed(quit)},
+	})
+	if term.waits[1] != 30*time.Minute || term.waits[len(term.waits)-1] != 0 {
+		t.Fatalf("waits %v: want 30m from the saved setting, then none once disabled", term.waits)
+	}
+	if loadSettings(filepath.Join(root, "data")).AutoLock != "off" {
+		t.Fatal("Disabled was not saved")
 	}
 }
 

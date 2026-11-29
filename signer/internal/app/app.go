@@ -39,12 +39,10 @@ const (
 	lock
 )
 
-// idleLock is how long the device waits for a key before locking.
-const idleLock = 5 * time.Minute
-
-// phraseIdleLock is the limit while a new recovery phrase is on screen:
-// writing 25 words by hand can take longer than idleLock, and the key is not
-// saved until the phrase has been checked, so locking would discard it.
+// phraseIdleLock is the least limit while a new recovery phrase is on
+// screen: writing 25 words by hand can take longer than the auto-lock, and
+// the key is not saved until the phrase has been checked, so locking would
+// discard it.
 const phraseIdleLock = 15 * time.Minute
 
 // Options adjust the app for tests; the appliance uses the zero value.
@@ -67,11 +65,11 @@ type app struct {
 	timings *entropy.KeyTimings
 	// dir is where the keystore and settings live; "" until it is known.
 	dir string
+	// settings are the preferences loaded from dir, kept whole so that
+	// saving one does not lose the others.
+	settings settings
 	// releaseKeys are the keys an update must be signed with.
 	releaseKeys []release.PublicKey
-	// idled is set when the session locked itself, for the unlock screen
-	// to say why.
-	idled bool
 }
 
 // Run shows the signer on term until the user leaves.
@@ -101,10 +99,9 @@ func newApp(term tui.Terminal, p platform.Platform, opts Options) *app {
 		},
 		OnKey: func(k tui.Key) { a.timings.Add(k.Time) },
 		OnTextSize: func(name string) {
-			if a.dir != "" {
-				// A preference that fails to save is not worth a screen.
-				_ = saveSettings(a.dir, settings{TextSize: name})
-			}
+			a.settings.TextSize = name
+			// A preference that fails to save is not worth a screen.
+			_ = a.saveSettings()
 		},
 	}
 	a.ui.Hotkeys = []tui.Hotkey{a.offKey()}
@@ -188,7 +185,8 @@ func (a *app) run() Exit {
 	dir, err := a.platform.DataDir()
 	if err == nil {
 		a.dir = dir
-		ui.InitTextSize(loadSettings(dir).TextSize)
+		a.settings = loadSettings(dir)
+		ui.InitTextSize(a.settings.TextSize)
 	} else {
 		ui.InitTextSize("")
 	}
@@ -296,10 +294,6 @@ func (a *app) newPassphrase(title string) (string, bool) {
 func (a *app) unlock(dir string) bool {
 	ui := a.ui
 	var note []string
-	if a.idled {
-		note = join(blank, ui.Para("Locked after 5 minutes without a key press.", tui.Yellow))
-		a.idled = false
-	}
 	for {
 		body := join(ui.Para("Type the passphrase for the keys on this stick.", nil), note)
 		// The input below the text takes four lines, and the art a blank.
@@ -330,19 +324,16 @@ func (a *app) unlock(dir string) bool {
 // ----- main menu -----------------------------------------------------------
 
 // session runs the main menu while the keys are open. Every screen in it
-// locks after idleLock without a key press, or on F9.
+// locks after the chosen auto-lock time without a key press, or on F9.
 func (a *app) session() (exit Exit) {
-	a.ui.Idle = idleLock
+	a.ui.Idle = a.autoLock().After
 	a.ui.Hotkeys = []tui.Hotkey{a.lockKey(), a.offKey()}
 	defer func() {
 		a.ui.Idle = 0
 		a.ui.Hotkeys = []tui.Hotkey{a.offKey()}
 		if r := recover(); r != nil {
 			switch r.(type) {
-			case tui.Idle:
-				a.idled = true
-				exit = lock
-			case locking:
+			case tui.Idle, locking:
 				exit = lock
 			default:
 				panic(r)
@@ -408,11 +399,13 @@ func (a *app) deviceMenu() (restart bool, err error) {
 	ui := a.ui
 	items := []tui.MenuItem[string]{
 		{Label: "Update Lute Airgap", Value: "update", Hint: "Install a newer version from the transfer stick"},
+		{Label: "Auto-lock", Value: "autolock"},
 		{Label: "Change passphrase", Value: "pass"},
 		{Label: "About this device", Value: "about"},
 	}
 	last := 0
 	for {
+		items[1].Hint = autoLockHint(a.autoLock())
 		choice, ok := tui.Menu(ui, "Device", items, tui.MenuOpts{Initial: last})
 		if !ok {
 			return false, nil
@@ -427,6 +420,8 @@ func (a *app) deviceMenu() (restart bool, err error) {
 			if restart, err := a.updateFlow(); restart || err != nil {
 				return restart, err
 			}
+		case "autolock":
+			a.chooseAutoLock()
 		case "pass":
 			if err := a.changePassphrase(); err != nil {
 				return false, err
@@ -435,6 +430,53 @@ func (a *app) deviceMenu() (restart bool, err error) {
 			a.about()
 		}
 	}
+}
+
+// autoLock is the chosen time the session waits for a key before locking.
+func (a *app) autoLock() autoLock { return findAutoLock(a.settings.AutoLock) }
+
+func autoLockHint(c autoLock) string {
+	if c.After == 0 {
+		return "Disabled: lock with F9"
+	}
+	return "Locks after " + c.Label + " without a key press"
+}
+
+// chooseAutoLock lets the user pick how long an untouched session stays
+// open, and applies it at once.
+func (a *app) chooseAutoLock() {
+	ui := a.ui
+	current := a.autoLock()
+	items := make([]tui.MenuItem[string], len(autoLocks))
+	initial := 0
+	for i, c := range autoLocks {
+		items[i] = tui.MenuItem[string]{Label: c.Label, Value: c.Name}
+		if c.Name == current.Name {
+			initial = i
+		}
+	}
+	items[len(items)-1].Hint = "The keys stay open until you press F9 or power off"
+	choice, ok := tui.Menu(ui, "Auto-lock", items, tui.MenuOpts{
+		Initial: initial,
+		Intro:   ui.Para("How long the device waits without a key press before it locks the keys and asks for the passphrase again.", nil),
+	})
+	if !ok || choice == current.Name {
+		return
+	}
+	a.settings.AutoLock = choice
+	ui.Idle = a.autoLock().After
+	if err := a.saveSettings(); err != nil {
+		ui.Error("The setting could not be saved", err)
+	}
+}
+
+// saveSettings writes a.settings beside the keystore, once its place is
+// known.
+func (a *app) saveSettings() error {
+	if a.dir == "" {
+		return nil
+	}
+	return saveSettings(a.dir, a.settings)
 }
 
 func (a *app) about() {
@@ -1157,9 +1199,9 @@ func (a *app) createFlow() error {
 		return err
 	}
 	words := strings.Fields(mn)
-	if ui.Idle > 0 {
+	if prev := ui.Idle; prev > 0 && prev < phraseIdleLock {
 		ui.Idle = phraseIdleLock
-		defer func() { ui.Idle = idleLock }()
+		defer func() { ui.Idle = prev }()
 	}
 	for {
 		if !a.showPhrase(words, t) {
