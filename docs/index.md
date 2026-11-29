@@ -72,6 +72,10 @@ is signed unless you agree.
   two computers.
 - Writing down a 25-word recovery phrase for each account and keeping the
   paper safe. That paper is your backup.
+- Keeping the key stick under your control. It is not a hardware wallet:
+  an ordinary USB stick can be tampered with. If you think it has been,
+  stop using it and restore your accounts onto a fresh stick
+  ([why](safety.md#keep-the-stick-under-your-control)).
 
 It suits savings you move rarely. For everyday spending, an ordinary
 account in Lute is more convenient.

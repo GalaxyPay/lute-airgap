@@ -122,3 +122,42 @@ func (p plainTerm) Size() (int, int)      { return 80, 25 }
 func (p plainTerm) Write(string)          {}
 func (p plainTerm) ReadKey() (Key, error) { return Key{Name: KeyF2}, nil }
 func (p plainTerm) Close()                {}
+
+// keysTerm types the given keys, in order.
+type keysTerm struct{ keys []KeyName }
+
+func (k *keysTerm) Size() (int, int) { return 80, 24 }
+func (k *keysTerm) Write(string)     {}
+func (k *keysTerm) Close()           {}
+func (k *keysTerm) ReadKey() (Key, error) {
+	n := k.keys[0]
+	k.keys = k.keys[1:]
+	return Key{Name: n}, nil
+}
+
+func TestArrowsContinueAndGoBack(t *testing.T) {
+	ui := func(keys ...KeyName) *UI {
+		return &UI{Term: &keysTerm{keys}, Status: func() Status { return Status{} }}
+	}
+	if k := ui(KeyRight).Pager("T", []string{"x"}, PagerOpts{}); k != KeyEnter {
+		t.Errorf("Right ended the pager with %v, want Enter", k)
+	}
+	if k := ui(KeyLeft).Pager("T", []string{"x"}, PagerOpts{}); k != KeyEscape {
+		t.Errorf("Left ended the pager with %v, want Esc", k)
+	}
+	// Where Enter must be pressed, Right does nothing.
+	if k := ui(KeyRight, KeyEscape).Pager("T", []string{"x"}, PagerOpts{EnterOnly: true}); k != KeyEscape {
+		t.Errorf("Right ended an Enter-only pager with %v", k)
+	}
+	// A pager that lists the arrows itself gets them unchanged.
+	if k := ui(KeyLeft).Pager("T", []string{"x"}, PagerOpts{Keys: []KeyName{KeyEnter, KeyLeft, KeyEscape}}); k != KeyLeft {
+		t.Errorf("Left was not passed through: %v", k)
+	}
+	items := []MenuItem[int]{{Label: "a", Value: 1}, {Label: "b", Value: 2}}
+	if v, ok := Menu(ui(KeyDown, KeyRight), "T", items, MenuOpts{}); !ok || v != 2 {
+		t.Errorf("Right in a menu gave %v, %v", v, ok)
+	}
+	if _, ok := Menu(ui(KeyLeft), "T", items, MenuOpts{}); ok {
+		t.Error("Left in a menu did not go back")
+	}
+}

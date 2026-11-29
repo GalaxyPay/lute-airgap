@@ -32,7 +32,7 @@ is the
   stick and no passphrase.
 - **Someone who tampers with the key stick or the offline computer** and
   hands it back to you. A changed stick could show you one thing and do
-  another.
+  another. See [Keep the stick under your control](#keep-the-stick-under-your-control).
 - **Losing both the stick and the paper.** Then the account is gone. Nobody
   can recover it for you.
 - **A weak passphrase**, if the stick is stolen.
@@ -58,6 +58,24 @@ is the
 6. **Get the image from the official releases page**, and check its
    signature ([how](make-the-stick.md)). Updates are checked by Lute
    Airgap itself.
+
+## Keep the stick under your control
+
+Lute Airgap is not a hardware wallet. A hardware wallet is a sealed device
+built to resist being opened and altered; the key stick is an ordinary USB
+stick, and anyone who has it for a while could change what is on it. Your
+passphrase stops them reading your keys, but not from replacing the
+software with a copy that steals your passphrase or signs something other
+than what it shows you.
+
+So keep the key stick under your control, as you would the recovery
+phrase. If you have reason to believe it has been tampered with (it went
+missing for a while, it was left with someone, or it behaves strangely),
+do not use it again. Make a fresh stick from the
+[official image](make-the-stick.md) and restore your accounts on it from
+their recovery phrases. If you signed anything with the suspect stick, its
+software could have hidden your keys in what it wrote to the transfer
+stick: to be safe, move the funds to new accounts.
 
 ## The code
 

@@ -26,6 +26,7 @@ import (
 const updateSuffix = ".efi"
 
 type update struct {
+	path          string
 	name, version string
 	key           release.PublicKey
 	image         []byte
@@ -84,11 +85,12 @@ func (a *app) checkUpdate(path string) (*update, string, bool) {
 	if !release.Newer(version, Version) {
 		return nil, fmt.Sprintf("%s: it is version %s, and this stick already runs %s.", name, version, Version), false
 	}
-	return &update{name: name, version: version, key: key, image: image}, "", false
+	return &update{path: path, name: name, version: version, key: key, image: image}, "", false
 }
 
-// updateFlow installs a newer version from the transfer stick. restart is
-// true once it has been installed.
+// updateFlow installs a newer version from the transfer stick, then deletes
+// the update and its signature from it, as they are of no further use.
+// restart is true once it has been installed.
 func (a *app) updateFlow() (restart bool, err error) {
 	ui := a.ui
 	if len(a.releaseKeys) == 0 {
@@ -97,7 +99,7 @@ func (a *app) updateFlow() (restart bool, err error) {
 	}
 	var best *update
 	var problems []string
-	suspicious := false
+	suspicious, installed, leftover := false, false, false
 	done, err := a.withTransfer("with the update", func(volume platform.Volume) (bool, error) {
 		found := findUpdates(volume)
 		if len(found) == 0 {
@@ -120,12 +122,36 @@ func (a *app) updateFlow() (restart bool, err error) {
 				best = u
 			}
 		}
+		if best == nil {
+			return true, nil
+		}
+		if !ui.Confirm("Install update?", join(
+			ui.Para(fmt.Sprintf("Version %s is ready to install. This stick runs %s.", best.version, Version), tui.Bold),
+			ui.Para(fmt.Sprintf("Its signature checks out: it was signed with the Lute Airgap release key %s.", best.key.IDString()), tui.Green),
+			blank,
+			ui.Para("Your accounts and passphrase stay as they are. They are kept on a separate part of this stick, which an update does not touch.", nil),
+			blank,
+			ui.Para("Do not unplug either stick or switch off the computer until the update says it is done.", tui.Yellow),
+		), "Install update", "Cancel") {
+			return false, nil
+		}
+		ui.Busy("Updating", fmt.Sprintf("Installing version %s on this stick. Do not unplug it...", best.version))
+		if err := a.platform.InstallSystem(best.image); err != nil {
+			ui.Error("Update not installed", err)
+			return false, nil
+		}
+		installed = true
+		for _, p := range []string{best.path, best.path + ".minisig"} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				leftover = true
+			}
+		}
 		return true, nil
 	})
 	if err != nil || !done {
 		return false, err
 	}
-	if best == nil {
+	if !installed {
 		body := []string{}
 		for _, p := range problems {
 			body = append(body, ui.Para("! "+p, tui.Yellow)...)
@@ -136,28 +162,17 @@ func (a *app) updateFlow() (restart bool, err error) {
 		ui.Message("Nothing installed", join(body, blank, a.removeNote()), "")
 		return false, nil
 	}
-
-	if !ui.Confirm("Install update?", join(
-		ui.Para(fmt.Sprintf("Version %s is ready to install. This stick runs %s.", best.version, Version), tui.Bold),
-		ui.Para(fmt.Sprintf("Its signature checks out: it was signed with the Lute Airgap release key %s.", best.key.IDString()), tui.Green),
-		blank,
-		ui.Para("Your accounts and passphrase stay as they are. They are kept on a separate part of this stick, which an update does not touch.", nil),
-		blank,
-		ui.Para("Do not unplug this stick or switch off the computer until the update says it is done.", tui.Yellow),
-		blank,
-		a.removeNote(),
-	), "Install update", "Cancel") {
-		return false, nil
-	}
-	ui.Busy("Updating", fmt.Sprintf("Installing version %s on this stick. Do not unplug it...", best.version))
-	if err := a.platform.InstallSystem(best.image); err != nil {
-		ui.Error("Update not installed", err)
-		return false, nil
+	cleanup := ui.Para("The update files have been deleted from the transfer stick.", nil)
+	if leftover {
+		cleanup = ui.Para("The update files could not be deleted from the transfer stick; the stick may be write-protected. Delete them on the everyday computer.", tui.Yellow)
 	}
 	ui.Message("Update installed", join(
 		ui.Para(fmt.Sprintf("Version %s is installed. Lute Airgap now restarts to start it.", best.version), tui.Green),
 		blank,
 		ui.Para("Choose this stick from the boot menu again if the computer does not start from it by itself.", nil),
+		blank,
+		cleanup,
+		a.removeNote(),
 	), "Enter to restart")
 	return true, nil
 }
