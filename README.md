@@ -6,7 +6,7 @@ Falcon-1024 keys that hardware wallets do not yet support, are created and
 kept on a computer with no way to reach a network; only signatures leave it.
 
 This README is for developers. **If you want to use Lute Airgap, read the
-[user documentation](https://galaxypay.github.io/lute-airgap/)** (source in
+[user documentation](https://airgap.lute.app)** (source in
 [docs/](docs/)).
 
 ## How it fits together
@@ -189,9 +189,14 @@ so tell users to make new sticks from the new image.
 
 ## Documentation site
 
-`docs/` is plain Markdown with a small Jekyll configuration, served by
-GitHub Pages from the `/docs` folder of the default branch (Settings >
-Pages > Deploy from a branch). It is written for people who will use the
+`docs/` is a [VitePress](https://vitepress.dev) site. `.github/workflows/docs.yml`
+builds it on every change and publishes it to GitHub Pages from `main`
+(Settings > Pages > Source: GitHub Actions). To preview it locally, run
+`pnpm install` and `pnpm dev` in `docs/`. The lock-screen picture, the
+triskelion icons and the link-preview image in `docs/public/` are drawn
+from the signer's own unlock screen and `banner.go`: after changing
+either, run `docs/graphics/build.sh` and commit what it redraws. It is
+written for people who will use the
 stick, not build it: keep source links and jargon out of it and put
 technical material in `technical/`.
 

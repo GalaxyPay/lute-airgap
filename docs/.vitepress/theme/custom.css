@@ -1,0 +1,61 @@
+/* Lute's magenta, as the stick's console paints its banner, in place of
+   VitePress' indigo. Light mode uses darker shades so links stay readable
+   on white. */
+:root {
+  --vp-c-brand-1: #7e4a94;
+  --vp-c-brand-2: #6a3d7e;
+  --vp-c-brand-3: #7e4a94;
+  --vp-c-brand-soft: rgba(155, 95, 181, 0.14);
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-home-hero-name-color: var(--vp-c-brand-1);
+}
+.dark {
+  --vp-c-brand-1: #c08ad8;
+  --vp-c-brand-2: #d3a8e6;
+  --vp-c-brand-3: #9b5fb5;
+  --vp-c-brand-soft: rgba(155, 95, 181, 0.18);
+  --vp-button-brand-text: #14091a;
+  --vp-button-brand-hover-text: #14091a;
+  --vp-button-brand-active-text: #14091a;
+}
+
+/* The home page's art: as large as the hero text beside it, with a glow. */
+:root {
+  --vp-home-hero-image-filter: blur(56px);
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    rgba(155, 95, 181, 0.2) 50%,
+    rgba(155, 95, 181, 0.08) 50%
+  );
+}
+
+.VPHero .image-src {
+  max-width: 220px;
+  max-height: 220px;
+}
+
+@media (min-width: 640px) {
+  .VPHero .image-src {
+    max-width: 300px;
+    max-height: 300px;
+  }
+}
+
+@media (min-width: 960px) {
+  .VPHero .image-src {
+    max-width: 380px;
+    max-height: 380px;
+  }
+}
+
+/* The lock screen shot, framed like a monitor. */
+.vp-doc img[src$="lockscreen.svg"] {
+  width: 100%;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 10px #1b1b1f,
+    0 18px 40px rgba(0, 0, 0, 0.35);
+  margin: 24px 0 40px;
+}

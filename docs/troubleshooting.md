@@ -1,7 +1,4 @@
----
-title: If something goes wrong
-layout: page
----
+# If something goes wrong
 
 ## Starting up
 
