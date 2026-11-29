@@ -624,7 +624,7 @@ func plural(n int, one, many string) string {
 
 func (a *app) signFlow() error {
 	ui := a.ui
-	outName, count := "", 0
+	count := 0
 	done, err := a.withTransfer("with the request to sign", func(volume platform.Volume) (bool, error) {
 		_ = os.MkdirAll(filepath.Join(volume.Path, format.TransferDir), 0o755)
 		var pick request
@@ -704,19 +704,20 @@ func (a *app) signFlow() error {
 		if err := writeDurable(out, format.BuildSigned(req.ID, stxns)); err != nil {
 			return false, err
 		}
-		outName, count = filepath.Base(out), rv.SignCount
+		count = rv.SignCount
 		return true, nil
 	})
 	if err != nil || !done {
 		return err
 	}
-	ui.Message("Signed", join(
-		[]string{tui.Green(fmt.Sprintf("%d %s signed.", count, plural(count, "transaction", "transactions"))), ""},
-		ui.Para(fmt.Sprintf("The signatures are on the stick as %s.", outName), nil),
-		ui.Para("Take the stick back to the computer running Lute and choose that file to send the transaction.", nil),
-		blank,
-		a.removeNote(),
-	), "")
+	// Lute shows the file name when it is picked, so the note need not.
+	note := fmt.Sprintf("%d %s signed.", count, plural(count, "transaction", "transactions"))
+	if a.platform.Appliance() {
+		note += " Stick ejected: unplug it and open the signed file in Lute."
+	} else {
+		note += fmt.Sprintf(" Open the signed file in Lute to send %s.", plural(count, "it", "them"))
+	}
+	ui.Toast(note, tui.Green)
 	return nil
 }
 
@@ -748,7 +749,7 @@ func (a *app) deleteSigned(signed []request) {
 		ui.Message("Not all deleted", ui.Para(fmt.Sprintf("%d %s could not be deleted. The stick may be write-protected.", failed, plural(failed, "file", "files")), tui.Yellow), "")
 		return
 	}
-	ui.Message("Deleted", ui.Para(fmt.Sprintf("%d signed %s deleted from the stick.", n, plural(n, "request", "requests")), nil), "")
+	ui.Toast(fmt.Sprintf("%d signed %s deleted from the stick.", n, plural(n, "request", "requests")), tui.Green)
 }
 
 // signCode returns six random digits.
@@ -1289,7 +1290,7 @@ func (a *app) restoreFlow() error {
 		return err
 	}
 	if _, exists := a.ks.Get(addr); exists {
-		ui.Message("Already here", ui.Para("That account is already on this device.", nil), "")
+		ui.Toast("That account is already on this device.", nil)
 		return nil
 	}
 	if !ui.Confirm("Is this the account?", join(
@@ -1350,6 +1351,6 @@ func (a *app) changePassphrase() error {
 	if err := a.ks.ChangePassphrase(pass, a.kdf); err != nil {
 		return err
 	}
-	ui.Message("Change passphrase", ui.Para("The passphrase has been changed.", nil), "")
+	ui.Toast("The passphrase has been changed.", tui.Green)
 	return nil
 }
