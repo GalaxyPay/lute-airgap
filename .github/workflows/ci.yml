@@ -1,30 +1,22 @@
 name: CI
 
+# Tests are run locally during development (see README, Building). The full
+# suite runs in release.yml before anything is released, and can be run here
+# by hand from the Actions tab (workflow_dispatch). A pull request into main
+# only gets the quick version check.
 on:
-  push:
-    branches: [dev]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  signer:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build the Go container
-        run: docker build -t lute-airgap-go signer
-      - name: Formatting
-        run: test -z "$(signer/go.sh run cmd/gofmt -l . | tee /dev/stderr)"
-      - run: signer/go.sh vet ./...
-      - run: signer/go.sh test ./...
-      - run: signer/build.sh
-
   version:
     # Merging to main releases signer/VERSION (release.yml), so a pull
     # request into main must name a version that is not released yet.
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,12 +28,22 @@ jobs:
             exit 1
           fi
 
+  signer:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Go container
+        run: docker build -t lute-airgap-go signer
+      - name: Formatting
+        run: test -z "$(signer/go.sh run cmd/gofmt -l . | tee /dev/stderr)"
+      - run: signer/go.sh vet ./...
+      - run: signer/go.sh test ./...
+      - run: signer/build.sh
+
   image:
-    # Builds the test image and boots it in QEMU. Slow, so only before a
-    # release, or on a pull request labelled "image".
-    if: >-
-      github.event_name == 'pull_request' &&
-      (github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'image'))
+    # Builds the test image and boots it in QEMU. Slow.
+    if: github.event_name == 'workflow_dispatch'
     needs: signer
     runs-on: ubuntu-latest
     timeout-minutes: 120

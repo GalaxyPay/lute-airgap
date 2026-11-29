@@ -134,12 +134,15 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 ## Releasing
 
-Work happens on `dev`. To release, bump `signer/VERSION` and merge a pull
-request from `dev` into `main`; CI on that pull request boot-tests the image
-and fails if the version is already released. On the merge,
-[release.yml](.github/workflows/release.yml) runs the boot test, builds the
-release image, signs it, tags the commit `v<version>`, and attaches to a
-draft release for a maintainer to publish:
+Work happens on `dev`. CI does not run on pushes to `dev`, so run the tests
+under [Building](#building) locally before merging. To release, bump
+`signer/VERSION` and merge a pull request from `dev` into `main`; CI on that
+pull request only checks that the version is not already released. The full
+suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from the
+Actions tab. On the merge, [release.yml](.github/workflows/release.yml) runs
+the signer tests and the boot test, and only if they pass builds the release
+image, signs it, tags the commit `v<version>`, and attaches to a draft
+release for a maintainer to publish:
 
 | File                                        | What                                     |
 | ------------------------------------------- | ---------------------------------------- |

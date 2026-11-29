@@ -54,6 +54,16 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      # Tests run locally during development; this is the gate before a
+      # release, so nothing is built or signed unless they pass.
+      - name: Build the Go container
+        run: docker build -t lute-airgap-go signer
+      - name: Signer formatting
+        run: test -z "$(signer/go.sh run cmd/gofmt -l . | tee /dev/stderr)"
+      - name: Signer vet
+        run: signer/go.sh vet ./...
+      - name: Signer tests
+        run: signer/go.sh test ./...
       - name: Allow the build container to use KVM
         run: sudo chmod 666 /dev/kvm || true
       - name: Test image boots, signs and updates
