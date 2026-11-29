@@ -6,7 +6,7 @@ Falcon-1024 keys that hardware wallets do not yet support, are created and
 kept on a computer with no way to reach a network; only signatures leave it.
 
 This README is for developers. **If you want to use Lute Airgap, read the
-[user documentation](https://galaxypay.github.io/lute-airgap/)** (source in
+[user documentation](https://airgap.lute.app)** (source in
 [docs/](docs/)).
 
 ## How it fits together
@@ -134,12 +134,15 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 ## Releasing
 
-Work happens on `dev`. To release, bump `signer/VERSION` and merge a pull
-request from `dev` into `main`; CI on that pull request boot-tests the image
-and fails if the version is already released. On the merge,
-[release.yml](.github/workflows/release.yml) runs the boot test, builds the
-release image, signs it, tags the commit `v<version>`, and attaches to a
-draft release for a maintainer to publish:
+Work happens on `dev`. CI does not run on pushes to `dev`, so run the tests
+under [Building](#building) locally before merging. To release, bump
+`signer/VERSION` and merge a pull request from `dev` into `main`; CI on that
+pull request only checks that the version is not already released. The full
+suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from the
+Actions tab. On the merge, [release.yml](.github/workflows/release.yml) runs
+the signer tests and the boot test, and only if they pass builds the release
+image, signs it, tags the commit `v<version>`, and attaches to a draft
+release for a maintainer to publish:
 
 | File                                        | What                                     |
 | ------------------------------------------- | ---------------------------------------- |
@@ -189,9 +192,14 @@ so tell users to make new sticks from the new image.
 
 ## Documentation site
 
-`docs/` is plain Markdown with a small Jekyll configuration, served by
-GitHub Pages from the `/docs` folder of the default branch (Settings >
-Pages > Deploy from a branch). It is written for people who will use the
+`docs/` is a [VitePress](https://vitepress.dev) site. `.github/workflows/docs.yml`
+builds it on every change and publishes it to GitHub Pages from `main`
+(Settings > Pages > Source: GitHub Actions). To preview it locally, run
+`pnpm install` and `pnpm dev` in `docs/`. The lock-screen picture, the
+triskelion icons and the link-preview image in `docs/public/` are drawn
+from the signer's own unlock screen and `banner.go`: after changing
+either, run `docs/graphics/build.sh` and commit what it redraws. It is
+written for people who will use the
 stick, not build it: keep source links and jargon out of it and put
 technical material in `technical/`.
 

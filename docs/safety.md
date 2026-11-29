@@ -1,7 +1,4 @@
----
-title: Staying safe
-layout: page
----
+# Staying safe
 
 Lute Airgap does a few things very thoroughly and leaves the rest to you.
 This page says which is which, in plain terms. The full technical account

@@ -291,16 +291,22 @@ func (a *app) newPassphrase(title string) (string, bool) {
 	}
 }
 
+// unlockIntro is the text above the unlock screen's passphrase input: the
+// banner, where it fits, then the prompt and note.
+func unlockIntro(ui *tui.UI, note []string) []string {
+	body := join(ui.Para("Type the passphrase for the keys on this stick.", nil), note)
+	// The input below the text takes four lines, and the art a blank.
+	if art := banner(ui.Cols(), ui.BodyRows()-len(body)-6); art != nil {
+		body = join(art, blank, body)
+	}
+	return body
+}
+
 func (a *app) unlock(dir string) bool {
 	ui := a.ui
 	var note []string
 	for {
-		body := join(ui.Para("Type the passphrase for the keys on this stick.", nil), note)
-		// The input below the text takes four lines, and the art a blank.
-		if art := banner(ui.Cols(), ui.BodyRows()-len(body)-6); art != nil {
-			body = join(art, blank, body)
-		}
-		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: body, Esc: a.offLabel()})
+		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: unlockIntro(ui, note), Esc: a.offLabel()})
 		if !ok {
 			if a.confirmLeave() {
 				return false

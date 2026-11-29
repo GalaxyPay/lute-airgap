@@ -1,7 +1,4 @@
----
-title: Use it
-layout: page
----
+# Use it
 
 This page starts at the Lute Airgap welcome screen. If you are not there
 yet, [make the stick](make-the-stick.md) first.

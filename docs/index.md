@@ -1,7 +1,31 @@
 ---
-title: Lute Airgap
 layout: home
+
+hero:
+  name: Lute Airgap
+  text: Cold storage for your Algorand keys
+  tagline: Keep the keys to your Algorand accounts on a computer that cannot go online.
+  image:
+    src: /icon.svg
+    alt: Lute's triskelion, drawn in asterisks as on the stick's lock screen
+  actions:
+    - theme: brand
+      text: Make the stick
+      link: /make-the-stick
+    - theme: alt
+      text: Use it
+      link: /user-guide
+
+features:
+  - title: Keys that have never been online
+    details: They are created on the offline computer and stay there, locked with a passphrase you choose.
+  - title: A second look at every transaction
+    details: The offline screen shows exactly what you are signing, where an online attacker cannot change it.
+  - title: Post-quantum cold storage
+    details: Falcon-1024 accounts as well as classic ones, which hardware wallets do not yet support.
 ---
+
+![The Lute Airgap unlock screen](/lockscreen.svg)
 
 Lute Airgap is a USB stick that turns an ordinary PC into a safe for the
 keys to your Algorand accounts. It works together with

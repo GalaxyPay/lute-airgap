@@ -1,7 +1,4 @@
----
-title: Make the stick
-layout: page
----
+# Make the stick
 
 This page takes you from two empty USB sticks to the Lute Airgap welcome
 screen. No technical knowledge is needed. Allow about twenty minutes.
