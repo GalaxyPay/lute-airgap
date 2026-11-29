@@ -39,6 +39,9 @@ host() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1";
 
 docker build -t lute-airgap-build "$(host "$here")"
 mkdir -p "$here/output"
+# The container builds as uid 1000, which on a Linux host (a GitHub runner is
+# uid 1001) need not own this directory.
+chmod a+rwx "$here/output"
 
 run=(docker run --rm
 	-v "$(host "$repo"):/src:ro"
