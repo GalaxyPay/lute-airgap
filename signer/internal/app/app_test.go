@@ -33,6 +33,8 @@ const (
 	enter = "\r"
 	esc   = "\x1b"
 	down  = "\x1b[B"
+	right = "\x1b[C"
+	left  = "\x1b[D"
 	home  = "\x1b[H"
 	f2    = "\x1b[[B" // as the Linux console sends it
 	f9    = "\x1b[20~"
@@ -401,29 +403,29 @@ func TestReviewAndSign(t *testing.T) {
 	os.WriteFile(lutePath(root, "lute-testreq001.unsigned.json"), testutil.Unsigned("testreq001",
 		[]testutil.Item{{Txn: g[0], Signer: addr}, {Txn: g[1]}}, map[string]any{"origin": "Lute test"}), 0o644)
 
-	open := []step{
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
-		{when: "Signing request", keys: typed(enter)},
-		{when: "Transaction 1 of 2: Payment", keys: typed(enter), repeat: true},
-		{when: "Transaction 2 of 2: Payment", keys: typed(enter), repeat: true},
-	}
 	steps := []step{
 		{when: "Unlock", keys: typed("not the passphrase" + enter)},
 		{when: "not right", keys: typed(pass + enter)},
+		// Right and Left move between transactions, but Right never signs,
+		// and Esc on the last rejects.
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Transaction 1 of 2: Payment", keys: typed(right)},
+		{when: "Transaction 2 of 2: Payment", keys: typed(left)},
+		{when: "Transaction 1 of 2: Payment", keys: typed(right)},
+		{when: "Transaction 2 of 2: Payment", keys: typed(right)},
+		{when: "Transaction 2 of 2: Payment", keys: typed(esc)},
+		// Nothing unusual about this request: Enter on the last signs.
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Transaction 1 of 2: Payment", keys: typed(enter), repeat: true},
+		{when: "Transaction 2 of 2: Payment", keys: typed(enter), repeat: true},
+		{when: "1 transaction signed", keys: typed(enter)},
+		{when: "Main menu", keys: typed(quit)},
 	}
-	steps = append(steps, open...)
-	// Nothing unusual about this request: Esc rejects, Enter signs.
-	steps = append(steps, step{when: "Sign?", keys: typed(esc)})
-	steps = append(steps, open...)
-	steps = append(steps,
-		step{when: "Sign?", keys: typed(enter)},
-		step{when: "1 transaction signed", keys: typed(enter)},
-		step{when: "Main menu", keys: typed(quit)})
 	term, p := run(t, root, steps)
 	if p.trusted != 1 {
 		t.Fatalf("keyboards trusted %d times, want once, after the passphrase", p.trusted)
 	}
-	if strings.Contains(term.shown(), "type this code") || strings.Contains(term.shown(), "Type yes") {
+	if strings.Contains(term.shown(), "type this code") || strings.Contains(term.shown(), "Type yes") || strings.Contains(term.shown(), "Sign?") {
 		t.Fatal("a plain request asked for more than Enter")
 	}
 
@@ -474,7 +476,6 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	signedPath := strings.Replace(path, ".unsigned.", ".signed.", 1)
 	open := []step{
 		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
-		{when: "Signing request", keys: typed(enter)},
 		{when: "REKEY: hands ALL control", keys: typed(enter), repeat: true},
 	}
 	steps := []step{{when: "Unlock", keys: typed(pass + enter)}}
@@ -528,7 +529,7 @@ func TestSignedRequestsCanBeDeleted(t *testing.T) {
 		{when: "Delete signed requests?", keys: pick("Delete"), repeat: true},
 		{when: "2 signed requests deleted", keys: typed(enter)},
 		// The one unsigned request is left, and opens without a menu.
-		{when: "Signing request", keys: typed(esc)},
+		{when: "Transaction 1 of 1: Payment", keys: typed(esc)},
 		{when: "Main menu", keys: typed(quit)},
 	}
 	run(t, root, steps)
@@ -553,7 +554,6 @@ func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 
 	open := []step{
 		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
-		{when: "Signing request", keys: typed(enter)},
 		{when: "Transaction 1 of 1: Payment", keys: typed(enter), repeat: true},
 	}
 	steps := []step{{when: "Unlock", keys: typed(pass + enter)}}
@@ -799,7 +799,7 @@ func TestSignedUpdateInstallsAndRestarts(t *testing.T) {
 	root := t.TempDir()
 	createAccount(t, root)
 	sk, _ := release.GenerateKey()
-	writeUpdate(t, root, sk, "9.0.0", []byte("version 9.0.0"))
+	installedPath := writeUpdate(t, root, sk, "9.0.0", []byte("version 9.0.0"))
 	// A newer file whose contents were changed after signing is ignored.
 	tampered := writeUpdate(t, root, sk, "9.1.0", []byte("version 9.1.0"))
 	os.WriteFile(tampered, []byte("version 9.1.0, changed"), 0o644)
@@ -816,6 +816,16 @@ func TestSignedUpdateInstallsAndRestarts(t *testing.T) {
 	}, runOptions{keys: []release.PublicKey{sk.Public()}, want: Restart})
 	if got := installed(root); got != "version 9.0.0" {
 		t.Fatalf("installed %q", got)
+	}
+	// The installed update and its signature are gone; the tampered one,
+	// which was not installed, is left for the user to look at.
+	for _, p := range []string{installedPath, installedPath + ".minisig"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s left on the stick after installing: %v", filepath.Base(p), err)
+		}
+	}
+	if _, err := os.Stat(tampered); err != nil {
+		t.Errorf("an update that was not installed was deleted: %v", err)
 	}
 	shown := strings.Join(strings.Fields(term.shown()), " ")
 	for _, want := range []string{"Version 9.0.0 is ready to install", sk.Public().IDString(), "accounts and passphrase stay as they are"} {

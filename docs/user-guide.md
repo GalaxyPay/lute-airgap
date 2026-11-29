@@ -66,21 +66,25 @@ to it straight away.
 it is not already running):
 
 1. Plug in the transfer stick and choose **Sign transactions**.
-2. **Read every screen.** This screen, not the online one, shows what you are
-   really signing: who receives what, on which network, for what fee.
+2. **Read every screen.** There is one per transaction, and the first also
+   sums up the request. This screen, not the online one, shows what you
+   are really signing: who receives what, on which network, for what fee.
    Anything unusual is marked with a red warning. If a warning surprises
    you, press Esc.
-3. Give your decision on the last screen. What it asks for depends on the
-   request:
+3. Give your decision on the last transaction's screen. What it asks for
+   depends on the request:
 
-   - **Enter to sign**: nothing is unusual about the request. Press Enter.
-   - **Type yes to sign**: the request raised a warning. Be sure you
-     understand and intend it, then type `yes` and press Enter.
+   - **Enter to sign**: nothing is unusual about the request. Press Enter
+     on the last transaction.
+   - **Type yes to sign**: the request raised a warning. Press Enter on the
+     last transaction, and on the next screen, if you understand and intend
+     the warning, type `yes` and press Enter.
    - **To sign, type this code**: Lute Airgap cannot be sure the typing
      comes from you, and asks for the six digits shown on the screen.
      [Staying safe](safety.md#the-code) explains when and why.
 
-   Esc always rejects, and nothing is signed.
+   Esc always rejects, and nothing is signed. The Right arrow moves on to
+   the next transaction like Enter, but never signs.
 
 4. Wait for the message that the stick is safely ejected, then unplug it.
 
@@ -113,7 +117,9 @@ itself and asks for the passphrase again. To wait longer (10 or 30
 minutes), or never lock by itself, open **Device**, then **Auto-lock**.
 Press **F9** to lock it straight away, from any screen.
 
-The bottom row of every screen lists the keys that work there.
+The bottom row of every screen lists the keys that work there. The Right
+and Left arrows also work as Enter (continue) and Esc (back), except where
+typing is expected.
 
 ## Restoring an account
 
@@ -140,13 +146,13 @@ and passphrase.
 2. Save both into the `lute-airgap` folder on the transfer stick.
 3. On the offline computer, choose **Device**, then **Update Lute Airgap**.
 4. It checks the signature. If the update is genuine and newer, it shows
-   the version; choose **Install update**. Do not unplug anything until it
-   says it is done.
+   the version; choose **Install update**. Do not unplug either stick until
+   it says it is done.
 5. It restarts into the new version. Unlock as usual.
 
 Lute Airgap installs only updates signed by the Lute Airgap release key, so
-a file changed on your everyday computer is refused. Delete the update files
-from the transfer stick afterwards.
+a file changed on your everyday computer is refused. Once the update is
+installed, it deletes the two update files from the transfer stick.
 
 Do not write a new image over your key stick to update it: that erases the
 keys on it.

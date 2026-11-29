@@ -244,6 +244,8 @@ func join(parts ...[]string) []string {
 
 var blank = []string{""}
 
+const tamperWarning = "This is not a hardware wallet. A USB stick can be tampered with, so keep this one under your control. If you have reason to believe it has been tampered with, stop using it: make a fresh stick and restore your accounts on it from their recovery phrases."
+
 func (a *app) setup(dir string) bool {
 	ui := a.ui
 	ui.Message("Welcome", join(
@@ -252,6 +254,8 @@ func (a *app) setup(dir string) bool {
 		ui.Para("Your keys are kept on this USB stick, encrypted with a passphrase you are about to choose. You will type it every time you start the stick.", nil),
 		blank,
 		ui.Para("The passphrase protects the stick if it is lost or stolen. It is NOT your backup: each account has its own 25-word recovery phrase, which you will write on paper.", nil),
+		blank,
+		ui.Para(tamperWarning, tui.Yellow),
 	), "")
 	pass, ok := a.newPassphrase("Choose a passphrase")
 	if !ok {
@@ -755,8 +759,9 @@ func signCode() string {
 	return fmt.Sprintf("%06d", n.Int64())
 }
 
-// reviewScreens walks the user through the whole request. It is true only
-// on an explicit yes.
+// reviewScreens shows the request one transaction to a screen, the first
+// headed by what the request is as a whole, and takes the decision on the
+// last. It is true only on an explicit yes.
 func (a *app) reviewScreens(name string, rv review.File) bool {
 	ui := a.ui
 	n := len(rv.Txns)
@@ -775,8 +780,7 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 	}
 	overview = append(overview,
 		"Network     "+network,
-		fmt.Sprintf("Contains    %d %s", n, plural(n, "transaction", "transactions")),
-		fmt.Sprintf("To sign     %d with keys on this device", rv.SignCount),
+		fmt.Sprintf("To sign     %d of %d %s, with keys on this device", rv.SignCount, n, plural(n, "transaction", "transactions")),
 		"Total fee   "+fee,
 	)
 	if len(rv.Warnings) > 0 {
@@ -785,63 +789,83 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			overview = append(overview, ui.Para("! "+w, tui.Red)...)
 		}
 	}
-	overview = join(overview, blank, ui.Para("What this screen shows is what will be signed, whatever the online computer displayed. Read every transaction.", nil))
 
 	if rv.SignCount == 0 {
 		overview = join(overview, blank, ui.Para("Nothing in this request can be signed by this device: none of its accounts is asked to sign.", tui.Yellow))
 		ui.Message("Nothing to sign", overview, "")
 		return false
 	}
-	if ui.Pager("Signing request", overview, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Review transactions"}, {Key: "Esc", Action: "Cancel"}}}) == tui.KeyEscape {
-		return false
+
+	var summary []string
+	if flagged > 0 {
+		summary = ui.Para(fmt.Sprintf("This request raised %d %s. Sign only if you understand and intend each one.", flagged, plural(flagged, "warning", "warnings")), tui.Red)
 	}
+	rule := tui.Dim(strings.Repeat("-", ui.Cols()))
 
 	for i := 0; i < n; {
-		next := "Decision"
-		if i+1 < n {
-			next = "Next transaction"
+		last := i+1 == n
+		body := a.txnLines(rv.Txns[i])
+		if i == 0 {
+			body = join(overview, []string{"", rule, ""}, body)
+		}
+		// On the last screen Enter signs outright, unless the decision
+		// needs more than a key: then it leads to where that is asked.
+		signHere := last && flagged == 0 && a.platform.KeyboardSuspect() == ""
+		if last {
+			body = join(body, []string{"", rule}, summary)
+			if signHere {
+				body = join(body, ui.Para(fmt.Sprintf("Enter signs %d %s. Esc rejects the request.", rv.SignCount, plural(rv.SignCount, "transaction", "transactions")), tui.Bold))
+			}
+		}
+		next := "Next transaction"
+		switch {
+		case signHere:
+			next = "Sign"
+		case last:
+			next = "Continue"
 		}
 		hints := []tui.Hint{{Key: "Enter", Action: next}}
 		if i > 0 {
 			hints = append(hints, tui.Hint{Key: "Left", Action: "Previous"})
 		}
-		hints = append(hints, tui.Hint{Key: "Esc", Action: "Cancel"})
+		esc := "Cancel"
+		if last {
+			esc = "Reject"
+		}
+		hints = append(hints, tui.Hint{Key: "Esc", Action: esc})
+		keys := []tui.KeyName{tui.KeyEnter, tui.KeyLeft, tui.KeyEscape}
+		if !signHere {
+			// Right moves on like Enter, but never signs.
+			keys = append(keys, tui.KeyRight)
+		}
 		key := ui.Pager(
 			fmt.Sprintf("Transaction %d of %d: %s", i+1, n, rv.Txns[i].Kind),
-			a.txnLines(rv.Txns[i]),
-			tui.PagerOpts{
-				Hints:        hints,
-				Keys:         []tui.KeyName{tui.KeyEnter, tui.KeyRight, tui.KeyLeft, tui.KeyEscape},
-				MustReachEnd: true,
-			})
-		switch key {
-		case tui.KeyEscape:
+			body,
+			tui.PagerOpts{Hints: hints, Keys: keys, MustReachEnd: true, EnterOnly: true})
+		switch {
+		case key == tui.KeyEscape:
 			return false
-		case tui.KeyLeft:
+		case key == tui.KeyLeft:
 			if i > 0 {
 				i--
 			}
+		case last && signHere:
+			return true
+		case last:
+			return a.decide(join(overview, blank, summary), flagged > 0)
 		default:
 			i++
 		}
 	}
-
-	summary := join(
-		ui.Para(fmt.Sprintf("You have reviewed %d %s on %s.", n, plural(n, "transaction", "transactions"), rv.Network.Name), nil),
-		ui.Para(fmt.Sprintf("%d will be signed. Total fee %s.", rv.SignCount, fee), nil),
-	)
-	if flagged > 0 {
-		summary = join(summary, blank, ui.Para(fmt.Sprintf("This request raised %d %s. Sign only if you understand and intend each one.", flagged, plural(flagged, "warning", "warnings")), tui.Red))
-	}
-	return a.decide(summary, flagged > 0)
+	return false
 }
 
-// decide asks for the signature. How much it asks depends on what could go
-// wrong: nothing unusual needs only Enter; a request that raised warnings
-// needs the word "yes", so that it cannot be agreed to by leaning on a key;
-// and a keyboard that may not be the user's needs a code that is only on
-// the screen, which something that can type but cannot see is unable to
-// give. The last two get one try: a wrong answer rejects the request.
+// decide asks for the signature when Enter on its own will not do: a
+// request that raised warnings needs the word "yes", so that it cannot be
+// agreed to by leaning on a key; and a keyboard that may not be the user's
+// needs a code that is only on the screen, which something that can type
+// but cannot see is unable to give. Each gets one try: a wrong answer
+// rejects the request.
 func (a *app) decide(summary []string, warned bool) bool {
 	ui := a.ui
 	if reason := a.platform.KeyboardSuspect(); reason != "" {
@@ -870,7 +894,9 @@ func (a *app) decide(summary []string, warned bool) bool {
 		ui.Message("Not signed", ui.Para("You did not type yes, so nothing was signed. Open the request again if you want to sign it.", tui.Yellow), "")
 		return false
 	}
-	return ui.Pager("Sign?", summary, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Sign"}, {Key: "Esc", Action: "Reject"}}}) == tui.KeyEnter
+	// The keyboard was suspect when the last screen was drawn, and no
+	// longer is: Enter there said Continue, not Sign, so ask once more.
+	return ui.Pager("Sign?", summary, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Sign"}, {Key: "Esc", Action: "Reject"}}, EnterOnly: true}) == tui.KeyEnter
 }
 
 func (a *app) txnLines(t review.Txn) []string {

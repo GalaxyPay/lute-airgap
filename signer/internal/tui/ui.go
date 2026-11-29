@@ -399,7 +399,8 @@ type MenuOpts struct {
 	Esc string
 }
 
-// Menu returns the chosen value, or ok=false on Esc.
+// Menu returns the chosen value, or ok=false on Esc. Right chooses like
+// Enter, and Left goes back like Esc.
 func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value T, ok bool) {
 	sel := opts.Initial
 	if sel < 0 || sel >= len(items) {
@@ -450,9 +451,9 @@ func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value
 			sel = 0
 		case KeyEnd:
 			sel = len(items) - 1
-		case KeyEnter:
+		case KeyEnter, KeyRight:
 			return items[sel].Value, true
-		case KeyEscape:
+		case KeyEscape, KeyLeft:
 			if !opts.NoEscape {
 				return value, false
 			}
@@ -548,9 +549,14 @@ type PagerOpts struct {
 	// MustReachEnd makes ending keys other than Esc page down until the
 	// last line has been on screen.
 	MustReachEnd bool
+	// EnterOnly stops Right standing in for Enter, for an Enter that does
+	// something that cannot be undone.
+	EnterOnly bool
 }
 
-// Pager shows scrollable text and returns the key that ended it.
+// Pager shows scrollable text and returns the key that ended it. Unless
+// Keys lists them itself, Right does what Enter does and Left what Esc
+// does, and the key returned is the one they stand in for.
 func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 	keys := opts.Keys
 	if keys == nil {
@@ -587,6 +593,12 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 		}
 		u.Draw(title, body, hints, scroll)
 		key := u.Key()
+		switch {
+		case key.Name == KeyRight && !opts.EnterOnly && !has(keys, KeyRight):
+			key.Name = KeyEnter
+		case key.Name == KeyLeft && !has(keys, KeyLeft):
+			key.Name = KeyEscape
+		}
 		page := rows - 1
 		switch {
 		case key.Name == KeyDown:
@@ -617,6 +629,15 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 			scroll = 0
 		}
 	}
+}
+
+func has(keys []KeyName, k KeyName) bool {
+	for _, x := range keys {
+		if x == k {
+			return true
+		}
+	}
+	return false
 }
 
 // Message shows text and waits for Enter. enter says what Enter does, for
