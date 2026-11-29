@@ -32,6 +32,7 @@ TRANSFER_PART = 1 * MIB
 ENTER = "\r"
 DOWN = "\x1b[B"
 END = "\x1b[F"
+F10 = "\x1b[21~"
 
 
 def sh(*cmd, **kw):
@@ -106,11 +107,14 @@ def step(text):
 
 
 def power_off(child, at_menu=False):
-    """Powers off from the main menu. at_menu says the menu has already
-    been matched: it is drawn once, so waiting for it again would hang."""
+    """Powers off with F10 from the main menu. at_menu says the menu has
+    already been matched: it is drawn once, so waiting for it again would
+    hang."""
     if not at_menu:
         child.expect("Main menu")
-    child.send(END)
+    child.send(F10)
+    child.expect(r"Power off\?")  # a pattern: the legend also says "Power off"
+    child.send(DOWN)  # Cancel is first
     child.send(ENTER)
     child.expect(pexpect.EOF)
     child.close()
@@ -137,7 +141,7 @@ def first_boot(stick, transfer):
     child.expect("What kind of key")
     child.send(ENTER)  # Falcon-1024
     child.expect("Write these 25 words")
-    child.expect("Enter when you have written them down")
+    child.expect("Written down")  # the legend, drawn after the words
     words = [w for _, w in sorted(
         {(int(n), w) for n, w in re.findall(r"(\d+)\. ([a-z]+)", child.before)})]
     if len(words) != 25:
@@ -221,7 +225,7 @@ def second_boot(stick, transfer, addr, update):
     child.expect("Send 1 ALGO to")
     # Enter pages through the transaction, then reaches the decision. An
     # ordinary payment from an ordinary keyboard needs only Enter there.
-    while child.expect(["Enter to sign, Esc to reject", "Enter for the decision", "read on"]) != 0:
+    while child.expect(["Reject", "Decision", "Read on"]) != 0:
         child.send(ENTER)
     if "type this code" in child.before or "Type yes" in child.before:
         raise SystemExit("FAIL: a plain request asked for more than Enter")
@@ -237,7 +241,7 @@ def second_boot(stick, transfer, addr, update):
     child.send(ENTER)
     child.expect("Install update")
     child.expect("Version 99.0.0 is ready to install")
-    child.expect("Up/Down to move")
+    child.expect("Power off")  # the legend, the last thing drawn
     child.send(DOWN)  # Cancel is first
     child.send(ENTER)
     child.expect("Update installed")

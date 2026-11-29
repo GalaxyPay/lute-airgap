@@ -89,5 +89,7 @@ Everything is done with the keyboard:
 - **Arrow keys** move, **Enter** chooses, **Esc** goes back.
 - **F2** changes the text size, on any screen. Press it until the text is
   comfortable to read. The stick remembers your choice.
+- **F9** locks, and **F10** powers off (after asking), from any screen.
+- The bottom row of the screen always lists the keys you can press.
 
 Next: [create your first account](user-guide.md).

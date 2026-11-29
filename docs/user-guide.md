@@ -107,12 +107,15 @@ explains why it matters.
 
 ## 5. When you are done
 
-Choose **Power off**, then unplug the key stick and store it. Nothing is
-left behind on the offline computer.
+Press **F10** and choose **Power off**, then unplug the key stick and store
+it. Nothing is left behind on the offline computer. F10 works on any
+screen, and always asks first, so a stray press does nothing.
 
 If you leave it for 5 minutes without pressing a key, Lute Airgap locks
-itself and asks for the passphrase again. You can also choose **Lock** in
-the main menu.
+itself and asks for the passphrase again. Press **F9** to lock it straight
+away, from any screen.
+
+The bottom row of every screen lists the keys that work there.
 
 ## Restoring an account
 

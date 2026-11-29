@@ -35,7 +35,12 @@ const (
 	down  = "\x1b[B"
 	home  = "\x1b[H"
 	f2    = "\x1b[[B" // as the Linux console sends it
-	pass  = "correct horse battery"
+	f9    = "\x1b[20~"
+	f10   = "\x1b[21~"
+	// quit leaves from any screen: F10, then the second answer, since the
+	// first is Cancel.
+	quit = f10 + down + enter
+	pass = "correct horse battery"
 	// idle is a step's answer meaning: press nothing until the device
 	// gives up waiting.
 	idle = "<idle>"
@@ -267,7 +272,7 @@ func createAccount(t *testing.T, root string) (addr string, words []string) {
 		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
 		{when: "Send accounts to Lute", keys: pick("Send accounts to Lute"), repeat: true},
 		{when: "Accounts written", keys: typed(enter)},
-		{when: "Main menu", keys: pick("Quit"), repeat: true},
+		{when: "Main menu", keys: typed(quit)},
 	}...)
 	term, p := run(t, root, steps)
 	if !slices.Contains(term.waits, phraseIdleLock) || !slices.Contains(term.waits, idleLock) {
@@ -317,6 +322,83 @@ func TestCreateAccountAndExport(t *testing.T) {
 	}
 }
 
+// Esc on the recovery phrase leaves account creation after a confirmation,
+// and nothing is saved.
+func TestCancelCreateAccount(t *testing.T) {
+	root := t.TempDir()
+	steps := append(append([]step{}, firstSetup...), []step{
+		{when: "Choose a passphrase", keys: typed(pass + enter)},
+		{when: "Type it again", keys: typed(pass + enter)},
+		{when: "Key storage created", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Create a new account"), repeat: true},
+		{when: "What kind of key", keys: typed(enter)},
+		{when: "Write these 25 words", keys: typed(esc)},
+		// The safe answer comes first: Enter goes back to the phrase.
+		{when: "Cancel account creation?", keys: typed(enter)},
+		{when: "Write these 25 words", keys: typed(esc)},
+		{when: "Cancel account creation?", keys: pick("Yes, cancel"), repeat: true},
+		{when: "Main menu", keys: func(screen string) string {
+			if strings.Contains(screen, "Accounts (") {
+				t.Errorf("an account was saved after cancelling:\n%s", screen)
+			}
+			return quit
+		}},
+	}...)
+	run(t, root, steps)
+}
+
+// F9 locks from any screen of the session; F10 powers off from any screen,
+// but only once confirmed. Neither is in the main menu.
+func TestLockAndPowerOffKeys(t *testing.T) {
+	root := t.TempDir()
+	createAccount(t, root)
+	var menu, legend string
+	term, _ := run(t, root, []step{
+		// At the lock screen F9 does nothing: the keys are not open.
+		{when: "Unlock", keys: typed(f9 + pass + enter)},
+		{when: "Main menu", keys: func(screen string) string {
+			menu = screen
+			return pick("Accounts (")(screen)
+		}, repeat: true},
+		// Deep in a menu, F10 asks first. Cancel is the first answer, and
+		// leaves the screen as it was.
+		{when: "Send accounts to Lute", keys: typed(f10)},
+		{when: "Quit?", keys: func(screen string) string {
+			legend = screen
+			return enter
+		}},
+		{when: "Send accounts to Lute", keys: typed(f9)},
+		// Locked by hand, not for being idle.
+		{when: "Unlock", keys: func(screen string) string {
+			if strings.Contains(screen, "Locked after") {
+				t.Error("a lock by F9 was blamed on idleness")
+			}
+			return pass + enter
+		}},
+		{when: "Main menu", keys: typed(quit)},
+	})
+	for _, gone := range []string{"Lock", "Quit", "Power off"} {
+		for _, line := range strings.Split(menu, "\n") {
+			if item := strings.TrimLeft(line, " >"); item == gone {
+				t.Errorf("%q is still in the main menu", gone)
+			}
+		}
+	}
+	if !strings.Contains(menu, "F2  Text size") || !strings.Contains(menu, "F9  Lock") || !strings.Contains(menu, "F10  Quit") {
+		t.Errorf("the legend lacks a global key:\n%s", menu)
+	}
+	// Inside the confirmation the hotkeys are off, and not offered.
+	if strings.Contains(legend, "F9 ") || strings.Contains(legend, "F10 ") {
+		t.Errorf("hotkeys offered inside the confirmation:\n%s", legend)
+	}
+	// The unlock screen offers power off but not lock.
+	for _, screen := range term.screens {
+		if strings.Contains(screen, "\n  Unlock\n") && strings.Contains(screen, "F9  Lock") {
+			t.Fatalf("lock offered on the lock screen:\n%s", screen)
+		}
+	}
+}
+
 func TestReviewAndSign(t *testing.T) {
 	root := t.TempDir()
 	addr, _ := createAccount(t, root)
@@ -337,12 +419,12 @@ func TestReviewAndSign(t *testing.T) {
 	}
 	steps = append(steps, open...)
 	// Nothing unusual about this request: Esc rejects, Enter signs.
-	steps = append(steps, step{when: "Enter to sign, Esc to reject", keys: typed(esc)})
+	steps = append(steps, step{when: "Sign?", keys: typed(esc)})
 	steps = append(steps, open...)
 	steps = append(steps,
-		step{when: "Enter to sign, Esc to reject", keys: typed(enter)},
+		step{when: "Sign?", keys: typed(enter)},
 		step{when: "1 transaction signed", keys: typed(enter)},
-		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+		step{when: "Main menu", keys: typed(quit)})
 	term, p := run(t, root, steps)
 	if p.trusted != 1 {
 		t.Fatalf("keyboards trusted %d times, want once, after the passphrase", p.trusted)
@@ -410,7 +492,7 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	steps = append(steps,
 		step{when: "Type yes to sign", keys: typed(enter)},
 		step{when: "You did not type yes", keys: typed(enter)},
-		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+		step{when: "Main menu", keys: typed(quit)})
 	run(t, root, steps)
 	if _, err := os.Stat(signedPath); err == nil {
 		t.Fatal("a signed file was written")
@@ -421,7 +503,7 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	steps = append(steps,
 		step{when: "Type yes to sign", keys: typed("Yes" + enter)},
 		step{when: "1 transaction signed", keys: typed(enter)},
-		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+		step{when: "Main menu", keys: typed(quit)})
 	run(t, root, steps)
 	if _, err := os.Stat(signedPath); err != nil {
 		t.Fatal("typing yes did not sign")
@@ -453,7 +535,7 @@ func TestSignedRequestsCanBeDeleted(t *testing.T) {
 		{when: "2 signed requests deleted", keys: typed(enter)},
 		// The one unsigned request is left, and opens without a menu.
 		{when: "Signing request", keys: typed(esc)},
-		{when: "Main menu", keys: pick("Quit"), repeat: true},
+		{when: "Main menu", keys: typed(quit)},
 	}
 	run(t, root, steps)
 	left, _ := os.ReadDir(filepath.Dir(lutePath(root, "x")))
@@ -486,7 +568,7 @@ func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 	steps = append(steps,
 		step{when: "type this code", keys: typed("yes" + enter)},
 		step{when: "That was not the code", keys: typed(enter)},
-		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+		step{when: "Main menu", keys: typed(quit)})
 	term, _ := runWith(t, root, steps, reason)
 	if !strings.Contains(strings.Join(strings.Fields(term.shown()), " "), reason) {
 		t.Fatal("the reason for the code was never shown")
@@ -500,7 +582,7 @@ func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 	steps = append(steps,
 		step{when: "type this code", keys: readCode},
 		step{when: "1 transaction signed", keys: typed(enter)},
-		step{when: "Main menu", keys: pick("Quit"), repeat: true})
+		step{when: "Main menu", keys: typed(quit)})
 	runWith(t, root, steps, reason)
 	if _, err := os.Stat(signedPath); err != nil {
 		t.Fatal("the right code did not sign")
@@ -516,19 +598,22 @@ func TestTextSizeIsChosenRememberedAndRestored(t *testing.T) {
 	term, _ := run(t, root, []step{
 		{when: "Unlock", keys: typed(f2 + pass + enter)},
 		{when: "Main menu", keys: typed(f2)},
-		{when: "Main menu", keys: pick("Quit"), repeat: true},
+		{when: "Main menu", keys: typed(quit)},
 	})
 	if got := strings.Join(term.fonts, " "); got != "TER16x32 VGA8x16 10x18" {
 		t.Fatalf("fonts set: %s", got)
 	}
-	if strings.Contains(term.shown(), "Text size") {
-		t.Fatal("text size is still in a menu; F2 is the way to change it")
+	for _, line := range strings.Split(term.shown(), "\n") {
+		if strings.Contains(line, "Text size") && !strings.Contains(line, "F2  Text size") {
+			t.Fatalf("text size is still in a menu; F2 is the way to change it:\n%s", line)
+		}
 	}
 	raw, _ := os.ReadFile(filepath.Join(root, "data", "settings.json"))
 	if string(raw) != `{"textSize":"Medium"}` {
 		t.Fatalf("settings file: %s", raw)
 	}
-	term, _ = run(t, root, []step{{when: "Unlock", keys: typed(esc)}})
+	// Esc at the lock screen leaves too, once confirmed.
+	term, _ = run(t, root, []step{{when: "Unlock", keys: typed(esc + down + enter)}})
 	if got := strings.Join(term.fonts, " "); got != "10x18" {
 		t.Fatalf("fonts set on the next start: %s", got)
 	}
@@ -593,7 +678,7 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 		{when: "Is this the account?", keys: typed(down + enter)},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
-		{when: "Main menu", keys: pick("Quit"), repeat: true},
+		{when: "Main menu", keys: typed(quit)},
 	}...))
 	if !strings.Contains(strings.Join(strings.Fields(term.shown()), ""), want) {
 		t.Fatal("restored address never shown")
@@ -629,7 +714,7 @@ func TestIdleSessionLocksItself(t *testing.T) {
 		// Left alone, even deep in a menu, the device locks.
 		{when: "Send accounts to Lute", keys: typed(idle)},
 		{when: "Locked after 5 minutes", keys: typed(pass + enter)},
-		{when: "Main menu", keys: pick("Quit"), repeat: true},
+		{when: "Main menu", keys: typed(quit)},
 	})
 	if term.waits[0] != 0 {
 		t.Fatalf("the unlock screen gave up waiting after %v", term.waits[0])
@@ -713,7 +798,7 @@ func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
 		{when: "Update Lute Airgap", keys: pick("Update Lute Airgap"), repeat: true},
 		{when: "Nothing installed", keys: typed(enter)},
 		{when: "Update Lute Airgap", keys: typed(esc)},
-		{when: "Main menu", keys: pick("Quit"), repeat: true},
+		{when: "Main menu", keys: typed(quit)},
 	}, runOptions{keys: []release.PublicKey{ours.Public()}})
 	if installed(root) != "" {
 		t.Fatal("something was installed")
