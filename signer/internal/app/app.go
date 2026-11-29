@@ -526,6 +526,7 @@ func (a *app) trustedKeys() string {
 func (a *app) withTransfer(purpose string, fn func(platform.Volume) (bool, error)) (done bool, err error) {
 	ui := a.ui
 	defer a.platform.ReleaseTransfer()
+	ui.Busy("Looking for the stick", "Reading USB drives...")
 	volumes := a.platform.MountTransfer()
 	for len(volumes) == 0 {
 		retry := ui.Confirm("Insert the transfer stick", join(
