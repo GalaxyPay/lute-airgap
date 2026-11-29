@@ -219,15 +219,23 @@ def second_boot(stick, transfer, addr, update):
     child.expect("Main menu")
     step("stored keys unlocked after a reboot")
     child.send(ENTER)  # Sign transactions
-    child.expect("Signing request")
-    child.expect("Algorand TestNet")
-    child.send(ENTER)
-    child.expect("Send 1 ALGO to")
-    # Enter pages through the transaction, then reaches the decision. An
-    # ordinary payment from an ordinary keyboard needs only Enter there.
-    while child.expect(["Reject", "Decision", "Read on"]) != 0:
+    # One transaction, so one screen: the request overview on top, then the
+    # transaction. Enter pages down ("Read on") until the end has been on
+    # screen, where an ordinary payment from an ordinary keyboard is signed
+    # by Enter itself. Every frame is drawn whole and its legend ends with
+    # Esc's "Reject", so each match of it is one complete frame.
+    child.expect("Transaction 1 of 1")
+    seen = ""
+    while True:
+        child.expect("Reject")
+        seen += child.before
+        if "Read on" not in child.before:
+            break
         child.send(ENTER)
-    if "type this code" in child.before or "Type yes" in child.before:
+    for want in ("Algorand TestNet", "Send 1 ALGO to", "Enter signs 1 transaction"):
+        if want not in seen:
+            raise SystemExit(f"FAIL: the review never showed {want!r}")
+    if "type this code" in seen or "Type yes" in seen:
         raise SystemExit("FAIL: a plain request asked for more than Enter")
     child.send(ENTER)
     child.expect("1 transaction signed")
