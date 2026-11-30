@@ -78,22 +78,52 @@ func TestToastDoesNotDelayTheLock(t *testing.T) {
 	ui.Key()
 }
 
-func TestToastNeverCoversTheScreen(t *testing.T) {
+func TestToastIsABoxInTheMiddle(t *testing.T) {
 	ui, term := newWaitUI()
 	body := make([]string, ui.BodyRows())
 	for i := range body {
 		body[i] = "line"
 	}
-	ui.Toast(strings.Repeat("word ", 40), Green)
+	ui.Toast("Account not created. Those words will never control an account: destroy any copy of them.", nil)
 	ui.Draw("Full", body, []Hint{{"Enter", "Continue"}}, 0)
 	lines := term.lines()
-	if n := strings.Count(strings.Join(lines, "\n"), "line"); n != len(body) {
-		t.Fatalf("%d of %d body lines left:\n%s", n, len(body), strings.Join(lines, "\n"))
+	var box []int
+	for i, l := range lines {
+		if strings.Contains(l, "+--") || strings.Contains(l, "|") {
+			box = append(box, i)
+		}
 	}
-	// Only the one blank row above the legend was free: the toast is cut
-	// to it, and stays clear of the last column.
-	toast := lines[len(lines)-2]
-	if !strings.HasSuffix(strings.TrimSpace(toast), "...") || len([]rune(toast)) >= 80 {
-		t.Fatalf("toast row %q", toast)
+	// Two borders, two blank rows and two rows of text, in the middle of
+	// the body, with the header and legend untouched.
+	if len(box) != 6 {
+		t.Fatalf("box rows %v:\n%s", box, strings.Join(lines, "\n"))
+	}
+	top, bottom := box[0], box[len(box)-1]
+	if above, below := top-4, 4+ui.BodyRows()-1-bottom; above-below > 1 || below-above > 1 {
+		t.Errorf("box not centred: %d rows above, %d below", above, below)
+	}
+	if !strings.Contains(lines[len(lines)-1], "Continue") {
+		t.Errorf("legend covered: %q", lines[len(lines)-1])
+	}
+	for _, i := range box {
+		l := lines[i]
+		lead := len(l) - len(strings.TrimLeft(l, " "))
+		trail := 80 - len(l)
+		if len(l) >= 80 || lead-trail > 2 || trail-lead > 2 {
+			t.Errorf("box row %q is not centred clear of the last column", l)
+		}
+	}
+	if !strings.Contains(strings.Join(lines, " "), "Account not created.") {
+		t.Error("toast text missing")
+	}
+
+	// Too long for the screen, the text is cut, and the box still closes.
+	ui, term = newWaitUI()
+	ui.Toast(strings.Repeat("word ", 400), nil)
+	ui.Draw("Full", nil, nil, 0)
+	lines = term.lines()
+	shown := strings.Join(lines, "\n")
+	if !strings.Contains(shown, "...") || strings.Count(shown, "+--") != 2 {
+		t.Fatalf("long toast:\n%s", shown)
 	}
 }

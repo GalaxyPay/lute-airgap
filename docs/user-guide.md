@@ -108,18 +108,22 @@ explains why it matters.
 
 ## 5. When you are done
 
-Press **F10** and choose **Power off**, then unplug the key stick and store
-it. Nothing is left behind on the offline computer. F10 works on any
-screen, and always asks first, so a stray press does nothing.
+Press **F10** to power off, then unplug the key stick and store it.
+Nothing is left behind on the offline computer. F10 works on any screen
+and does not ask first: anything unfinished on that screen is lost, but
+your keys stay encrypted on the stick.
 
 If you leave it for 5 minutes without pressing a key, Lute Airgap locks
 itself and asks for the passphrase again. To wait longer (10 or 30
 minutes), or never lock by itself, open **Device**, then **Auto-lock**.
 Press **F9** to lock it straight away, from any screen.
 
-The bottom row of every screen lists the keys that work there. The Right
-and Left arrows also work as Enter (continue) and Esc (back), except where
-typing is expected.
+The bottom row of every screen lists the keys that work there. The arrows
+move around: Right opens the highlighted screen and Left goes back, like
+Esc. Anything that changes a setting, answers a question or writes a file
+needs Enter; Right does not do it, and the bottom row then shows Enter on
+its own instead of Right/Enter. The arrows do nothing where typing is
+expected.
 
 ## Restoring an account
 

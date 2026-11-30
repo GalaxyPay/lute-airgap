@@ -116,14 +116,11 @@ type (
 	locking struct{}
 )
 
-// offKey powers off, or quits outside the appliance, from any screen once
-// the user confirms it.
+// offKey powers off, or quits outside the appliance, from any screen, at
+// once: the keys stay encrypted on the stick, so nothing saved is lost.
 func (a *app) offKey() tui.Hotkey {
-	label := a.offLabel()
-	return tui.Hotkey{Key: tui.KeyF10, Hint: tui.Hint{Key: "F10", Action: label}, Run: func() {
-		if a.confirmLeave() {
-			panic(leaving{})
-		}
+	return tui.Hotkey{Key: tui.KeyF10, Hint: tui.Hint{Key: "F10", Action: a.offLabel()}, Run: func() {
+		panic(leaving{})
 	}}
 }
 
@@ -132,17 +129,6 @@ func (a *app) offLabel() string {
 		return "Power off"
 	}
 	return "Quit"
-}
-
-// confirmLeave asks before powering off, so a stray key cannot.
-func (a *app) confirmLeave() bool {
-	ui := a.ui
-	label := a.offLabel()
-	text := "The signer will close. Anything not finished on this screen is lost; your keys stay encrypted on the stick."
-	if a.platform.Appliance() {
-		text = "The computer will shut down. Anything not finished on this screen is lost; your keys stay encrypted on this stick."
-	}
-	return ui.Confirm(label+"?", ui.Para(text, nil), label, "Cancel")
 }
 
 // lockKey locks the keys from any screen of the session.
@@ -202,12 +188,12 @@ func (a *app) run() Exit {
 		intro = append(intro, ui.Para("The stick may have been tampered with. Do not use it. Create a new one from the official image on a computer you trust.", nil)...)
 		tui.Menu(ui, "This computer is not airgapped",
 			[]tui.MenuItem[bool]{{Label: "Power off", Value: true}},
-			tui.MenuOpts{NoEscape: true, Intro: intro})
+			tui.MenuOpts{NoEscape: true, Intro: intro, EnterOnly: true})
 		return Poweroff
 	}
 
 	if err != nil {
-		ui.Error("Key storage is unavailable", err)
+		ui.Final("Key storage is unavailable", ui.Para(err.Error(), tui.Red), a.offLabel())
 		return Poweroff
 	}
 
@@ -248,28 +234,62 @@ const tamperWarning = "This is not a hardware wallet. A USB stick can be tampere
 
 func (a *app) setup(dir string) bool {
 	ui := a.ui
-	ui.Message("Welcome", join(
-		ui.Para("This computer is now a signing device. It has no way to reach a network, and it cannot read or write this computer's own disks.", nil),
-		blank,
-		ui.Para("Your keys are kept on this USB stick, encrypted with a passphrase you are about to choose. You will type it every time you start the stick.", nil),
-		blank,
-		ui.Para("The passphrase protects the stick if it is lost or stolen. It is NOT your backup: each account has its own 25-word recovery phrase, which you will write on paper.", nil),
-		blank,
-		ui.Para(tamperWarning, tui.Yellow),
-	), "")
-	pass, ok := a.newPassphrase("Choose a passphrase")
-	if !ok {
-		return false
+	var pass string
+	for {
+		a.welcome()
+		// Esc on the passphrase goes back to what came before it.
+		var ok bool
+		if pass, ok = a.newPassphrase("Choose a passphrase"); ok {
+			break
+		}
 	}
 	ui.Busy("Setting up", "Creating the encrypted key storage...")
 	ks, err := keystore.Create(dir, pass, a.kdf)
 	if err != nil {
-		ui.Error("Key storage could not be created", err)
+		ui.Final("Key storage could not be created", ui.Para(err.Error(), tui.Red), a.offLabel())
 		return false
 	}
 	a.ks = ks
-	ui.Message("Key storage created", ui.Para("Next, create your first account, or restore one from a recovery phrase you already have.", nil), "")
+	ui.Step("Key storage created", ui.Para("Next, create your first account, or restore one from a recovery phrase you already have.", nil), "")
 	return true
+}
+
+// welcome greets a first start with the banner, then says what to know
+// before setting up, a page the user must read to the end. Left and Esc on
+// that page go back to the greeting.
+func (a *app) welcome() {
+	ui := a.ui
+	for {
+		greeting := join(
+			ui.Para("Welcome! This computer is now an offline signing device for Lute Airgap accounts.", nil),
+			blank,
+			ui.Para("There are a few things to know before you set it up. It only takes a minute.", nil),
+		)
+		if art := banner(ui.Cols(), ui.BodyRows()-len(greeting)-1); art != nil {
+			greeting = join(art, blank, greeting)
+		}
+		ui.Step("Welcome to Lute Airgap", greeting, "Get started")
+
+		key := ui.Pager("Before you start", join(
+			[]string{tui.Bold("It stays offline")},
+			ui.Para("This computer has no way to reach a network, and Lute Airgap never touches the computer's internal drives.", nil),
+			blank,
+			[]string{tui.Bold("Your passphrase")},
+			ui.Para("Your keys are kept on this USB stick, encrypted with a passphrase you choose next and type at every start. It protects them if the stick is lost or stolen.", nil),
+			blank,
+			[]string{tui.Bold("Your recovery phrases")},
+			ui.Para("The passphrase is NOT a backup. Each account has its own 25-word recovery phrase, which you will write on paper. Those words are how you get an account back if this stick is lost or broken.", nil),
+			blank,
+			[]string{tui.Yellow("Keep the stick safe")},
+			ui.Para(tamperWarning, tui.Yellow),
+		), tui.PagerOpts{
+			Hints:        []tui.Hint{{Key: "Enter", Action: "Continue"}, {Key: "Esc", Action: "Back"}},
+			MustReachEnd: true,
+		})
+		if key == tui.KeyEnter {
+			return
+		}
+	}
 }
 
 func (a *app) newPassphrase(title string) (string, bool) {
@@ -312,10 +332,7 @@ func (a *app) unlock(dir string) bool {
 	for {
 		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: unlockIntro(ui, note), Esc: a.offLabel()})
 		if !ok {
-			if a.confirmLeave() {
-				return false
-			}
-			continue
+			return false
 		}
 		ui.Busy("Unlock", "Checking the passphrase...")
 		ks, err := keystore.Open(dir, pass)
@@ -324,7 +341,7 @@ func (a *app) unlock(dir string) bool {
 			return true
 		}
 		if !errors.Is(err, keystore.ErrWrongPassphrase) {
-			ui.Error("Key storage cannot be read", err)
+			ui.Final("Key storage cannot be read", ui.Para(err.Error(), tui.Red), a.offLabel())
 			return false
 		}
 		note = []string{"", tui.Red("That passphrase is not right.")}
@@ -466,9 +483,11 @@ func (a *app) chooseAutoLock() {
 		}
 	}
 	items[len(items)-1].Hint = "The keys stay open until you press F9 or power off"
+	// Choosing changes the setting, so it takes Enter: Right is not enough.
 	choice, ok := tui.Menu(ui, "Auto-lock", items, tui.MenuOpts{
-		Initial: initial,
-		Intro:   ui.Para("How long the device waits without a key press before it locks the keys and asks for the passphrase again.", nil),
+		Initial:   initial,
+		EnterOnly: true,
+		Intro:     ui.Para("How long the device waits without a key press before it locks the keys and asks for the passphrase again.", nil),
 	})
 	if !ok || choice == current.Name {
 		return
@@ -546,7 +565,7 @@ func (a *app) withTransfer(purpose string, fn func(platform.Volume) (bool, error
 		for i, v := range volumes {
 			items[i] = tui.MenuItem[platform.Volume]{Label: v.Label, Value: v}
 		}
-		pick, ok := tui.Menu(ui, "Which stick?", items, tui.MenuOpts{Intro: ui.Para("More than one drive is attached.", nil)})
+		pick, ok := tui.Menu(ui, "Which stick?", items, tui.MenuOpts{Intro: ui.Para("More than one drive is attached.", nil), EnterOnly: true})
 		if !ok {
 			return false, nil
 		}
@@ -713,10 +732,9 @@ func (a *app) signFlow() error {
 	// Lute shows the file name when it is picked, so the note need not.
 	note := fmt.Sprintf("%d %s signed.", count, plural(count, "transaction", "transactions"))
 	if a.platform.Appliance() {
-		note += " Stick ejected: unplug it and open the signed file in Lute."
-	} else {
-		note += fmt.Sprintf(" Open the signed file in Lute to send %s.", plural(count, "it", "them"))
+		note += " The transfer stick has been safely ejected: unplug it and take it to Lute."
 	}
+	note += fmt.Sprintf(" In Lute, choose \"Choose signed file\" and pick the file ending in %s to send %s.", format.SignedSuffix, plural(count, "it", "them"))
 	ui.Toast(note, tui.Green)
 	return nil
 }
@@ -749,7 +767,7 @@ func (a *app) deleteSigned(signed []request) {
 		ui.Message("Not all deleted", ui.Para(fmt.Sprintf("%d %s could not be deleted. The stick may be write-protected.", failed, plural(failed, "file", "files")), tui.Yellow), "")
 		return
 	}
-	ui.Toast(fmt.Sprintf("%d signed %s deleted from the stick.", n, plural(n, "request", "requests")), tui.Green)
+	ui.Toast(fmt.Sprintf("%d signed %s deleted from the transfer stick, with %s signature %s.", n, plural(n, "request", "requests"), plural(n, "its", "their"), plural(n, "file", "files")), tui.Green)
 }
 
 // signCode returns six random digits.
@@ -826,15 +844,23 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 		case last:
 			next = "Continue"
 		}
-		hints := []tui.Hint{{Key: "Enter", Action: next}}
+		// Right moves on like Enter, but never signs; Left goes to the
+		// previous transaction, or out like Esc from the first.
+		enterKey := "Right/Enter"
+		if signHere {
+			enterKey = "Enter"
+		}
+		hints := []tui.Hint{{Key: enterKey, Action: next}}
+		escKey := "Left/Esc"
 		if i > 0 {
 			hints = append(hints, tui.Hint{Key: "Left", Action: "Previous"})
+			escKey = "Esc"
 		}
 		esc := "Cancel"
 		if last {
 			esc = "Reject"
 		}
-		hints = append(hints, tui.Hint{Key: "Esc", Action: esc})
+		hints = append(hints, tui.Hint{Key: escKey, Action: esc})
 		keys := []tui.KeyName{tui.KeyEnter, tui.KeyLeft, tui.KeyEscape}
 		if !signHere {
 			// Right moves on like Enter, but never signs.
@@ -848,9 +874,11 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 		case key == tui.KeyEscape:
 			return false
 		case key == tui.KeyLeft:
-			if i > 0 {
-				i--
+			// Left on the first screen goes back out, as Esc does.
+			if i == 0 {
+				return false
 			}
+			i--
 		case last && signHere:
 			return true
 		case last:
@@ -1024,7 +1052,8 @@ func (a *app) accountsFlow() error {
 		items = append(items,
 			tui.MenuItem[string]{Label: "Create a new account", Value: "+new"},
 			tui.MenuItem[string]{Label: "Restore an account", Value: "+restore"},
-			tui.MenuItem[string]{Label: "Send accounts to Lute", Value: "+export", Hint: "Writes the public addresses to the transfer stick"},
+			// Writes at once, so it takes Enter.
+			tui.MenuItem[string]{Label: "Send accounts to Lute", Value: "+export", Hint: "Writes the public addresses to the transfer stick", EnterOnly: true},
 		)
 		pick, ok := tui.Menu(ui, "Accounts", items, tui.MenuOpts{})
 		if !ok {
@@ -1052,7 +1081,7 @@ func (a *app) accountFlow(addr string) error {
 			return nil
 		}
 		action, ok := tui.Menu(ui, "Account", []tui.MenuItem[string]{
-			{Label: "Back", Value: "back"},
+			{Label: "Back", Value: "back", EnterOnly: true},
 			{Label: "Rename", Value: "rename"},
 			{Label: "Show recovery phrase", Value: "phrase"},
 			{Label: "Remove from this device", Value: "remove"},
@@ -1213,24 +1242,39 @@ func (a *app) created(meta keystore.Meta) {
 }
 
 func (a *app) createFlow() error {
-	ui := a.ui
-	t, ok := a.askType("Create a new account", false)
-	if !ok {
-		return nil
+	for {
+		t, ok := a.askType("Create a new account", false)
+		if !ok {
+			return nil
+		}
+		if done, err := a.createKey(t); done || err != nil {
+			return err
+		}
+		// Back from the phrase, to the choice of key. Nothing has been saved,
+		// so going back loses nothing but the words, and those are worth less
+		// than a question: say so instead. Going on makes a fresh key.
+		a.ui.Toast("Account not created. The new key was thrown away, so those words will never control an account: destroy any copy of them you made.", nil)
 	}
+}
+
+// createKey makes a key of type t and saves it once its phrase has been
+// written down and checked. done is false if the user went back from the
+// phrase.
+func (a *app) createKey(t keys.Type) (done bool, err error) {
+	ui := a.ui
 	ui.Busy("Generating", "Generating your key...")
 	seed, err := entropy.NewSeed(a.timings, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer wipe(seed)
 	mn, err := keys.SeedToMnemonic(seed)
 	if err != nil {
-		return err
+		return false, err
 	}
 	addr, _, err := keys.PublicInfo(t, seed)
 	if err != nil {
-		return err
+		return false, err
 	}
 	words := strings.Fields(mn)
 	if prev := ui.Idle; prev > 0 && prev < phraseIdleLock {
@@ -1239,10 +1283,7 @@ func (a *app) createFlow() error {
 	}
 	for {
 		if !a.showPhrase(words, t) {
-			if ui.Confirm("Cancel account creation?", ui.Para("The new key has not been saved. If you cancel, it is thrown away and these words will never control an account.", nil), "Yes, cancel", "Keep going") {
-				return nil
-			}
-			continue
+			return false, nil
 		}
 		if a.quizPhrase(words) {
 			break
@@ -1255,27 +1296,32 @@ func (a *app) createFlow() error {
 	ui.Busy("Saving", "Encrypting and saving the key...")
 	meta, err := a.ks.Add(t, seed, name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if meta.Addr != addr {
-		return errors.New("Key derivation was not repeatable")
+		return false, errors.New("Key derivation was not repeatable")
 	}
 	a.created(meta)
-	return nil
+	return true, nil
 }
 
 func (a *app) restoreFlow() error {
 	ui := a.ui
-	t, ok := a.askType("Restore an account", true)
-	if !ok {
-		return nil
-	}
+	var t keys.Type
 	var seed []byte
 	for seed == nil {
+		// Esc on the words goes back to the choice of kind.
+		if t == "" {
+			var ok bool
+			if t, ok = a.askType("Restore an account", true); !ok {
+				return nil
+			}
+		}
 		words := ui.Words("Recovery phrase", keys.MnemonicWords, wordlist.English,
 			ui.Para("Type the 25 words in order. A few letters are usually enough for each.", nil))
 		if words == nil {
-			return nil
+			t = ""
+			continue
 		}
 		var err error
 		if seed, err = keys.MnemonicToSeed(strings.Join(words, " ")); err != nil {
@@ -1289,8 +1335,8 @@ func (a *app) restoreFlow() error {
 	if err != nil {
 		return err
 	}
-	if _, exists := a.ks.Get(addr); exists {
-		ui.Toast("That account is already on this device.", nil)
+	if k, exists := a.ks.Get(addr); exists {
+		ui.Toast(fmt.Sprintf("That account is already on this device, named %q. Nothing was changed.", review.Printable(k.Name, 40)), nil)
 		return nil
 	}
 	if !ui.Confirm("Is this the account?", join(
@@ -1351,6 +1397,6 @@ func (a *app) changePassphrase() error {
 	if err := a.ks.ChangePassphrase(pass, a.kdf); err != nil {
 		return err
 	}
-	ui.Toast("The passphrase has been changed.", tui.Green)
+	ui.Toast("The passphrase has been changed. Type the new one from now on, every time you start this stick.", tui.Green)
 	return nil
 }
