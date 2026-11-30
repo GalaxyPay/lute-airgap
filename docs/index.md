@@ -68,7 +68,7 @@ is signed unless you agree.
 
 ## What it asks of you
 
-- A few extra minutes for each transaction, carrying a USB stick between
+- A few extra seconds for each transaction, carrying a USB stick between
   two computers.
 - Writing down a 25-word recovery phrase for each account and keeping the
   paper safe. That paper is your backup.

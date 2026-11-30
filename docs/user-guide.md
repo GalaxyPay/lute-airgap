@@ -60,8 +60,10 @@ to it straight away.
 2. When you choose **Sign**, Lute shows three steps. Plug in the transfer
    stick, click **Save request** and choose the `lute-airgap` folder on it.
    Lute saves the request there, named like `lute-k3m9x2pq7h.json`. (Where
-   the browser cannot save to a folder, it downloads the file instead: move
-   it into that folder yourself.)
+   the browser cannot save to a folder, the button reads **Download
+   request** instead: move the downloaded file into that folder yourself.
+   Brave can save to a folder once it is turned on; see
+   [If something goes wrong](troubleshooting.md#the-transfer-stick).)
 3. Leave Lute open on that screen and eject the stick.
 
 **On the offline computer** (start it from the key stick and unlock it if

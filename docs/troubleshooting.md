@@ -47,6 +47,16 @@ The request file must be on the transfer stick, in the `lute-airgap`
 folder, with a name like `lute-k3m9x2pq7h.json`. In Lute, choose **Save
 request** again and choose that folder.
 
+**Lute shows "Download request" instead of "Save request".**
+The browser does not let websites save into a folder, so Lute downloads
+the request and you move it to the stick yourself. Lute also cannot then
+delete the signed file afterwards; delete it yourself, or on the offline
+computer under **Device** > **Signed requests**.
+
+Lute works best in Chrome. In Brave, this is turned off by default: type
+`brave://flags/#file-system-access-api` in the address bar, set **File
+System Access API** to _Enabled_, and restart Brave when asked.
+
 **Lute says the request has not been signed yet.**
 The file Lute found still has its original name, without `.signed`. Take
 the transfer stick to the offline computer and sign it there first.
