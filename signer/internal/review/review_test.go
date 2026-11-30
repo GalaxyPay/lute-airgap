@@ -18,7 +18,7 @@ var (
 
 func reviewOf(t *testing.T, extra map[string]any, items ...testutil.Item) review.File {
 	t.Helper()
-	req, err := format.ParseUnsigned(testutil.Unsigned("req12345", items, extra))
+	req, err := format.ParseRequest(testutil.Unsigned("req12345", items, extra))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,9 +52,10 @@ is the
    not kept on the key stick, convenient as that would be.
 5. **Clear the transfer stick after each transaction.** A signed file that
    has not been sent yet can be sent by anyone who holds the stick, until
-   it expires. Once sent, the files are still a record of your addresses
-   and amounts. Delete both files once Lute has sent the transaction: Lute
-   reminds you, and the offline computer offers to do it.
+   it expires. Once sent, the file is still a record of your addresses
+   and amounts. Lute deletes it when it reads it from the folder the
+   request was saved to; otherwise, delete it yourself, or on the offline
+   computer under **Device** > **Signed requests**.
 6. **Get the image from the official releases page**, and check its
    signature ([how](make-the-stick.md)). Updates are checked by Lute
    Airgap itself.

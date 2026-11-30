@@ -57,15 +57,19 @@ to it straight away.
 **In Lute**, on your everyday computer:
 
 1. Start the transaction as usual from your Airgap account and review it.
-2. When you choose **Sign**, Lute shows three steps. Choose **Download
-   request** and save the file into the `lute-airgap` folder on the transfer
-   stick. Its name ends in `.unsigned.json`.
+2. When you choose **Sign**, Lute shows three steps. Plug in the transfer
+   stick, click **Save request** and choose the `lute-airgap` folder on it.
+   Lute saves the request there, named like `lute-k3m9x2pq7h.json`. (Where
+   the browser cannot save to a folder, it downloads the file instead: move
+   it into that folder yourself.)
 3. Leave Lute open on that screen and eject the stick.
 
 **On the offline computer** (start it from the key stick and unlock it if
 it is not already running):
 
-1. Plug in the transfer stick and choose **Sign transactions**.
+1. Plug in the transfer stick and choose **Sign transactions**. The
+   request opens straight away; if the stick holds more than one waiting
+   to be signed, choose which.
 2. **Read every screen.** There is one per transaction, and the first also
    sums up the request. This screen, not the online one, shows what you
    are really signing: who receives what, on which network, for what fee.
@@ -86,13 +90,16 @@ it is not already running):
    Esc always rejects, and nothing is signed. The Right arrow moves on to
    the next transaction like Enter, but never signs.
 
-4. Wait for the message that the stick is safely ejected, then unplug it.
+4. The signatures are added to the request, which is renamed to end in
+   `.signed.json`, as in `lute-k3m9x2pq7h.signed.json`. Wait for the
+   message that the stick is safely ejected, then unplug it.
 
 **Back in Lute:**
 
 1. Plug in the transfer stick.
-2. Click **Choose signed file** and pick the file ending in
-   `.signed.json`.
+2. Click **Load signed file**. Lute reads it from the folder you saved the
+   request to, and deletes it from the stick. If it cannot find it there,
+   it asks you to pick the file ending in `.signed.json`.
 3. Lute sends the transaction.
 
 A request is only valid for a limited time, about 45 minutes; Lute shows
@@ -100,11 +107,12 @@ how long. If it runs out, cancel and start again. Nothing is lost.
 
 ### Clearing old requests
 
-Once the transaction is sent, its two files on the transfer stick are of
-no further use. Delete them, either on the everyday computer or on the
-offline one: when the stick holds signed requests, **Sign transactions**
-offers to **Delete the signed requests**. [Staying safe](safety.md)
-explains why it matters.
+Once the transaction is sent, its file on the transfer stick is of no
+further use. Lute deletes it when it reads it from the folder you saved
+the request to. If you picked the file yourself, delete it on the
+everyday computer, or on the offline one under **Device** > **Signed
+requests**, which can also review and sign a request again.
+[Staying safe](safety.md) explains why it matters.
 
 ## 5. When you are done
 
@@ -144,10 +152,11 @@ Lute Airgap updates itself from the transfer stick, and keeps your accounts
 and passphrase.
 
 1. From the [releases page](https://github.com/GalaxyPay/lute-airgap/releases),
-   download both update files for the new version:
-   `lute-airgap-update-<version>.efi` and the file of the same name ending in
-   `.minisig`, which is its signature.
-2. Save both into the `lute-airgap` folder on the transfer stick.
+   download the update for the new version:
+   `lute-airgap-update-<version>.tar`. It is the only file whose name has
+   `update` in it.
+2. Save it into the `lute-airgap` folder on the transfer stick as it is. Do
+   not open or unpack it.
 3. On the offline computer, choose **Device**, then **Update Lute Airgap**.
 4. It checks the signature. If the update is genuine and newer, it shows
    the version; choose **Install update**. Do not unplug either stick until
@@ -156,7 +165,7 @@ and passphrase.
 
 Lute Airgap installs only updates signed by the Lute Airgap release key, so
 a file changed on your everyday computer is refused. Once the update is
-installed, it deletes the two update files from the transfer stick.
+installed, it deletes the update file from the transfer stick.
 
 Do not write a new image over your key stick to update it: that erases the
 keys on it.

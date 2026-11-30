@@ -28,4 +28,3 @@ mkdir -p "$here/dist"
 	-ldflags "-s -w -buildid= -linkmode external -extldflags -static -X github.com/GalaxyPay/lute-airgap/signer/internal/app.Version=$version -X github.com/GalaxyPay/lute-airgap/signer/internal/release.embedded=$keys" \
 	-o dist/lute-airgap-signer ./cmd/lute-airgap-signer
 
-(cd "$here/dist" && sha256sum lute-airgap-signer | tee lute-airgap-signer.sha256)

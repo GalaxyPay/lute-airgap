@@ -53,7 +53,7 @@ func TestSignsARequestWrittenByLute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := format.ParseUnsigned(raw)
+	req, err := format.ParseRequest(raw)
 	if err != nil {
 		t.Fatalf("Lute's request was refused: %v", err)
 	}
@@ -101,6 +101,6 @@ func TestSignsARequestWrittenByLute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	golden(t, "request.signed.json", format.BuildSigned(req.ID, stxns))
+	golden(t, "request.signed.json", format.BuildSigned(req, stxns))
 	golden(t, "accounts.json", format.BuildAccounts(accounts))
 }

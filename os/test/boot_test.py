@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 import pexpect
@@ -206,12 +207,11 @@ def second_boot(stick, transfer, addr, update):
     receiver = "7ZUECA7HFLZTXENRV24SHLU4AVPUTMTTDUFUBNBD64C73F3UHRTHAIOF6Q"
     txn = base64.b64encode(minimal_payment(addr, receiver)).decode()
     request = {
-        "format": "lute-airgap/unsigned", "v": 1, "id": "boottest01",
+        "format": "lute-airgap/txns", "v": 1, "id": "boottest01",
         "origin": "boot test", "txns": [{"txn": txn, "signer": addr}],
     }
-    write_transfer(transfer, "lute-boottest01.unsigned.json", json.dumps(request))
-    for name in os.listdir(update):
-        copy_to_transfer(transfer, os.path.join(update, name))
+    write_transfer(transfer, "lute-boottest01.json", json.dumps(request))
+    copy_to_transfer(transfer, update)
 
     child = qemu(stick, transfer)
     child.expect("Unlock")
@@ -260,17 +260,21 @@ def second_boot(stick, transfer, addr, update):
     child.close()
 
     signed = json.loads(read_transfer(transfer, "lute-boottest01.signed.json"))
-    assert signed["format"] == "lute-airgap/signed" and signed["id"] == "boottest01"
-    blob = base64.b64decode(signed["stxns"][0])
+    assert signed["format"] == "lute-airgap/txns" and signed["id"] == "boottest01"
+    assert signed["txns"][0]["txn"] == txn, "the signed file changed the transaction"
+    blob = base64.b64decode(signed["txns"][0]["stxn"])
     # A Falcon signature travels as a pqsig map holding the scheme id "f1".
     assert b"pqsig" in blob and b"sch\xc4\x02f1" in blob, "no Falcon signature in the output"
     assert base64.b64decode(txn)[1:] in blob, "signed a different transaction"
     step(f"signed file holds a Falcon signature ({len(blob)} bytes)")
 
-    (name,) = [n for n in os.listdir(update) if n.endswith(".efi")]
-    with open(os.path.join(update, name), "rb") as f:
-        assert read_boot_file(stick) == f.read(), "the update is not what the stick now starts"
-    step("the stick's system file is the update")
+    with tarfile.open(update) as tar:
+        (member,) = [m for m in tar.getmembers() if m.name.endswith(".efi")]
+        system = tar.extractfile(member).read()
+    assert read_boot_file(stick) == system, "the update is not what the stick now starts"
+    names = sh("mdir", "-b", "-i", mtools(transfer), "::lute-airgap/", stdout=subprocess.PIPE).stdout
+    assert os.path.basename(update).encode() not in names, "the update file was left on the transfer stick"
+    step("the stick's system file is the update, and the update file is deleted")
 
 
 def third_boot(stick, transfer):
