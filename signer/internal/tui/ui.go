@@ -143,6 +143,8 @@ type toast struct {
 	text  string
 	paint func(string) string
 	until time.Time
+	// plain are parts of text drawn without paint, so they stand out.
+	plain []string
 }
 
 // ToastFor is how long a toast stays on screen.
@@ -156,7 +158,28 @@ const ToastFor = 5 * time.Second
 // that takes it off still works on the screen below. On a terminal that is
 // not an IdleTerminal it stays until the next key.
 func (u *UI) Toast(text string, paint func(string) string) {
-	u.toast = &toast{text, paint, time.Now().Add(ToastFor)}
+	u.ToastLasting(text, paint, ToastFor)
+}
+
+// ToastLasting is Toast for a note that stays for d instead, such as one
+// with steps to follow. Any plain parts of text are drawn without paint,
+// in the console's ordinary light grey, to set them apart: a file name,
+// say. A part split across lines by wrapping is painted like the rest.
+func (u *UI) ToastLasting(text string, paint func(string) string, d time.Duration, plain ...string) {
+	u.toast = &toast{text, paint, time.Now().Add(d), plain}
+}
+
+// paintExcept paints line except for the parts of it in plain.
+func paintExcept(line string, paint func(string) string, plain []string) string {
+	if line == "" {
+		return ""
+	}
+	for _, p := range plain {
+		if i := strings.Index(line, p); p != "" && i >= 0 {
+			return paintExcept(line[:i], paint, plain) + p + paintExcept(line[i+len(p):], paint, plain)
+		}
+	}
+	return paint(line)
 }
 
 // clearToast takes the toast off the screen.
@@ -201,7 +224,7 @@ func (u *UI) toastLines(total, room int) []string {
 	empty := indent + paint("|") + strings.Repeat(" ", block+4) + paint("|")
 	out := []string{rule, empty}
 	for _, l := range text {
-		out = append(out, indent+paint("|")+"  "+paint(l)+strings.Repeat(" ", block-utf8.RuneCountInString(l)+2)+paint("|"))
+		out = append(out, indent+paint("|")+"  "+paintExcept(l, paint, t.plain)+strings.Repeat(" ", block-utf8.RuneCountInString(l)+2)+paint("|"))
 	}
 	return append(out, empty, rule)
 }
@@ -791,9 +814,9 @@ func (u *UI) Message(title string, body []string, enter string) {
 	u.Pager(title, body, PagerOpts{Hints: []Hint{{"Enter", or(enter, "Continue")}, {"Esc", "Back"}}, Keys: []KeyName{KeyEnter, KeyEscape}})
 }
 
-// Step shows one screen of a sequence that only goes forward: Enter (or
-// Right) moves on, and Esc and Left do nothing, as there is nothing to go
-// back to. enter says what Enter does, for the legend; "" is Continue.
+// Step shows one screen of a sequence that only goes forward, or the result
+// of something done that cannot be gone back on: Enter (or Right) moves on,
+// and Esc and Left do nothing, as there is nothing to go back to. enter says what Enter does, for the legend; "" is Continue.
 func (u *UI) Step(title string, body []string, enter string) {
 	u.Pager(title, body, PagerOpts{Hints: []Hint{{"Enter", or(enter, "Continue")}}, Keys: []KeyName{KeyEnter}})
 }

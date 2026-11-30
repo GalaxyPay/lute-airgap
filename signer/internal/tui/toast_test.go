@@ -55,6 +55,36 @@ func TestToastExpiresWithoutAKey(t *testing.T) {
 	}
 }
 
+func TestToastLastingWaitsLonger(t *testing.T) {
+	ui, term := newWaitUI(true, false)
+	const d = 20 * time.Second
+	ui.ToastLasting("Signed.", Green, d)
+	ui.Draw("Main menu", nil, nil, 0)
+	ui.Key()
+	if w := term.waits[0]; w <= ToastFor || w > d {
+		t.Fatalf("waited %v for the toast, want up to %v", w, d)
+	}
+}
+
+func TestToastPlainPartIsNotPainted(t *testing.T) {
+	ui, term := newWaitUI()
+	name := "lute-abc123.signed.json"
+	ui.ToastLasting("1 transaction signed. Saved as "+name+". Unplug the stick.", Green, ToastFor, name)
+	ui.Draw("Main menu", nil, nil, 0)
+	raw := term.frame
+	i := strings.Index(raw, name)
+	if i < 0 {
+		t.Fatalf("name not drawn:\n%q", raw)
+	}
+	// The green ends just before the name and starts again after it.
+	if !strings.HasSuffix(raw[:i], esc+"0m") || !strings.HasPrefix(raw[i+len(name):], esc+"1;32m.") {
+		t.Errorf("name is not set apart from the green: %q", raw[max(0, i-20):min(len(raw), i+len(name)+20)])
+	}
+	if !strings.Contains(raw, Green("1 transaction signed. Saved as ")) {
+		t.Errorf("the rest is not green:\n%q", raw)
+	}
+}
+
 func TestToastGoesOnAKey(t *testing.T) {
 	ui, term := newWaitUI(false)
 	ui.Toast("Done.", nil)

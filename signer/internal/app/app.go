@@ -643,7 +643,7 @@ func plural(n int, one, many string) string {
 
 func (a *app) signFlow() error {
 	ui := a.ui
-	count := 0
+	count, outName := 0, ""
 	done, err := a.withTransfer("with the request to sign", func(volume platform.Volume) (bool, error) {
 		_ = os.MkdirAll(filepath.Join(volume.Path, format.TransferDir), 0o755)
 		var pick request
@@ -723,19 +723,25 @@ func (a *app) signFlow() error {
 		if err := writeDurable(out, format.BuildSigned(req.ID, stxns)); err != nil {
 			return false, err
 		}
-		count = rv.SignCount
+		count, outName = rv.SignCount, review.Printable(filepath.Base(out), 70)
 		return true, nil
 	})
 	if err != nil || !done {
 		return err
 	}
-	// Lute shows the file name when it is picked, so the note need not.
-	note := fmt.Sprintf("%d %s signed.", count, plural(count, "transaction", "transactions"))
+	// Where the signatures are, that the stick can come out, and what to do
+	// with it in Lute.
+	note := fmt.Sprintf("%d %s signed. %s saved on the transfer stick as %s.",
+		count, plural(count, "transaction", "transactions"),
+		plural(count, "The signature is", "The signatures are"), outName)
 	if a.platform.Appliance() {
-		note += " The transfer stick has been safely ejected: unplug it and take it to Lute."
+		note += " The stick has been safely ejected: unplug it and take it to Lute."
 	}
-	note += fmt.Sprintf(" In Lute, choose \"Choose signed file\" and pick the file ending in %s to send %s.", format.SignedSuffix, plural(count, "it", "them"))
-	ui.Toast(note, tui.Green)
+	note += fmt.Sprintf(" In Lute, click \"Choose signed file\" and pick that file to send %s.", plural(count, "it", "them"))
+	// It says what to do next, so it stays long enough to be read.
+	// The file name is in plain light grey, apart from the green: it is
+	// all that someone who knows the way needs.
+	ui.ToastLasting(note, tui.Green, 20*time.Second, outName)
 	return nil
 }
 
@@ -764,7 +770,7 @@ func (a *app) deleteSigned(signed []request) {
 		}
 	}
 	if failed > 0 {
-		ui.Message("Not all deleted", ui.Para(fmt.Sprintf("%d %s could not be deleted. The stick may be write-protected.", failed, plural(failed, "file", "files")), tui.Yellow), "")
+		ui.Step("Not all deleted", ui.Para(fmt.Sprintf("%d %s could not be deleted. The stick may be write-protected.", failed, plural(failed, "file", "files")), tui.Yellow), "")
 		return
 	}
 	ui.Toast(fmt.Sprintf("%d signed %s deleted from the transfer stick, with %s signature %s.", n, plural(n, "request", "requests"), plural(n, "its", "their"), plural(n, "file", "files")), tui.Green)
@@ -1233,7 +1239,7 @@ func (a *app) quizPhrase(words []string) bool {
 
 func (a *app) created(meta keystore.Meta) {
 	ui := a.ui
-	ui.Message("Account ready", join(
+	ui.Step("Account ready", join(
 		[]string{tui.Green("The key is saved on this stick."), ""},
 		a.accountLines(meta),
 		blank,
@@ -1374,7 +1380,7 @@ func (a *app) exportFlow() error {
 		return err
 	}
 	n := len(accounts)
-	ui.Message("Accounts written", join(
+	ui.Step("Accounts written", join(
 		ui.Para(fmt.Sprintf("%d %s written to %s/%s on the stick. The file holds public addresses only: nothing in it can spend your funds.", n, plural(n, "account", "accounts"), format.TransferDir, format.AccountsFile), nil),
 		blank,
 		ui.Para("In Lute, choose Add account, then \"Airgap account\", and pick that file.", nil),

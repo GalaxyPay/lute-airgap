@@ -91,7 +91,7 @@ it is not already running):
 **Back in Lute:**
 
 1. Plug in the transfer stick.
-2. Choose **Choose signed file** and pick the file ending in
+2. Click **Choose signed file** and pick the file ending in
    `.signed.json`.
 3. Lute sends the transaction.
 
