@@ -82,7 +82,7 @@ func Unsigned(id string, items []Item, extra map[string]any) []byte {
 			"signer": signer,
 		}
 	}
-	file := map[string]any{"format": "lute-airgap/unsigned", "v": 1, "id": id, "txns": txns}
+	file := map[string]any{"format": "lute-airgap/txns", "v": 1, "id": id, "txns": txns}
 	for k, v := range extra {
 		file[k] = v
 	}

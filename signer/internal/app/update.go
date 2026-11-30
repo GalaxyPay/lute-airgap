@@ -1,10 +1,13 @@
 package app
 
 import (
+	"archive/tar"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -15,15 +18,23 @@ import (
 	"github.com/GalaxyPay/lute-airgap/signer/internal/tui"
 )
 
-// An update is the new system file, as published on the releases page
-// (lute-airgap-update-<version>.efi), and its minisign signature beside it
-// (the same name plus .minisig). The file comes from the online computer,
-// so nothing about it is trusted until the signature, made with a release
-// key built into this version, has been checked against the bytes held in
-// memory. Those same bytes are what is written: the file is never read
-// twice.
+// An update is one file, as published on the releases page
+// (lute-airgap-update-<version>.tar): a tar holding the new system file
+// (lute-airgap-update-<version>.efi) and its minisign signature (the same
+// name plus .minisig). The file comes from the online computer, so nothing
+// about it is trusted until the signature, made with a release key built
+// into this version, has been checked against the bytes held in memory.
+// Those same bytes are what is written: the file is never read twice.
 
-const updateSuffix = ".efi"
+const (
+	updatePrefix = "lute-airgap-update"
+	updateSuffix = ".tar"
+	// tarSlack is room for the tar's headers and padding and the signature,
+	// beyond the system file itself.
+	tarSlack = 64 << 10
+)
+
+var errNotUpdate = errors.New("it is not a Lute Airgap update file; download it again")
 
 type update struct {
 	path          string
@@ -40,7 +51,9 @@ func findUpdates(volume platform.Volume) []string {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), updateSuffix) {
+			// A browser may have added " (1)" to a second download.
+			name := strings.ToLower(e.Name())
+			if !e.IsDir() && strings.HasPrefix(name, updatePrefix) && strings.HasSuffix(name, updateSuffix) {
 				found = append(found, filepath.Join(dir, e.Name()))
 			}
 		}
@@ -65,14 +78,55 @@ func readCapped(path string, max int64) ([]byte, error) {
 	return data, nil
 }
 
+// unpackUpdate returns the system file and its signature from an update
+// tar held in memory. The tar must hold exactly those two files.
+func unpackUpdate(data []byte) (image, sig []byte, err error) {
+	files := map[string][]byte{}
+	r := tar.NewReader(bytes.NewReader(data))
+	for {
+		h, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, errNotUpdate
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			continue
+		case tar.TypeReg:
+		default:
+			return nil, nil, errNotUpdate
+		}
+		name := path.Base(h.Name)
+		if _, dup := files[name]; dup {
+			return nil, nil, errNotUpdate
+		}
+		if files[name], err = io.ReadAll(r); err != nil {
+			return nil, nil, errNotUpdate
+		}
+	}
+	if len(files) != 2 {
+		return nil, nil, errNotUpdate
+	}
+	for name, content := range files {
+		if strings.HasSuffix(name, ".efi") {
+			if sig, ok := files[name+".minisig"]; ok && len(sig) <= 4096 {
+				return content, sig, nil
+			}
+		}
+	}
+	return nil, nil, errNotUpdate
+}
+
 // checkUpdate returns the update at path, or why it cannot be installed.
 func (a *app) checkUpdate(path string) (*update, string, bool) {
 	name := review.Printable(filepath.Base(path), 70)
-	sig, err := readCapped(path+".minisig", 4096)
+	data, err := readCapped(path, platform.MaxSystemBytes+tarSlack)
 	if err != nil {
-		return nil, fmt.Sprintf("%s: its signature file, %s.minisig, is missing. Copy both files from the releases page.", name, name), false
+		return nil, fmt.Sprintf("%s: %v.", name, err), false
 	}
-	image, err := readCapped(path, platform.MaxSystemBytes)
+	image, sig, err := unpackUpdate(data)
 	if err != nil {
 		return nil, fmt.Sprintf("%s: %v.", name, err), false
 	}
@@ -89,7 +143,7 @@ func (a *app) checkUpdate(path string) (*update, string, bool) {
 }
 
 // updateFlow installs a newer version from the transfer stick, then deletes
-// the update and its signature from it, as they are of no further use.
+// the update file from it, as it is of no further use.
 // restart is true once it has been installed.
 func (a *app) updateFlow() (restart bool, err error) {
 	ui := a.ui
@@ -106,7 +160,7 @@ func (a *app) updateFlow() (restart bool, err error) {
 			ui.Message("No update found", join(
 				ui.Para(fmt.Sprintf("There is no update on %s.", volume.Label), nil),
 				blank,
-				ui.Para(fmt.Sprintf("From the Lute Airgap releases page, download both lute-airgap-update-<version>%s and the file of the same name ending in .minisig, and save them into the %q folder on the transfer stick.", updateSuffix, format.TransferDir), nil),
+				ui.Para(fmt.Sprintf("From the Lute Airgap releases page, download %s-<version>%s and save it, as it is, into the %q folder on the transfer stick.", updatePrefix, updateSuffix, format.TransferDir), nil),
 			), "")
 			return false, nil
 		}
@@ -141,10 +195,8 @@ func (a *app) updateFlow() (restart bool, err error) {
 			return false, nil
 		}
 		installed = true
-		for _, p := range []string{best.path, best.path + ".minisig"} {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				leftover = true
-			}
+		if err := os.Remove(best.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			leftover = true
 		}
 		return true, nil
 	})
@@ -162,9 +214,9 @@ func (a *app) updateFlow() (restart bool, err error) {
 		ui.Message("Nothing installed", join(body, blank, a.removeNote()), "")
 		return false, nil
 	}
-	cleanup := ui.Para("The update files have been deleted from the transfer stick.", nil)
+	cleanup := ui.Para("The update file has been deleted from the transfer stick.", nil)
 	if leftover {
-		cleanup = ui.Para("The update files could not be deleted from the transfer stick; the stick may be write-protected. Delete them on the everyday computer.", tui.Yellow)
+		cleanup = ui.Para("The update file could not be deleted from the transfer stick; the stick may be write-protected. Delete it on the everyday computer.", tui.Yellow)
 	}
 	ui.Final("Update installed", join(
 		ui.Para(fmt.Sprintf("Version %s is installed. Lute Airgap now restarts to start it.", best.version), tui.Green),

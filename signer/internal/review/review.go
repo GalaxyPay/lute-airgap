@@ -70,7 +70,6 @@ type Network struct {
 // File is the review of a whole request.
 type File struct {
 	ID       string
-	Origin   string
 	Network  Network
 	Txns     []Txn
 	Warnings []string
@@ -546,7 +545,7 @@ func Review(req *format.Request, ctx Context) File {
 		ctx.Assets = req.Assets
 	}
 	first := req.Items[0].Txn
-	out := File{ID: req.ID, Origin: Printable(req.Origin, 128), Network: NetworkOf(first)}
+	out := File{ID: req.ID, Network: NetworkOf(first)}
 	for _, item := range req.Items {
 		if item.Txn.GenesisHash != first.GenesisHash || item.Txn.GenesisID != first.GenesisID {
 			out.Warnings = append(out.Warnings, "MIXED NETWORKS: the transactions in this file are not all for the same network.")

@@ -44,13 +44,17 @@ Unplug it, plug it in again, wait a few seconds and choose **Look again**.
 
 **"No requests found".**
 The request file must be on the transfer stick, in the `lute-airgap`
-folder, with a name ending in `.unsigned.json`. In Lute, choose **Download
-request** again and save it there.
+folder, with a name like `lute-k3m9x2pq7h.json`. In Lute, choose **Save
+request** again and choose that folder.
 
-**Lute says the signed file does not match.**
-Each signed file belongs to one request. Choose the file that ends in
-`.signed.json` and was written just now. If you canceled in Lute in the
-meantime, start the transaction again.
+**Lute says the request has not been signed yet.**
+The file Lute found still has its original name, without `.signed`. Take
+the transfer stick to the offline computer and sign it there first.
+
+**Lute says the file is for a different request.**
+Each file belongs to one request. Choose the one whose name matches the
+request Lute shows, ending in `.signed.json`. If you canceled in Lute in
+the meantime, start the transaction again.
 
 **Lute says the request has expired.**
 A request is valid for about 45 minutes. Start the transaction again in
@@ -70,8 +74,14 @@ stick. Check that you chose the right account in Lute.
 ## Updating
 
 **"No update found".**
-Both update files must be in the `lute-airgap` folder of the transfer
-stick: the one ending in `.efi` and the one ending in `.efi.minisig`.
+The file `lute-airgap-update-<version>.tar` must be in the `lute-airgap`
+folder of the transfer stick, as downloaded. If your computer unpacked it
+into a folder or into files ending in `.efi` and `.minisig`, those are not
+used: delete them and copy the `.tar` file itself.
+
+**It says the file is not a Lute Airgap update file.**
+The download is incomplete or is not the update. Delete it and download
+`lute-airgap-update-<version>.tar` again.
 
 **It says the signature does not match, or the update was not signed with
 a Lute Airgap release key.**

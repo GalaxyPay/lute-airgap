@@ -388,7 +388,7 @@ func (a *app) mainMenu() Exit {
 			add("restore", "Restore an account", "From a 25-word recovery phrase")
 		}
 		// Lock and power off are F9 and F10, from any screen.
-		add("device", "Device", "Updates, passphrase and system details")
+		add("device", "Device", "Updates, signed requests, passphrase and system details")
 		initial := 0
 		for i, it := range items {
 			if it.Value == last {
@@ -426,13 +426,14 @@ func (a *app) deviceMenu() (restart bool, err error) {
 	ui := a.ui
 	items := []tui.MenuItem[string]{
 		{Label: "Update Lute Airgap", Value: "update", Hint: "Install a newer version from the transfer stick"},
+		{Label: "Signed requests", Value: "signed", Hint: "Sign one again, or delete them from the transfer stick"},
 		{Label: "Auto-lock", Value: "autolock"},
 		{Label: "Change passphrase", Value: "pass"},
 		{Label: "About this device", Value: "about"},
 	}
 	last := 0
 	for {
-		items[1].Hint = autoLockHint(a.autoLock())
+		items[2].Hint = autoLockHint(a.autoLock())
 		choice, ok := tui.Menu(ui, "Device", items, tui.MenuOpts{Initial: last})
 		if !ok {
 			return false, nil
@@ -446,6 +447,10 @@ func (a *app) deviceMenu() (restart bool, err error) {
 		case "update":
 			if restart, err := a.updateFlow(); restart || err != nil {
 				return restart, err
+			}
+		case "signed":
+			if err := a.signedFlow(); err != nil {
+				return false, err
 			}
 		case "autolock":
 			a.chooseAutoLock()
@@ -600,17 +605,28 @@ func writeDurable(path string, content []byte) error {
 
 // ----- signing -------------------------------------------------------------
 
+// request is one transaction file on the stick. lute-<id>.json is renamed
+// lute-<id>.signed.json when it is signed; both names are kept track of,
+// as an interrupted signing can leave the two side by side.
 type request struct {
-	path, name string
-	signed     bool
+	// stem is the path without its suffix.
+	stem, name string
+	// unsigned and signed say which of the two files exist.
+	unsigned, signed bool
 	// clean marks the menu choice that deletes the signed requests.
 	clean bool
 }
 
-func signedPathFor(unsigned string) string {
-	name := filepath.Base(unsigned)
-	stem := name[:len(name)-len(format.UnsignedSuffix)]
-	return filepath.Join(filepath.Dir(unsigned), stem+format.SignedSuffix)
+func (r request) unsignedPath() string { return r.stem + format.UnsignedSuffix }
+func (r request) signedPath() string   { return r.stem + format.SignedSuffix }
+
+// path is the file to read. Either holds the same transactions; the
+// unsigned one is the original, if it is still there.
+func (r request) path() string {
+	if r.unsigned {
+		return r.unsignedPath()
+	}
+	return r.signedPath()
 }
 
 func findRequests(volume platform.Volume) []request {
@@ -620,18 +636,60 @@ func findRequests(volume platform.Volume) []request {
 		if err != nil {
 			continue
 		}
+		byStem := map[string]int{}
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), format.UnsignedSuffix) {
+			lower := strings.ToLower(e.Name())
+			var suffix string
+			// The signed suffix ends in the unsigned one, so it is tried
+			// first. The prefix keeps the accounts file and others out.
+			switch {
+			case e.IsDir() || !strings.HasPrefix(lower, format.RequestPrefix):
+				continue
+			case strings.HasSuffix(lower, format.SignedSuffix):
+				suffix = format.SignedSuffix
+			case strings.HasSuffix(lower, format.UnsignedSuffix):
+				suffix = format.UnsignedSuffix
+			default:
 				continue
 			}
-			path := filepath.Join(dir, e.Name())
-			_, err := os.Stat(signedPathFor(path))
-			found = append(found, request{path: path, name: e.Name(), signed: err == nil})
+			stemName := e.Name()[:len(e.Name())-len(suffix)]
+			i, ok := byStem[stemName]
+			if !ok {
+				i = len(found)
+				byStem[stemName] = i
+				found = append(found, request{stem: filepath.Join(dir, stemName)})
+			}
+			if suffix == format.SignedSuffix {
+				found[i].signed, found[i].name = true, e.Name()
+			} else {
+				found[i].unsigned = true
+				if found[i].name == "" {
+					found[i].name = e.Name()
+				}
+			}
 		}
 	}
 	// Unsigned requests first: they are what the user came for.
 	sort.SliceStable(found, func(i, j int) bool { return !found[i].signed && found[j].signed })
 	return found
+}
+
+// saveSigned writes the signed file and then removes the unsigned one, so
+// that one file is left for the request. The signed file is written beside
+// and renamed into place: when signing again, it replaces the only copy.
+func saveSigned(r request, content []byte) error {
+	tmp := r.signedPath() + ".tmp"
+	if err := writeDurable(tmp, content); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, r.signedPath()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// Left behind, it would only be listed as signed with the other.
+	_ = os.Remove(r.unsignedPath())
+	return nil
 }
 
 func plural(n int, one, many string) string {
@@ -641,129 +699,189 @@ func plural(n int, one, many string) string {
 	return many
 }
 
+// readRequest loads the request a file holds, whether signed or not.
+func readRequest(r request) (*format.Request, error) {
+	info, err := os.Stat(r.path())
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > format.MaxFileBytes {
+		return nil, fmt.Errorf("%s is too big to be a signing request", review.Printable(r.name, 70))
+	}
+	raw, err := os.ReadFile(r.path())
+	if err != nil {
+		return nil, err
+	}
+	return format.ParseRequest(raw)
+}
+
+// signedResult is what the closing message of a signing needs.
+type signedResult struct {
+	count int
+	name  string
+}
+
+// signRequest reviews a request and, on an explicit yes, signs it and saves
+// it as the signed file. done is false if the user rejected it.
+func (a *app) signRequest(r request) (res signedResult, done bool, err error) {
+	req, err := readRequest(r)
+	if err != nil {
+		return res, false, err
+	}
+	own := map[string]string{}
+	for _, k := range a.ks.List() {
+		own[k.Addr] = k.Name
+	}
+	rv := review.Review(req, review.Context{Own: own})
+	if !a.reviewScreens(r.name, rv) {
+		return res, false, nil
+	}
+	a.ui.Busy("Signing", "Signing with your keys. Falcon keys take a few seconds...")
+	stxns, err := a.sign(req, rv)
+	if err != nil {
+		return res, false, err
+	}
+	if err := saveSigned(r, format.BuildSigned(req, stxns)); err != nil {
+		return res, false, err
+	}
+	return signedResult{rv.SignCount, review.Printable(filepath.Base(r.signedPath()), 70)}, true, nil
+}
+
+// signedNote says where the signatures are, that the stick can come out,
+// and what to do with it in Lute.
+func (a *app) signedNote(res signedResult) {
+	note := fmt.Sprintf("%d %s signed. The request on the transfer stick is now %s, with %s.",
+		res.count, plural(res.count, "transaction", "transactions"),
+		res.name, plural(res.count, "its signature", "their signatures"))
+	if a.platform.Appliance() {
+		note += " The stick has been safely ejected: unplug it and take it to Lute."
+	}
+	note += fmt.Sprintf(" In Lute, click \"Load signed file\" to send %s.", plural(res.count, "it", "them"))
+	// It says what to do next, so it stays long enough to be read.
+	// The file name is in plain light grey, apart from the green: it is
+	// all that someone who knows the way needs.
+	a.ui.ToastLasting(note, tui.Green, 20*time.Second, res.name)
+}
+
+// signFlow signs a request brought over from Lute. Requests already signed
+// are left out: signing one again, and deleting them, are in signedFlow.
+// With one request to sign there is nothing to choose, and it opens at once.
 func (a *app) signFlow() error {
 	ui := a.ui
-	count, outName := 0, ""
+	var res signedResult
 	done, err := a.withTransfer("with the request to sign", func(volume platform.Volume) (bool, error) {
 		_ = os.MkdirAll(filepath.Join(volume.Path, format.TransferDir), 0o755)
-		var pick request
-		cleaned := false
-		for {
-			requests := findRequests(volume)
-			if len(requests) == 0 {
-				if cleaned {
-					return false, nil
-				}
-				ui.Message("No requests found", join(
-					ui.Para(fmt.Sprintf("There is no signing request on %s.", volume.Label), nil),
-					blank,
-					ui.Para(fmt.Sprintf("In Lute, start the transaction from your Airgap account, choose \"Download request\", and save the file into the %q folder on the stick. Its name ends in %s.", format.TransferDir, format.UnsignedSuffix), nil),
-				), "")
-				return false, nil
+		var todo []request
+		nSigned := 0
+		for _, r := range findRequests(volume) {
+			if r.signed {
+				nSigned++
+			} else {
+				todo = append(todo, r)
 			}
-			pick = requests[0]
-			if len(requests) == 1 && !pick.signed {
-				break
+		}
+		if len(todo) == 0 {
+			body := join(
+				ui.Para(fmt.Sprintf("There is no request to sign on %s.", volume.Label), nil),
+				blank,
+				ui.Para(fmt.Sprintf("In Lute, start the transaction from your Airgap account, choose \"Save request\", and save it into the %q folder on the stick. Its name is like %s.", format.TransferDir, format.RequestPrefix+"k3m9x2pq7h"+format.UnsignedSuffix), nil),
+			)
+			if nSigned > 0 {
+				body = join(body, blank, ui.Para(fmt.Sprintf("The stick holds %d signed %s. To sign one again, or to delete them, choose Device, then Signed requests.", nSigned, plural(nSigned, "request", "requests")), nil))
 			}
-			items := make([]tui.MenuItem[request], 0, len(requests)+1)
-			var signed []request
-			for _, r := range requests {
-				item := tui.MenuItem[request]{Label: review.Printable(r.name, 70), Value: r}
-				if r.signed {
-					item.Hint = "Already signed"
-					signed = append(signed, r)
-				}
-				items = append(items, item)
-			}
-			if len(signed) > 0 {
-				items = append(items, tui.MenuItem[request]{
-					Label: fmt.Sprintf("Delete the %d signed %s from the stick", len(signed), plural(len(signed), "request", "requests")),
-					Value: request{clean: true},
-				})
+			ui.Message("No requests to sign", body, "")
+			return false, nil
+		}
+		pick := todo[0]
+		if len(todo) > 1 {
+			items := make([]tui.MenuItem[request], len(todo))
+			for i, r := range todo {
+				items[i] = tui.MenuItem[request]{Label: review.Printable(r.name, 70), Value: r}
 			}
 			var ok bool
 			if pick, ok = tui.Menu(ui, "Choose a request", items, tui.MenuOpts{}); !ok {
 				return false, nil
 			}
-			if !pick.clean {
-				break
-			}
-			a.deleteSigned(signed)
-			cleaned = true
 		}
-		info, err := os.Stat(pick.path)
-		if err != nil {
-			return false, err
-		}
-		if info.Size() > format.MaxFileBytes {
-			return false, fmt.Errorf("%s is too big to be a signing request", review.Printable(pick.name, 70))
-		}
-		raw, err := os.ReadFile(pick.path)
-		if err != nil {
-			return false, err
-		}
-		req, err := format.ParseUnsigned(raw)
-		if err != nil {
-			return false, err
-		}
-		own := map[string]string{}
-		for _, k := range a.ks.List() {
-			own[k.Addr] = k.Name
-		}
-		rv := review.Review(req, review.Context{Own: own})
-		if !a.reviewScreens(pick.name, rv) {
-			return false, nil
-		}
-		ui.Busy("Signing", "Signing with your keys. Falcon keys take a few seconds...")
-		stxns, err := a.sign(req, rv)
-		if err != nil {
-			return false, err
-		}
-		out := signedPathFor(pick.path)
-		if err := writeDurable(out, format.BuildSigned(req.ID, stxns)); err != nil {
-			return false, err
-		}
-		count, outName = rv.SignCount, review.Printable(filepath.Base(out), 70)
-		return true, nil
+		var signed bool
+		var err error
+		res, signed, err = a.signRequest(pick)
+		return signed, err
 	})
 	if err != nil || !done {
 		return err
 	}
-	// Where the signatures are, that the stick can come out, and what to do
-	// with it in Lute.
-	note := fmt.Sprintf("%d %s signed. %s saved on the transfer stick as %s.",
-		count, plural(count, "transaction", "transactions"),
-		plural(count, "The signature is", "The signatures are"), outName)
-	if a.platform.Appliance() {
-		note += " The stick has been safely ejected: unplug it and take it to Lute."
-	}
-	note += fmt.Sprintf(" In Lute, click \"Choose signed file\" and pick that file to send %s.", plural(count, "it", "them"))
-	// It says what to do next, so it stays long enough to be read.
-	// The file name is in plain light grey, apart from the green: it is
-	// all that someone who knows the way needs.
-	ui.ToastLasting(note, tui.Green, 20*time.Second, outName)
+	a.signedNote(res)
 	return nil
 }
 
-// deleteSigned removes signed requests and their signatures from the
-// transfer stick, once the user agrees. A signature that has not been sent
-// yet can be sent by whoever holds the stick until it expires, and the rest
-// is a record of the user's transactions, so neither should be carried around.
-func (a *app) deleteSigned(signed []request) {
+// signedFlow is for the requests already signed: signing one again, which
+// is rarely needed, or deleting them all from the stick.
+func (a *app) signedFlow() error {
+	ui := a.ui
+	var res signedResult
+	resigned := false
+	_, err := a.withTransfer("with the signed requests", func(volume platform.Volume) (bool, error) {
+		for {
+			var signed []request
+			for _, r := range findRequests(volume) {
+				if r.signed {
+					signed = append(signed, r)
+				}
+			}
+			if len(signed) == 0 {
+				ui.Message("No signed requests", ui.Para(fmt.Sprintf("There are no signed requests on %s.", volume.Label), nil), "")
+				return false, nil
+			}
+			n := len(signed)
+			items := []tui.MenuItem[request]{{
+				Label: fmt.Sprintf("Delete the %d signed %s from the stick", n, plural(n, "request", "requests")),
+				Value: request{clean: true},
+			}}
+			for _, r := range signed {
+				items = append(items, tui.MenuItem[request]{Label: review.Printable(r.name, 70), Value: r, Hint: "Review and sign again"})
+			}
+			pick, ok := tui.Menu(ui, "Signed requests", items, tui.MenuOpts{})
+			if !ok {
+				return false, nil
+			}
+			if pick.clean {
+				if a.deleteSigned(signed) {
+					return true, nil
+				}
+				continue
+			}
+			var err error
+			res, resigned, err = a.signRequest(pick)
+			return resigned, err
+		}
+	})
+	if err == nil && resigned {
+		a.signedNote(res)
+	}
+	return err
+}
+
+// deleteSigned removes signed requests, signatures and all, from the
+// transfer stick, once the user agrees. It is true once all are gone. A
+// signature that has not been sent yet can be sent by whoever holds the
+// stick until it expires, and the rest is a record of the user's
+// transactions, so neither should be carried around.
+func (a *app) deleteSigned(signed []request) bool {
 	ui := a.ui
 	n := len(signed)
 	if !ui.Confirm("Delete signed requests?", join(
-		ui.Para(fmt.Sprintf("This deletes %d signed %s from the transfer stick, with %s signature %s.", n, plural(n, "request", "requests"), plural(n, "its", "their"), plural(n, "file", "files")), nil),
+		ui.Para(fmt.Sprintf("This deletes %d signed %s from the transfer stick.", n, plural(n, "request", "requests")), nil),
 		blank,
-		ui.Para("Once Lute has sent a transaction, its files are of no further use. Until then, anyone holding the stick could send it, and afterwards the files are still a record of your transactions.", nil),
+		ui.Para("Once Lute has sent a transaction, its file is of no further use. Until then, anyone holding the stick could send it, and afterwards the file is still a record of your transactions.", nil),
 		blank,
 		ui.Para("If you have not sent one of them yet, deleting it means starting that transaction again in Lute.", tui.Yellow),
 	), "Delete", "Keep them") {
-		return
+		return false
 	}
 	failed := 0
 	for _, r := range signed {
-		for _, p := range []string{signedPathFor(r.path), r.path} {
+		for _, p := range []string{r.signedPath(), r.unsignedPath()} {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failed++
 			}
@@ -771,9 +889,10 @@ func (a *app) deleteSigned(signed []request) {
 	}
 	if failed > 0 {
 		ui.Step("Not all deleted", ui.Para(fmt.Sprintf("%d %s could not be deleted. The stick may be write-protected.", failed, plural(failed, "file", "files")), tui.Yellow), "")
-		return
+		return false
 	}
-	ui.Toast(fmt.Sprintf("%d signed %s deleted from the transfer stick, with %s signature %s.", n, plural(n, "request", "requests"), plural(n, "its", "their"), plural(n, "file", "files")), tui.Green)
+	ui.Toast(fmt.Sprintf("%d signed %s deleted from the transfer stick.", n, plural(n, "request", "requests")), tui.Green)
+	return true
 }
 
 // signCode returns six random digits.
@@ -801,9 +920,6 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 	}
 	fee := review.FormatAmount(rv.FeeToSign, 6) + " " + rv.Network.Unit
 	overview := []string{"Request     " + review.Printable(name, 60)}
-	if rv.Origin != "" {
-		overview = append(overview, "Made by     "+rv.Origin+" (as the file claims)")
-	}
 	overview = append(overview,
 		"Network     "+network,
 		fmt.Sprintf("To sign     %d of %d %s, with keys on this device", rv.SignCount, n, plural(n, "transaction", "transactions")),

@@ -36,7 +36,8 @@ This README is for developers. **If you want to use Lute Airgap, read the
   and explains every transaction before signing, and mounts the transfer
   stick itself through system calls.
 - **Lute** adds an "Airgap" account type that holds only an address,
-  downloads a request file and waits for the signed file to be uploaded.
+  saves a request file to the transfer stick and reads it back once the
+  device has signed it.
 
 The threat model, each defense with the file that implements it, and the
 known limits are in the [security model](technical/security-model.md). The
@@ -144,10 +145,15 @@ the signer tests and the boot test, and only if they pass builds the release
 image, signs it, tags the commit `v<version>`, and attaches to a draft
 release for a maintainer to publish:
 
-| File                                        | What                                     |
-| ------------------------------------------- | ---------------------------------------- |
-| `lute-airgap.img` (+ `.minisig`, `.sha256`) | The stick image, for a new stick.        |
-| `lute-airgap-update-<v>.efi` (+ `.minisig`) | The system file, installed by an update. |
+| File                         | What                                                     |
+| ---------------------------- | -------------------------------------------------------- |
+| `lute-airgap.img`            | The stick image, for a new stick.                        |
+| `lute-airgap.img.minisig`    | Its signature.                                           |
+| `lute-airgap-update-<v>.tar` | The update: the system file and its signature, in a tar. |
+
+The update tar is made by [os/pack-update.sh](os/pack-update.sh) and holds
+exactly `lute-airgap-update-<v>.efi` and `lute-airgap-update-<v>.efi.minisig`.
+The device reads it without unpacking it on the stick.
 
 ### Release signatures
 
@@ -165,7 +171,8 @@ image signature cannot pass as an update or another version.
 The public keys in `release/*.pub` are built into the signer
 ([signer/build.sh](signer/build.sh)). The device installs an update only if
 it is signed by one of them and is newer than the running version, and
-writes the bytes it checked, not a second read of the file
+writes the bytes it checked, unpacked from the tar in memory, not a second
+read of the file
 ([update.go](signer/internal/app/update.go)). The new system file is
 written beside the old one, read back, and renamed over it, so a failed
 update leaves the old system in place. The keys partition is never touched,

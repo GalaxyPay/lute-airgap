@@ -4,6 +4,8 @@ package app
 // a new Falcon account, the export to Lute, and signing round trips.
 
 import (
+	"archive/tar"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -406,7 +408,7 @@ func TestReviewAndSign(t *testing.T) {
 	addr, _ := createAccount(t, root)
 	other := testutil.RandomAddress()
 	g := testutil.Group(testutil.Pay(addr, other, 2_500_000), testutil.Pay(other, addr, 1))
-	os.WriteFile(lutePath(root, "lute-testreq001.unsigned.json"), testutil.Unsigned("testreq001",
+	os.WriteFile(lutePath(root, "lute-testreq001.json"), testutil.Unsigned("testreq001",
 		[]testutil.Item{{Txn: g[0], Signer: addr}, {Txn: g[1]}}, map[string]any{"origin": "Lute test"}), 0o644)
 
 	steps := []step{
@@ -437,26 +439,38 @@ func TestReviewAndSign(t *testing.T) {
 	shown := term.shown()
 	for _, want := range []string{
 		"Send 2.5 ALGO to", "Algorand MainNet", `"Savings", an account on this device`,
-		"Shown for context only", "Part 1 of 2 in an atomic group", "Lute test (as the file claims)",
+		"Shown for context only", "Part 1 of 2 in an atomic group",
 	} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("never shown: %q", want)
 		}
 	}
+	// Nothing vouches for the origin, so it is kept in the file but not shown.
+	if strings.Contains(shown, "Lute test") {
+		t.Error("the origin was shown")
+	}
 
+	// The request is renamed, with the signatures added: one file is left.
+	if _, err := os.Stat(lutePath(root, "lute-testreq001.json")); err == nil {
+		t.Fatal("the unsigned file was left beside the signed one")
+	}
 	var signed struct {
-		Format, ID string
-		Stxns      []*string
+		Format, ID, Origin string
+		Txns               []struct {
+			Txn  string
+			Stxn *string
+		}
 	}
 	raw, err := os.ReadFile(lutePath(root, "lute-testreq001.signed.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	json.Unmarshal(raw, &signed)
-	if signed.Format != "lute-airgap/signed" || signed.ID != "testreq001" || len(signed.Stxns) != 2 || signed.Stxns[1] != nil {
+	if signed.Format != "lute-airgap/txns" || signed.ID != "testreq001" || signed.Origin != "Lute test" ||
+		len(signed.Txns) != 2 || signed.Txns[0].Stxn == nil || signed.Txns[1].Stxn != nil || signed.Txns[1].Txn == "" {
 		t.Fatalf("signed file: %s", raw)
 	}
-	blob, _ := base64.StdEncoding.DecodeString(*signed.Stxns[0])
+	blob, _ := base64.StdEncoding.DecodeString(*signed.Txns[0].Stxn)
 	var stx types.SignedTxn
 	if err := msgpack.Decode(blob, &stx); err != nil {
 		t.Fatal(err)
@@ -475,10 +489,10 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	thief := testutil.RandomAddress()
 	tx := testutil.Pay(addr, thief, 0)
 	tx.RekeyTo = testutil.Addr(thief)
-	path := lutePath(root, "lute-rekeyreq01.unsigned.json")
+	path := lutePath(root, "lute-rekeyreq01.json")
 	os.WriteFile(path, testutil.Unsigned("rekeyreq01", []testutil.Item{{Txn: tx, Signer: addr}}, nil), 0o644)
 
-	signedPath := strings.Replace(path, ".unsigned.", ".signed.", 1)
+	signedPath := strings.TrimSuffix(path, ".json") + ".signed.json"
 	open := []step{
 		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
 		{when: "REKEY: hands ALL control", keys: typed(enter), repeat: true},
@@ -507,47 +521,79 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	if _, err := os.Stat(signedPath); err != nil {
 		t.Fatal("typing yes did not sign")
 	}
+
+	// Once signed, it is no longer offered for signing...
+	os.WriteFile(signedPath, testutil.Unsigned("rekeyreq01", []testutil.Item{{Txn: tx, Signer: addr}}, nil), 0o644)
+	steps = []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "The stick holds 1 signed request", keys: typed(enter)},
+		{when: "Main menu", keys: typed(quit)},
+	}
+	run(t, root, steps)
+	// ...but can be reviewed and signed again from there, from its one file.
+	steps = []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+		{when: "Device", keys: pick("Signed requests"), repeat: true},
+		{when: "Signed requests", keys: pick("lute-rekeyreq01.signed.json"), repeat: true},
+		{when: "REKEY: hands ALL control", keys: typed(enter), repeat: true},
+		{when: "Type yes to sign", keys: typed("yes" + enter)},
+		{when: "1 transaction signed", keys: typed(quit)},
+	}
+	run(t, root, steps)
+	raw, _ := os.ReadFile(signedPath)
+	if !strings.Contains(string(raw), `"stxn"`) {
+		t.Fatalf("signing again did not add the signature:\n%s", raw)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(signedPath)); len(left) != 2 {
+		t.Fatalf("expected the accounts file and one request, found %d files", len(left))
+	}
 }
 
 func TestSignedRequestsCanBeDeleted(t *testing.T) {
 	root := t.TempDir()
 	addr, _ := createAccount(t, root)
-	write := func(id string, signed bool) {
-		os.WriteFile(lutePath(root, "lute-"+id+".unsigned.json"), testutil.Unsigned(id,
-			[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil), 0o644)
+	write := func(id string, unsigned, signed bool) {
+		content := testutil.Unsigned(id,
+			[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil)
+		if unsigned {
+			os.WriteFile(lutePath(root, "lute-"+id+".json"), content, 0o644)
+		}
 		if signed {
-			os.WriteFile(lutePath(root, "lute-"+id+".signed.json"), []byte("{}"), 0o644)
+			os.WriteFile(lutePath(root, "lute-"+id+".signed.json"), content, 0o644)
 		}
 	}
-	write("oldreq0001", true)
-	write("oldreq0002", true)
-	write("newreq0001", false)
+	write("oldreq0001", false, true)
+	// An interrupted signing can leave both names: they are one request.
+	write("oldreq0002", true, true)
+	write("newreq0001", true, false)
 
 	steps := []step{
 		{when: "Unlock", keys: typed(pass + enter)},
+		// The signed requests are not in the way: the one left to sign opens
+		// without a menu.
 		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Transaction 1 of 1: Payment", keys: typed(esc)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+		{when: "Device", keys: pick("Signed requests"), repeat: true},
 		// Keeping them is the first answer, and changes nothing.
-		{when: "Choose a request", keys: pick("Delete the 2 signed requests"), repeat: true},
+		{when: "Signed requests", keys: pick("Delete the 2 signed requests"), repeat: true},
 		{when: "Delete signed requests?", keys: typed(enter)},
-		{when: "Choose a request", keys: pick("Delete the 2 signed requests"), repeat: true},
+		{when: "Signed requests", keys: pick("Delete the 2 signed requests"), repeat: true},
 		{when: "Delete signed requests?", keys: pick("Delete"), repeat: true},
-		// The one unsigned request is left, and opens without a menu, with
-		// the news of the deletion on it.
-		{when: "2 signed requests deleted", keys: typed(esc)},
-		{when: "Main menu", keys: typed(quit)},
+		{when: "2 signed requests deleted", keys: typed(quit)},
 	}
 	term, _ := run(t, root, steps)
-	for _, screen := range term.screens {
-		if strings.Contains(screen, "2 signed requests deleted") && !strings.Contains(screen, "Transaction 1 of 1: Payment") {
-			t.Fatalf("the unsigned request did not open after the deletion:\n%s", screen)
-		}
+	if strings.Contains(term.shown(), "Choose a request") {
+		t.Fatal("a menu was shown for a single request to sign")
 	}
 	left, _ := os.ReadDir(filepath.Dir(lutePath(root, "x")))
 	var names []string
 	for _, e := range left {
 		names = append(names, e.Name())
 	}
-	if got := strings.Join(names, " "); got != "accounts.json lute-newreq0001.unsigned.json" {
+	if got := strings.Join(names, " "); got != "accounts.json lute-newreq0001.json" {
 		t.Fatalf("left on the stick: %s", got)
 	}
 }
@@ -555,10 +601,10 @@ func TestSignedRequestsCanBeDeleted(t *testing.T) {
 func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 	root := t.TempDir()
 	addr, _ := createAccount(t, root)
-	path := lutePath(root, "lute-codereq001.unsigned.json")
+	path := lutePath(root, "lute-codereq001.json")
 	os.WriteFile(path, testutil.Unsigned("codereq001",
 		[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil), 0o644)
-	signedPath := strings.Replace(path, ".unsigned.", ".signed.", 1)
+	signedPath := strings.TrimSuffix(path, ".json") + ".signed.json"
 	const reason = "A keyboard was connected after you typed your passphrase."
 
 	open := []step{
@@ -824,17 +870,37 @@ func TestAutoLockIsChosenAndRemembered(t *testing.T) {
 	}
 }
 
-// writeUpdate puts a signed update on the transfer stick.
+// writeUpdateTar puts an update file holding files on the transfer stick.
+func writeUpdateTar(t *testing.T, root, version string, files map[string][]byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name])), Typeflag: tar.TypeReg})
+		w.Write(files[name])
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := lutePath(root, "lute-airgap-update-"+version+".tar")
+	os.WriteFile(path, buf.Bytes(), 0o644)
+	return path
+}
+
+// writeUpdate puts a signed update on the transfer stick, as released.
 func writeUpdate(t *testing.T, root string, sk release.SecretKey, version string, content []byte) string {
 	t.Helper()
-	path := lutePath(root, "lute-airgap-update-"+version+".efi")
 	sig, err := sk.Sign(content, release.KindUpdate+" "+version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(path, content, 0o644)
-	os.WriteFile(path+".minisig", sig, 0o644)
-	return path
+	efi := "lute-airgap-update-" + version + ".efi"
+	return writeUpdateTar(t, root, version, map[string][]byte{efi: content, efi + ".minisig": sig})
 }
 
 func installed(root string) string {
@@ -848,8 +914,11 @@ func TestSignedUpdateInstallsAndRestarts(t *testing.T) {
 	sk, _ := release.GenerateKey()
 	installedPath := writeUpdate(t, root, sk, "9.0.0", []byte("version 9.0.0"))
 	// A newer file whose contents were changed after signing is ignored.
-	tampered := writeUpdate(t, root, sk, "9.1.0", []byte("version 9.1.0"))
-	os.WriteFile(tampered, []byte("version 9.1.0, changed"), 0o644)
+	sig, _ := sk.Sign([]byte("version 9.1.0"), release.KindUpdate+" 9.1.0")
+	tampered := writeUpdateTar(t, root, "9.1.0", map[string][]byte{
+		"lute-airgap-update-9.1.0.efi":         []byte("version 9.1.0, changed"),
+		"lute-airgap-update-9.1.0.efi.minisig": sig,
+	})
 
 	term, _ := runOpts(t, root, []step{
 		{when: "Unlock", keys: typed(pass + enter)},
@@ -864,12 +933,10 @@ func TestSignedUpdateInstallsAndRestarts(t *testing.T) {
 	if got := installed(root); got != "version 9.0.0" {
 		t.Fatalf("installed %q", got)
 	}
-	// The installed update and its signature are gone; the tampered one,
-	// which was not installed, is left for the user to look at.
-	for _, p := range []string{installedPath, installedPath + ".minisig"} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left on the stick after installing: %v", filepath.Base(p), err)
-		}
+	// The installed update is gone; the tampered one, which was not
+	// installed, is left for the user to look at.
+	if _, err := os.Stat(installedPath); !os.IsNotExist(err) {
+		t.Errorf("%s left on the stick after installing: %v", filepath.Base(installedPath), err)
 	}
 	if _, err := os.Stat(tampered); err != nil {
 		t.Errorf("an update that was not installed was deleted: %v", err)
@@ -893,7 +960,8 @@ func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
 
 	writeUpdate(t, root, theirs, "2.0.0", []byte("not ours"))
 	writeUpdate(t, root, ours, "0.9.0", []byte("older"))
-	os.WriteFile(lutePath(root, "lute-airgap-update-3.0.0.efi"), []byte("no signature"), 0o644)
+	writeUpdateTar(t, root, "3.0.0", map[string][]byte{"lute-airgap-update-3.0.0.efi": []byte("no signature")})
+	os.WriteFile(lutePath(root, "lute-airgap-update-4.0.0.tar"), []byte("not a tar"), 0o644)
 
 	term, _ := runOpts(t, root, []step{
 		{when: "Unlock", keys: typed(pass + enter)},
@@ -910,7 +978,8 @@ func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
 	for _, want := range []string{
 		"not signed with a Lute Airgap release key",
 		"version 0.9.0, and this stick already runs 1.0.0",
-		"lute-airgap-update-3.0.0.efi.minisig, is missing",
+		"lute-airgap-update-3.0.0.tar: it is not a Lute Airgap update file",
+		"lute-airgap-update-4.0.0.tar: it is not a Lute Airgap update file",
 		"may have been changed on the computer it came from",
 	} {
 		if !strings.Contains(shown, want) {

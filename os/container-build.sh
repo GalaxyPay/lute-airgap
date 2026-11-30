@@ -41,5 +41,4 @@ name=lute-airgap
 cp "$O/images/lute-airgap.img" "$OUT/$name.img"
 # The system file alone: the release signs it as the update.
 cp "$O/images/bzImage" "$OUT/$name.efi"
-(cd "$OUT" && sha256sum "$name.img" >"$name.img.sha256" && cat "$name.img.sha256")
 ls -l "$OUT/$name.img" "$O/images/bzImage"

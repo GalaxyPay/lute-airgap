@@ -1,6 +1,7 @@
 package format_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ var (
 
 func TestRequestRoundTrip(t *testing.T) {
 	g := testutil.Group(testutil.Pay(a, b, 1), testutil.Pay(b, a, 2))
-	req, err := format.ParseUnsigned(testutil.Unsigned("req12345",
+	req, err := format.ParseRequest(testutil.Unsigned("req12345",
 		[]testutil.Item{{Txn: g[0], Signer: a}, {Txn: g[1]}},
 		map[string]any{"origin": "Lute test"}))
 	if err != nil {
@@ -50,7 +51,7 @@ func TestMalformedRequestsAreRefused(t *testing.T) {
 		want string
 	}{
 		{"not json", []byte("nope"), "not valid JSON"},
-		{"wrong format", []byte("{}"), "Not an unsigned"},
+		{"wrong format", []byte("{}"), "Not a Lute Airgap transaction file"},
 		{"newer version", testutil.Unsigned("req12345", item, map[string]any{"v": 2}), "version"},
 		{"bad id", testutil.Unsigned("x", item, nil), "request id"},
 		{"no txns", testutil.Unsigned("req12345", nil, nil), "no transactions"},
@@ -60,12 +61,12 @@ func TestMalformedRequestsAreRefused(t *testing.T) {
 		{"no decimals", testutil.Unsigned("req12345", item, map[string]any{"assets": map[string]any{"5": map[string]any{"name": "x"}}}), "decimals"},
 	}
 	for _, c := range cases {
-		_, err := format.ParseUnsigned(c.data)
+		_, err := format.ParseRequest(c.data)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want an error containing %q", c.name, err, c.want)
 		}
 	}
-	if _, err := format.ParseUnsigned(good); err != nil {
+	if _, err := format.ParseRequest(good); err != nil {
 		t.Fatalf("good request refused: %v", err)
 	}
 }
@@ -77,7 +78,7 @@ func TestNonCanonicalEncodingIsRefused(t *testing.T) {
 	var parsed map[string]any
 	json.Unmarshal(good, &parsed)
 	_ = parsed
-	req, err := format.ParseUnsigned(good)
+	req, err := format.ParseRequest(good)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,28 +88,58 @@ func TestNonCanonicalEncodingIsRefused(t *testing.T) {
 		t.Skipf("unexpected encoding header %#x", raw[0])
 	}
 	bad := append([]byte{0x89, 0xa3, 'a', 'm', 't', 0x00}, raw[1:]...)
-	file := map[string]any{"format": "lute-airgap/unsigned", "v": 1, "id": "req12345",
+	file := map[string]any{"format": "lute-airgap/txns", "v": 1, "id": "req12345",
 		"txns": []any{map[string]any{"txn": bad, "signer": a}}}
 	data, _ := json.Marshal(file) // []byte marshals as base64
-	if _, err := format.ParseUnsigned(data); err == nil || !strings.Contains(err.Error(), "canonically") {
+	if _, err := format.ParseRequest(data); err == nil || !strings.Contains(err.Error(), "canonically") {
 		t.Fatalf("non-canonical transaction accepted: %v", err)
 	}
 }
 
 func TestSignedAndAccountsFiles(t *testing.T) {
+	g := testutil.Group(testutil.Pay(a, b, 1), testutil.Pay(b, a, 2))
+	extra := map[string]any{"origin": "Lute test", "created": "2026-11-28T10:00:00.000Z",
+		"assets": map[string]any{"5": map[string]any{"name": "X", "decimals": 2}}}
+	req, err := format.ParseRequest(testutil.Unsigned("req12345",
+		[]testutil.Item{{Txn: g[0], Signer: a}, {Txn: g[1]}}, extra))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := format.BuildSigned(req, [][]byte{{1, 2, 3}, nil})
 	var signed struct {
-		Format string
-		V      int
-		ID     string
-		Stxns  []*string
+		Format, ID, Created, Origin string
+		V                           int
+		Txns                        []struct {
+			Txn    string
+			Signer *string
+			Stxn   *string
+		}
+		Assets map[string]format.AssetHint
 	}
-	json.Unmarshal(format.BuildSigned("req12345", [][]byte{{1, 2, 3}, nil}), &signed)
-	if signed.Format != "lute-airgap/signed" || signed.V != 1 || signed.ID != "req12345" ||
-		len(signed.Stxns) != 2 || *signed.Stxns[0] != "AQID" || signed.Stxns[1] != nil {
-		t.Fatalf("unexpected signed file: %+v", signed)
+	json.Unmarshal(out, &signed)
+	if signed.Format != "lute-airgap/txns" || signed.V != 1 || signed.ID != "req12345" ||
+		signed.Origin != "Lute test" || signed.Created != "2026-11-28T10:00:00.000Z" ||
+		signed.Assets["5"].Decimals != 2 || len(signed.Txns) != 2 ||
+		*signed.Txns[0].Stxn != "AQID" || *signed.Txns[0].Signer != a ||
+		signed.Txns[1].Stxn != nil || signed.Txns[1].Signer != nil {
+		t.Fatalf("unexpected signed file:\n%s", out)
 	}
-	out := string(format.BuildAccounts([]format.Account{{Addr: a, Type: "algo25", Name: "A&B"}}))
-	if !strings.Contains(out, `"lute-airgap/accounts"`) || !strings.Contains(out, `"A&B"`) || strings.Contains(out, "falconPk") {
-		t.Fatalf("unexpected accounts file:\n%s", out)
+	// The signed file is still a request, and reads back as the same one.
+	again, err := format.ParseRequest(out)
+	if err != nil {
+		t.Fatalf("signed file refused: %v", err)
+	}
+	for i := range req.Items {
+		if !bytes.Equal(again.Items[i].Bytes, req.Items[i].Bytes) || again.Items[i].Signer != req.Items[i].Signer {
+			t.Fatalf("transaction %d changed when signed", i+1)
+		}
+	}
+	if _, err := format.ParseRequest(bytes.Replace(out, []byte(`"AQID"`), []byte(`"!!"`), 1)); err == nil {
+		t.Fatal("a malformed stxn was accepted")
+	}
+
+	accounts := string(format.BuildAccounts([]format.Account{{Addr: a, Type: "algo25", Name: "A&B"}}))
+	if !strings.Contains(accounts, `"lute-airgap/accounts"`) || !strings.Contains(accounts, `"A&B"`) || strings.Contains(accounts, "falconPk") {
+		t.Fatalf("unexpected accounts file:\n%s", accounts)
 	}
 }

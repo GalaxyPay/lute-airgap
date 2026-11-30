@@ -15,14 +15,16 @@ import (
 )
 
 const (
-	UnsignedFormat = "lute-airgap/unsigned"
-	SignedFormat   = "lute-airgap/signed"
+	TxnsFormat     = "lute-airgap/txns"
 	AccountsFormat = "lute-airgap/accounts"
 	Version        = 1
 
 	// TransferDir is the folder on the transfer stick both sides use.
-	TransferDir    = "lute-airgap"
-	UnsignedSuffix = ".unsigned.json"
+	TransferDir = "lute-airgap"
+	// A transaction file, lute-<id>.json, is renamed lute-<id>.signed.json
+	// when it is signed. Readers go by the contents, not the name.
+	RequestPrefix  = "lute-"
+	UnsignedSuffix = ".json"
 	SignedSuffix   = ".signed.json"
 	AccountsFile   = "accounts.json"
 
@@ -48,9 +50,13 @@ type Item struct {
 	Signer string
 }
 
-// Request is a parsed and fully validated unsigned file.
+// Request is a parsed and fully validated transaction file. Signatures
+// already in it are ignored: signing always starts from the transactions.
 type Request struct {
-	ID     string
+	ID      string
+	Created string
+	// Origin is kept for troubleshooting, and written back when signed. It
+	// is not shown: nothing vouches for it.
 	Origin string
 	Items  []Item
 	Assets map[string]AssetHint
@@ -90,12 +96,14 @@ func checkHeader(data []byte, format, what string) error {
 	return nil
 }
 
-type unsignedFile struct {
-	ID     string `json:"id"`
-	Origin string `json:"origin"`
-	Txns   []struct {
+type parsedFile struct {
+	ID      string `json:"id"`
+	Created string `json:"created"`
+	Origin  string `json:"origin"`
+	Txns    []struct {
 		Txn    string  `json:"txn"`
 		Signer *string `json:"signer"`
+		Stxn   *string `json:"stxn"`
 	} `json:"txns"`
 	Assets map[string]struct {
 		Name     string `json:"name"`
@@ -104,13 +112,13 @@ type unsignedFile struct {
 	} `json:"assets"`
 }
 
-// ParseUnsigned validates everything, so callers never see a half-formed
-// request.
-func ParseUnsigned(data []byte) (*Request, error) {
-	if err := checkHeader(data, UnsignedFormat, "an unsigned transaction file"); err != nil {
+// ParseRequest validates everything, so callers never see a half-formed
+// request. It reads a file whether or not it has been signed.
+func ParseRequest(data []byte) (*Request, error) {
+	if err := checkHeader(data, TxnsFormat, "a Lute Airgap transaction file"); err != nil {
 		return nil, err
 	}
-	var f unsignedFile
+	var f parsedFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, errf("Request file is malformed")
 	}
@@ -126,7 +134,10 @@ func ParseUnsigned(data []byte) (*Request, error) {
 	if len(f.Origin) > 128 {
 		return nil, errf("Malformed origin")
 	}
-	req := &Request{ID: f.ID, Origin: f.Origin}
+	if len(f.Created) > 64 {
+		return nil, errf("Malformed creation time")
+	}
+	req := &Request{ID: f.ID, Created: f.Created, Origin: f.Origin}
 	for i, raw := range f.Txns {
 		n := i + 1
 		b, err := base64.StdEncoding.DecodeString(raw.Txn)
@@ -150,6 +161,11 @@ func ParseUnsigned(data []byte) (*Request, error) {
 			}
 			signer = *raw.Signer
 		}
+		if raw.Stxn != nil {
+			if _, err := base64.StdEncoding.DecodeString(*raw.Stxn); err != nil {
+				return nil, errf("Signed transaction %d is not base64", n)
+			}
+		}
 		req.Items = append(req.Items, Item{Txn: tx, Bytes: b, Signer: signer})
 	}
 	if f.Assets != nil {
@@ -167,22 +183,37 @@ func ParseUnsigned(data []byte) (*Request, error) {
 	return req, nil
 }
 
-type signedFile struct {
-	Format string    `json:"format"`
-	V      int       `json:"v"`
-	ID     string    `json:"id"`
-	Stxns  []*string `json:"stxns"`
+type txnEntry struct {
+	Txn    string  `json:"txn"`
+	Signer *string `json:"signer"`
+	Stxn   string  `json:"stxn,omitempty"`
 }
 
-// BuildSigned serializes the answer to a request. A nil entry marks a
-// transaction that was not signed.
-func BuildSigned(id string, stxns [][]byte) []byte {
-	f := signedFile{Format: SignedFormat, V: Version, ID: id, Stxns: make([]*string, len(stxns))}
-	for i, s := range stxns {
-		if s != nil {
-			e := base64.StdEncoding.EncodeToString(s)
-			f.Stxns[i] = &e
+type txnsFile struct {
+	Format  string               `json:"format"`
+	V       int                  `json:"v"`
+	ID      string               `json:"id"`
+	Created string               `json:"created,omitempty"`
+	Origin  string               `json:"origin,omitempty"`
+	Txns    []txnEntry           `json:"txns"`
+	Assets  map[string]AssetHint `json:"assets,omitempty"`
+}
+
+// BuildSigned writes the request back out with signatures added. stxns has
+// one entry per transaction, nil where nothing was signed. All the request
+// said is kept, so the file can be reviewed and signed again from scratch.
+func BuildSigned(req *Request, stxns [][]byte) []byte {
+	f := txnsFile{Format: TxnsFormat, V: Version, ID: req.ID, Created: req.Created,
+		Origin: req.Origin, Txns: make([]txnEntry, len(req.Items)), Assets: req.Assets}
+	for i, item := range req.Items {
+		e := txnEntry{Txn: base64.StdEncoding.EncodeToString(item.Bytes)}
+		if item.Signer != "" {
+			e.Signer = &item.Signer
 		}
+		if i < len(stxns) && stxns[i] != nil {
+			e.Stxn = base64.StdEncoding.EncodeToString(stxns[i])
+		}
+		f.Txns[i] = e
 	}
 	return marshal(f)
 }
