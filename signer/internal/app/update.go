@@ -166,13 +166,13 @@ func (a *app) updateFlow() (restart bool, err error) {
 	if leftover {
 		cleanup = ui.Para("The update files could not be deleted from the transfer stick; the stick may be write-protected. Delete them on the everyday computer.", tui.Yellow)
 	}
-	ui.Message("Update installed", join(
+	ui.Final("Update installed", join(
 		ui.Para(fmt.Sprintf("Version %s is installed. Lute Airgap now restarts to start it.", best.version), tui.Green),
 		blank,
 		ui.Para("Choose this stick from the boot menu again if the computer does not start from it by itself.", nil),
 		blank,
 		cleanup,
 		a.removeNote(),
-	), "Enter to restart")
+	), "Restart")
 	return true, nil
 }

@@ -160,4 +160,87 @@ func TestArrowsContinueAndGoBack(t *testing.T) {
 	if _, ok := Menu(ui(KeyLeft), "T", items, MenuOpts{}); ok {
 		t.Error("Left in a menu did not go back")
 	}
+	// A choice that changes something takes Enter; Right does nothing.
+	if v, ok := Menu(ui(KeyDown, KeyRight, KeyUp, KeyEnter), "T", items, MenuOpts{EnterOnly: true}); !ok || v != 1 {
+		t.Errorf("Right chose in an Enter-only menu: %v, %v", v, ok)
+	}
+	acting := []MenuItem[int]{{Label: "a", Value: 1}, {Label: "b", Value: 2, EnterOnly: true}}
+	if v, ok := Menu(ui(KeyDown, KeyRight, KeyUp, KeyRight), "T", acting, MenuOpts{}); !ok || v != 1 {
+		t.Errorf("Right chose an Enter-only item: %v, %v", v, ok)
+	}
+	if ui(KeyRight, KeyEnter).Confirm("T", nil, "Yes", "No") {
+		t.Error("Confirm agreed")
+	}
+	if ui(KeyDown, KeyRight, KeyLeft).Confirm("T", nil, "Yes", "No") {
+		t.Error("Right answered a Confirm")
+	}
+	// A notice goes back on Left; a step and a final screen do not.
+	u := ui(KeyLeft)
+	u.Message("T", []string{"x"}, "")
+	u = ui(KeyLeft, KeyEscape, KeyRight)
+	u.Step("T", []string{"x"}, "")
+	if left := len(u.Term.(*keysTerm).keys); left != 0 {
+		t.Errorf("Step left %d keys unread", left)
+	}
+	u = ui(KeyLeft, KeyEscape, KeyRight, KeyEnter)
+	u.Final("T", []string{"x"}, "Power off")
+	if left := len(u.Term.(*keysTerm).keys); left != 0 {
+		t.Errorf("Final left %d keys unread", left)
+	}
+}
+
+// legendTerm presses keys in turn and keeps every frame drawn.
+type legendTerm struct {
+	keys   []KeyName
+	frames []string
+}
+
+func (l *legendTerm) Size() (int, int) { return 100, 30 }
+func (l *legendTerm) Write(s string)   { l.frames = append(l.frames, Plain(s)) }
+func (l *legendTerm) Close()           {}
+func (l *legendTerm) ReadKey() (Key, error) {
+	n := l.keys[0]
+	l.keys = l.keys[1:]
+	return Key{Name: n}, nil
+}
+
+func TestLegendNamesTheArrows(t *testing.T) {
+	ui := func(keys ...KeyName) (*UI, *legendTerm) {
+		term := &legendTerm{keys: keys}
+		return &UI{Term: term, Status: func() Status { return Status{} }}, term
+	}
+	check := func(name, frame string, want, notWant []string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(frame, w) {
+				t.Errorf("%s: legend lacks %q", name, w)
+			}
+		}
+		for _, w := range notWant {
+			if strings.Contains(frame, w) {
+				t.Errorf("%s: legend has %q", name, w)
+			}
+		}
+	}
+	items := []MenuItem[int]{{Label: "a", Value: 1}, {Label: "b", Value: 2, EnterOnly: true}}
+	u, term := ui(KeyDown, KeyEnter)
+	Menu(u, "T", items, MenuOpts{})
+	check("menu", term.frames[0], []string{" Right/Enter  Open", " Left/Esc  Back"}, nil)
+	check("Enter-only item", term.frames[1], []string{" Enter  Choose"}, []string{"Right/"})
+
+	u, term = ui(KeyEnter)
+	u.Confirm("T", nil, "Yes", "No")
+	check("confirm", term.frames[0], []string{" Enter  Choose", " Left/Esc  Cancel"}, []string{"Right/"})
+
+	u, term = ui(KeyEnter)
+	u.Message("T", []string{"x"}, "")
+	check("message", term.frames[0], []string{" Right/Enter  Continue", " Left/Esc  Back"}, nil)
+
+	u, term = ui(KeyEnter)
+	u.Step("T", []string{"x"}, "")
+	check("step", term.frames[0], []string{" Right/Enter  Continue"}, []string{"Esc"})
+
+	u, term = ui(KeyEnter)
+	u.Final("T", []string{"x"}, "Power off")
+	check("final", term.frames[0], []string{" Enter  Power off"}, []string{"Right/", "Esc"})
 }

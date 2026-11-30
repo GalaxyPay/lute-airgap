@@ -90,6 +90,9 @@ type MenuItem[T any] struct {
 	Label string
 	Value T
 	Hint  string
+	// EnterOnly stops Right choosing this item, for one that does
+	// something rather than open another screen.
+	EnterOnly bool
 }
 
 // Status is shown at the top right of every screen.
@@ -135,11 +138,13 @@ type UI struct {
 	redraw func()
 }
 
-// toast is a short note drawn just above the key legend.
+// toast is a short note drawn in a box over the middle of the screen.
 type toast struct {
 	text  string
 	paint func(string) string
 	until time.Time
+	// plain are parts of text drawn without paint, so they stand out.
+	plain []string
 }
 
 // ToastFor is how long a toast stays on screen.
@@ -148,11 +153,33 @@ const ToastFor = 5 * time.Second
 // Toast shows a note on the screens that follow, until ToastFor has passed
 // or a key is pressed. It is for news that asks nothing of the user, such as
 // a task done; anything they must read or act on belongs in a Message. paint
-// may be nil. A toast only covers rows the screen leaves blank, so it never
-// hides what a screen shows. On a terminal that is not an IdleTerminal it
-// stays until the next key.
+// may be nil, for bold. It is drawn as a box in the middle of the screen,
+// over what is there, so it is not missed; it is short-lived, and the key
+// that takes it off still works on the screen below. On a terminal that is
+// not an IdleTerminal it stays until the next key.
 func (u *UI) Toast(text string, paint func(string) string) {
-	u.toast = &toast{text, paint, time.Now().Add(ToastFor)}
+	u.ToastLasting(text, paint, ToastFor)
+}
+
+// ToastLasting is Toast for a note that stays for d instead, such as one
+// with steps to follow. Any plain parts of text are drawn without paint,
+// in the console's ordinary light grey, to set them apart: a file name,
+// say. A part split across lines by wrapping is painted like the rest.
+func (u *UI) ToastLasting(text string, paint func(string) string, d time.Duration, plain ...string) {
+	u.toast = &toast{text, paint, time.Now().Add(d), plain}
+}
+
+// paintExcept paints line except for the parts of it in plain.
+func paintExcept(line string, paint func(string) string, plain []string) string {
+	if line == "" {
+		return ""
+	}
+	for _, p := range plain {
+		if i := strings.Index(line, p); p != "" && i >= 0 {
+			return paintExcept(line[:i], paint, plain) + p + paintExcept(line[i+len(p):], paint, plain)
+		}
+	}
+	return paint(line)
 }
 
 // clearToast takes the toast off the screen.
@@ -163,25 +190,26 @@ func (u *UI) clearToast() {
 	}
 }
 
-// toastLines lays the toast out as a solid block of at most room rows,
-// indented like the body and clear of the screen's last column.
+// toastLines lays the toast out as a box of at most room rows, centred in
+// total columns and clear of the screen's last column: a border, a blank
+// row, the text, a blank row, a border. The border is plain ASCII, which
+// every console font has.
 func (u *UI) toastLines(total, room int) []string {
 	t := u.toast
-	if t == nil || room < 1 || !time.Now().Before(t.until) {
+	if t == nil || room < 5 || !time.Now().Before(t.until) {
 		return nil
 	}
-	width := total - 6
-	if width > u.Cols()-2 {
-		width = u.Cols() - 2
-	}
+	// The text is wrapped narrower than the screen, so the box reads as a
+	// box and not a band.
+	width := min(56, total-10)
 	text := Wrap(t.text, width, "")
-	if len(text) > room {
-		text = text[:room]
-		last := []rune(text[room-1])
+	if fit := room - 4; len(text) > fit {
+		text = text[:fit]
+		last := []rune(text[fit-1])
 		if len(last) > width-3 {
 			last = last[:width-3]
 		}
-		text[room-1] = string(last) + "..."
+		text[fit-1] = string(last) + "..."
 	}
 	block := 0
 	for _, l := range text {
@@ -189,13 +217,16 @@ func (u *UI) toastLines(total, room int) []string {
 	}
 	paint := t.paint
 	if paint == nil {
-		paint = func(s string) string { return s }
+		paint = Bold
 	}
-	out := make([]string, len(text))
-	for i, l := range text {
-		out[i] = "  " + paint(Reverse(" "+l+strings.Repeat(" ", block-utf8.RuneCountInString(l))+" "))
+	indent := strings.Repeat(" ", (total-1-(block+6))/2)
+	rule := indent + paint("+"+strings.Repeat("-", block+4)+"+")
+	empty := indent + paint("|") + strings.Repeat(" ", block+4) + paint("|")
+	out := []string{rule, empty}
+	for _, l := range text {
+		out = append(out, indent+paint("|")+"  "+paintExcept(l, paint, t.plain)+strings.Repeat(" ", block-utf8.RuneCountInString(l)+2)+paint("|"))
 	}
-	return out
+	return append(out, empty, rule)
 }
 
 // Hint is one entry of the key legend: a key, and what it does here.
@@ -479,14 +510,11 @@ func (u *UI) draw(title string, body []string, legend []string, scroll int) {
 	if len(legend) < 2 {
 		lines = append(lines, "")
 	}
-	// A toast takes the blank rows just above the legend, never a row the
-	// screen has put something on.
-	room := 0
-	for i := len(lines) - 1; i >= 4 && strings.TrimSpace(lines[i]) == ""; i-- {
-		room++
+	// A toast is a box in the middle of the body, over whatever is there,
+	// until it goes.
+	if toast := u.toastLines(total, rows); toast != nil {
+		copy(lines[4+(rows-len(toast))/2:], toast)
 	}
-	toast := u.toastLines(total, room)
-	copy(lines[len(lines)-len(toast):], toast)
 	lines = append(lines, legend...)
 	u.Term.Write(esc + "H" + strings.Join(lines, esc+"K\r\n") + esc + "K" + esc + "J")
 }
@@ -506,20 +534,30 @@ type MenuOpts struct {
 	NoEscape bool
 	// Esc says what Esc does, for the legend; default "Back".
 	Esc string
+	// EnterOnly stops Right choosing any item: for a menu whose choice
+	// changes a setting or answers a question, rather than opening a screen.
+	EnterOnly bool
 }
 
 // Menu returns the chosen value, or ok=false on Esc. Right chooses like
-// Enter, and Left goes back like Esc.
+// Enter, unless the menu or the item is EnterOnly, and Left goes back like
+// Esc.
 func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value T, ok bool) {
 	sel := opts.Initial
 	if sel < 0 || sel >= len(items) {
 		sel = 0
 	}
-	hints := []Hint{{"Up/Down", "Move"}, {"Enter", "Choose"}}
-	if !opts.NoEscape {
-		hints = append(hints, Hint{"Esc", or(opts.Esc, "Back")})
-	}
 	for {
+		// The legend says whether Right works on the highlighted item, so
+		// it shows where Enter is needed. Up/Down goes without saying in a
+		// highlighted list, so it is left out to save room.
+		hints := []Hint{{"Right/Enter", "Open"}}
+		if opts.EnterOnly || items[sel].EnterOnly {
+			hints[0] = Hint{"Enter", "Choose"}
+		}
+		if !opts.NoEscape {
+			hints = append(hints, Hint{"Left/Esc", or(opts.Esc, "Back")})
+		}
 		body := append([]string{}, opts.Intro...)
 		if len(opts.Intro) > 0 {
 			body = append(body, "")
@@ -560,8 +598,13 @@ func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value
 			sel = 0
 		case KeyEnd:
 			sel = len(items) - 1
-		case KeyEnter, KeyRight:
+		case KeyEnter:
 			return items[sel].Value, true
+		case KeyRight:
+			// Right navigates; it never makes a choice that changes something.
+			if !opts.EnterOnly && !items[sel].EnterOnly {
+				return items[sel].Value, true
+			}
 		case KeyEscape, KeyLeft:
 			if !opts.NoEscape {
 				return value, false
@@ -675,6 +718,19 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 	if endHints == nil {
 		endHints = []Hint{{"Enter", "Continue"}}
 	}
+	// The legend names the arrows wherever they stand in for Enter and Esc.
+	// A pager that lists the arrows in Keys labels them itself.
+	rightIsEnter := !opts.EnterOnly && !has(keys, KeyRight) && has(keys, KeyEnter)
+	leftIsEsc := !has(keys, KeyLeft) && has(keys, KeyEscape)
+	endHints = append([]Hint{}, endHints...)
+	for i, h := range endHints {
+		switch {
+		case h.Key == "Enter" && rightIsEnter:
+			endHints[i].Key = "Right/Enter"
+		case h.Key == "Esc" && leftIsEsc:
+			endHints[i].Key = "Left/Esc"
+		}
+	}
 	scroll := 0
 	for {
 		rows := u.BodyRows()
@@ -692,7 +748,7 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 				// Enter pages down here, so it is not yet what the hint says.
 				hints = []Hint{{"Enter/PgDn", "Read on"}}
 				for _, h := range endHints {
-					if h.Key != "Enter" {
+					if h.Key != "Enter" && h.Key != "Right/Enter" {
 						hints = append(hints, h)
 					}
 				}
@@ -703,9 +759,9 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 		u.Draw(title, body, hints, scroll)
 		key := u.Key()
 		switch {
-		case key.Name == KeyRight && !opts.EnterOnly && !has(keys, KeyRight):
+		case key.Name == KeyRight && rightIsEnter:
 			key.Name = KeyEnter
-		case key.Name == KeyLeft && !has(keys, KeyLeft):
+		case key.Name == KeyLeft && leftIsEsc:
 			key.Name = KeyEscape
 		}
 		page := rows - 1
@@ -727,7 +783,9 @@ func (u *UI) Pager(title string, body []string, opts PagerOpts) KeyName {
 				if k != key.Name {
 					continue
 				}
-				if opts.MustReachEnd && !atEnd && k != KeyEscape {
+				// Only the keys that move on page down; Esc and Left go back
+				// from anywhere.
+				if opts.MustReachEnd && !atEnd && (k == KeyEnter || k == KeyRight) {
 					scroll += page
 					break
 				}
@@ -749,24 +807,39 @@ func has(keys []KeyName, k KeyName) bool {
 	return false
 }
 
-// Message shows text and waits for Enter. enter says what Enter does, for
-// the legend; "" is Continue.
+// Message shows a notice that returns to where the user came from. Enter
+// (or Right) dismisses it, and so do Esc and Left, as going back is all it
+// can do. enter says what Enter does, for the legend; "" is Continue.
 func (u *UI) Message(title string, body []string, enter string) {
+	u.Pager(title, body, PagerOpts{Hints: []Hint{{"Enter", or(enter, "Continue")}, {"Esc", "Back"}}, Keys: []KeyName{KeyEnter, KeyEscape}})
+}
+
+// Step shows one screen of a sequence that only goes forward, or the result
+// of something done that cannot be gone back on: Enter (or Right) moves on,
+// and Esc and Left do nothing, as there is nothing to go back to. enter says what Enter does, for the legend; "" is Continue.
+func (u *UI) Step(title string, body []string, enter string) {
 	u.Pager(title, body, PagerOpts{Hints: []Hint{{"Enter", or(enter, "Continue")}}, Keys: []KeyName{KeyEnter}})
 }
 
-// Error shows an error and waits for Enter.
+// Final shows a screen whose Enter does something that cannot be undone,
+// such as powering off: only Enter leaves it.
+func (u *UI) Final(title string, body []string, enter string) {
+	u.Pager(title, body, PagerOpts{Hints: []Hint{{"Enter", enter}}, Keys: []KeyName{KeyEnter}, EnterOnly: true})
+}
+
+// Error shows an error and returns to where the user came from.
 func (u *UI) Error(title string, err error) {
 	u.Message(title, u.Para(err.Error(), Red), "")
 }
 
 // Confirm asks a yes/no question. The safe answer is first, so a stray
-// Enter never agrees to anything.
+// Enter never agrees to anything, and only Enter answers: Right is not an
+// answer. Left and Esc cancel.
 func (u *UI) Confirm(title string, intro []string, yes, no string) bool {
 	if no == "" {
 		no = "Cancel"
 	}
-	v, ok := Menu(u, title, []MenuItem[bool]{{Label: no, Value: false}, {Label: yes, Value: true}}, MenuOpts{Intro: intro, Esc: "Cancel"})
+	v, ok := Menu(u, title, []MenuItem[bool]{{Label: no, Value: false}, {Label: yes, Value: true}}, MenuOpts{Intro: intro, Esc: "Cancel", EnterOnly: true})
 	return ok && v
 }
 

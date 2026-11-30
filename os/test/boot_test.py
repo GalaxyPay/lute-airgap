@@ -112,10 +112,7 @@ def power_off(child, at_menu=False):
     hang."""
     if not at_menu:
         child.expect("Main menu")
-    child.send(F10)
-    child.expect(r"Power off\?")  # a pattern: the legend also says "Power off"
-    child.send(DOWN)  # Cancel is first
-    child.send(ENTER)
+    child.send(F10)  # powers off at once, without asking
     child.expect(pexpect.EOF)
     child.close()
 
@@ -125,6 +122,9 @@ def first_boot(stick, transfer):
     child.expect("Welcome")
     step("booted to the welcome screen")
     child.send(ENTER)
+    child.expect("Before you start")
+    # The page must be read to the end; End gets there whatever the size.
+    child.send(END + ENTER)
     child.expect("Choose a passphrase")
     child.send(PASSPHRASE + ENTER)
     child.expect("Type it again")

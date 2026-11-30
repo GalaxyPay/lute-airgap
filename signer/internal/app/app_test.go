@@ -39,9 +39,8 @@ const (
 	f2    = "\x1b[[B" // as the Linux console sends it
 	f9    = "\x1b[20~"
 	f10   = "\x1b[21~"
-	// quit leaves from any screen: F10, then the second answer, since the
-	// first is Cancel.
-	quit = f10 + down + enter
+	// quit leaves from any screen.
+	quit = f10
 	pass = "correct horse battery"
 	// idle is a step's answer meaning: press nothing until the device
 	// gives up waiting.
@@ -228,6 +227,7 @@ var (
 	addressRE  = regexp.MustCompile(`Address\s*\n\s+((?:[A-Z2-7]{2,4} ?)+)`)
 	firstSetup = []step{
 		{when: "Welcome", keys: typed(enter)},
+		{when: "Before you start", keys: typed(enter)},
 	}
 )
 
@@ -324,21 +324,36 @@ func TestCreateAccountAndExport(t *testing.T) {
 	}
 }
 
-// Esc on the recovery phrase leaves account creation after a confirmation,
-// and nothing is saved.
+// Esc or Left on the recovery phrase goes back to the choice of key at
+// once, and nothing is saved.
 func TestCancelCreateAccount(t *testing.T) {
 	root := t.TempDir()
+	var first []string
 	steps := append(append([]step{}, firstSetup...), []step{
 		{when: "Choose a passphrase", keys: typed(pass + enter)},
 		{when: "Type it again", keys: typed(pass + enter)},
 		{when: "Key storage created", keys: typed(enter)},
 		{when: "Main menu", keys: pick("Create a new account"), repeat: true},
 		{when: "What kind of key", keys: typed(enter)},
-		{when: "Write these 25 words", keys: typed(esc)},
-		// The safe answer comes first: Enter goes back to the phrase.
-		{when: "Cancel account creation?", keys: typed(enter)},
-		{when: "Write these 25 words", keys: typed(esc)},
-		{when: "Cancel account creation?", keys: pick("Yes, cancel"), repeat: true},
+		// Left goes back a screen, to the choice of key, saying the key
+		// is gone; going on makes a fresh one.
+		{when: "Write these 25 words", keys: func(screen string) string {
+			first = wordRE.FindAllString(screen, -1)
+			return left
+		}},
+		{when: "What kind of key", keys: func(screen string) string {
+			if !strings.Contains(strings.Join(strings.Fields(screen), " "), "Account not created") {
+				t.Errorf("no word that the account was not created:\n%s", screen)
+			}
+			return enter
+		}},
+		{when: "Write these 25 words", keys: func(screen string) string {
+			if strings.Join(wordRE.FindAllString(screen, -1), " ") == strings.Join(first, " ") {
+				t.Error("going back and on again showed the same words")
+			}
+			return esc
+		}},
+		{when: "What kind of key", keys: typed(esc)},
 		{when: "Main menu", keys: func(screen string) string {
 			if strings.Contains(screen, "Accounts (") {
 				t.Errorf("an account was saved after cancelling:\n%s", screen)
@@ -350,11 +365,11 @@ func TestCancelCreateAccount(t *testing.T) {
 }
 
 // F9 locks from any screen of the session; F10 powers off from any screen,
-// but only once confirmed. Neither is in the main menu.
+// without asking. Neither is in the main menu.
 func TestLockAndPowerOffKeys(t *testing.T) {
 	root := t.TempDir()
 	createAccount(t, root)
-	var menu, legend string
+	var menu string
 	term, _ := run(t, root, []step{
 		// At the lock screen F9 does nothing: the keys are not open.
 		{when: "Unlock", keys: typed(f9 + pass + enter)},
@@ -362,16 +377,11 @@ func TestLockAndPowerOffKeys(t *testing.T) {
 			menu = screen
 			return pick("Accounts (")(screen)
 		}, repeat: true},
-		// Deep in a menu, F10 asks first. Cancel is the first answer, and
-		// leaves the screen as it was.
-		{when: "Send accounts to Lute", keys: typed(f10)},
-		{when: "Quit?", keys: func(screen string) string {
-			legend = screen
-			return enter
-		}},
+		// Deep in a menu, F9 locks, and F10 quits straight away.
 		{when: "Send accounts to Lute", keys: typed(f9)},
 		{when: "Unlock", keys: typed(pass + enter)},
-		{when: "Main menu", keys: typed(quit)},
+		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		{when: "Send accounts to Lute", keys: typed(quit)},
 	})
 	for _, gone := range []string{"Lock", "Quit", "Power off"} {
 		for _, line := range strings.Split(menu, "\n") {
@@ -382,10 +392,6 @@ func TestLockAndPowerOffKeys(t *testing.T) {
 	}
 	if !strings.Contains(menu, "F2  Text size") || !strings.Contains(menu, "F9  Lock") || !strings.Contains(menu, "F10  Quit") {
 		t.Errorf("the legend lacks a global key:\n%s", menu)
-	}
-	// Inside the confirmation the hotkeys are off, and not offered.
-	if strings.Contains(legend, "F9 ") || strings.Contains(legend, "F10 ") {
-		t.Errorf("hotkeys offered inside the confirmation:\n%s", legend)
 	}
 	// The unlock screen offers power off but not lock.
 	for _, screen := range term.screens {
@@ -608,8 +614,8 @@ func TestTextSizeIsChosenRememberedAndRestored(t *testing.T) {
 	if string(raw) != `{"textSize":"Medium"}` {
 		t.Fatalf("settings file: %s", raw)
 	}
-	// Esc at the lock screen leaves too, once confirmed.
-	term, _ = run(t, root, []step{{when: "Unlock", keys: typed(esc + down + enter)}})
+	// Esc at the lock screen leaves too, without asking.
+	term, _ = run(t, root, []step{{when: "Unlock", keys: typed(esc)}})
 	if got := strings.Join(term.fonts, " "); got != "10x18" {
 		t.Fatalf("fonts set on the next start: %s", got)
 	}
@@ -660,6 +666,9 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 		{when: "Type it again", keys: typed(pass + enter)},
 		{when: "Key storage created", keys: typed(enter)},
 		{when: "Main menu", keys: pick("Restore an account"), repeat: true},
+		// Esc on the words goes back to the choice of kind.
+		{when: "Which kind of account", keys: typed(enter)},
+		{when: "Word 1 of 25", keys: typed(esc)},
 		{when: "Which kind of account", keys: pick("Ed25519"), repeat: true},
 		{when: "Word ", repeat: true, keys: func(screen string) string {
 			// Four letters identify a word; shorter words are typed whole.
@@ -690,14 +699,50 @@ func TestEveryKeyPressFeedsThePool(t *testing.T) {
 	// having to ask for it.
 	term := &scripted{steps: []step{
 		{when: "Welcome", keys: typed(enter)},
+		{when: "Before you start", keys: typed(enter)},
 		{when: "Choose a passphrase", keys: typed("abc" + esc)},
+		{when: "Welcome", keys: typed(quit)},
 	}}
 	a := newApp(term, &testPlatform{Dev: &platform.Dev{Root: t.TempDir()}}, Options{KDF: &fastKDF})
 	if exit, err := a.start(); err != nil || exit != Quit {
 		t.Fatalf("exit %v, err %v", exit, err)
 	}
-	if got := a.timings.Count(); got != 5 {
-		t.Fatalf("pool saw %d keys, the screens read 5", got)
+	if got := a.timings.Count(); got != 7 {
+		t.Fatalf("pool saw %d keys, the screens read 7", got)
+	}
+}
+
+// A first start greets with the banner, then a page to read to the end
+// before the passphrase. Left goes back a page, and so does Esc on the
+// passphrase.
+func TestFirstStartWelcomes(t *testing.T) {
+	for _, size := range [][2]int{{100, 60}, {80, 24}} {
+		var welcome string
+		term := &scripted{cols: size[0], rows: size[1], steps: []step{
+			{when: "Welcome to Lute Airgap", keys: func(screen string) string {
+				welcome = screen
+				return right
+			}},
+			{when: "Before you start", keys: typed(left)},
+			{when: "Welcome to Lute Airgap", keys: typed(enter)},
+			// Enter pages down until the end has been on screen.
+			{when: "Before you start", keys: typed(enter), repeat: true},
+			{when: "Choose a passphrase", keys: typed(esc)},
+			{when: "Welcome to Lute Airgap", keys: typed(quit)},
+		}}
+		a := newApp(term, &testPlatform{Dev: &platform.Dev{Root: t.TempDir()}}, Options{KDF: &fastKDF})
+		if exit, err := a.start(); err != nil || exit != Quit {
+			t.Fatalf("%v: exit %v, err %v", size, exit, err)
+		}
+		if !term.done() {
+			t.Fatalf("%v: script stopped at step %d", size, term.at)
+		}
+		if !strings.Contains(welcome, "A I R G A P") {
+			t.Errorf("%v: no banner on the welcome screen:\n%s", size, welcome)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(term.shown()), " "), "make a fresh stick") {
+			t.Errorf("%v: the tamper warning was never on screen", size)
+		}
 	}
 }
 
