@@ -75,16 +75,20 @@ it is not already running):
 2. **Read every screen.** There is one per transaction, and the first also
    sums up the request. This screen, not the online one, shows what you
    are really signing: who receives what, on which network, for what fee.
-   Anything unusual is marked with a red warning. If a warning surprises
-   you, press Esc.
+   Anything that moves funds or control in a way that is easy to miss is
+   marked with a red warning; things worth knowing that are usually
+   intended, such as a smart contract call, with a yellow one. If a
+   warning surprises you, press Esc. Tab shows the transaction raw, every
+   field as it will be signed, and Tab again goes back to the summary.
 3. Give your decision on the last transaction's screen. What it asks for
    depends on the request:
 
    - **Enter to sign**: nothing is unusual about the request. Press Enter
      on the last transaction.
-   - **Type yes to sign**: the request raised a warning. Press Enter on the
-     last transaction, and on the next screen, if you understand and intend
-     the warning, type `yes` and press Enter.
+   - **Type yes to sign**: the request raised a red warning. Press Enter
+     on the last transaction, and on the next screen, if you understand and
+     intend the warning, type `yes` and press Enter. Yellow warnings alone
+     do not ask for this.
    - **To sign, type this code**: Lute Airgap cannot be sure the typing
      comes from you, and asks for the six digits shown on the screen.
      [Staying safe](safety.md#the-code) explains when and why.

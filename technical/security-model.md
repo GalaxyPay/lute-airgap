@@ -94,15 +94,20 @@ transaction bytes in the request.
   addresses are never abbreviated where they must be compared.
 - Names and decimals supplied by the wallet are labeled as the wallet's
   claim, next to the raw amount and asset id.
-- Rekeys, close-outs, clawbacks, asset destruction, application updates and
-  deletions, high fees, unknown networks and transaction types the signer
-  cannot explain each raise a warning.
-- Known networks are Algorand MainNet, TestNet and BetaNet and Voi MainNet,
+- Rekeys to another address, close-outs, clawbacks, asset destruction and
+  reconfiguration, application updates and deletions, high fees, incomplete
+  groups, mixed networks and transaction types the signer cannot explain
+  each raise a red warning, which signing must acknowledge ("yes" on the
+  stick). Smart contract calls, rekeys back to the account's own key,
+  unknown networks and transactions with no key here raise a yellow one,
+  which is shown and needs nothing more.
+- Known networks are Algorand MainNet, TestNet and BetaNet and Voi,
   matched by genesis hash (and genesis id, when present). LocalNet
   (`dockernet-v1`, formerly `sandnet-v1`) is matched by genesis id alone,
   since each LocalNet creates its own genesis hash; a public network's hash
   under a LocalNet id is still treated as unknown. Anything else gets the
-  unknown-network warning.
+  unknown-network warning, and its amounts are shown in ALGO: Voi is the
+  only network with another base coin.
 - The group id of every atomic group is recomputed from the transactions in
   the file. A group with a member missing is flagged, because the missing
   transactions would execute together with the signed ones.

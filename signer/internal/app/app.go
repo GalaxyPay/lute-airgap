@@ -911,7 +911,10 @@ func signCode() string {
 func (a *app) reviewScreens(name string, rv review.File) bool {
 	ui := a.ui
 	n := len(rv.Txns)
-	flagged := core.Flagged(rv)
+	// Danger warnings need "yes" to sign; cautions are shown, in yellow,
+	// and need nothing more.
+	dangers := core.Dangers(rv)
+	cautions := core.Flagged(rv) - dangers
 	network := rv.Network.Name
 	if !rv.Network.Known {
 		network = tui.Yellow(network)
@@ -924,10 +927,8 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 		"Total fee   "+fee,
 	)
 	if len(rv.Warnings) > 0 {
-		overview = append(overview, "", tui.Red("WARNINGS"))
-		for _, w := range rv.Warnings {
-			overview = append(overview, ui.Para("! "+w, tui.Red)...)
-		}
+		overview = append(overview, "", tui.Bold("WARNINGS"))
+		overview = append(overview, a.warningLines(rv.Warnings)...)
 	}
 
 	if rv.SignCount == 0 {
@@ -937,20 +938,25 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 	}
 
 	var summary []string
-	if flagged > 0 {
-		summary = ui.Para(fmt.Sprintf("This request raised %d %s. Sign only if you understand and intend each one.", flagged, plural(flagged, "warning", "warnings")), tui.Red)
+	switch {
+	case dangers > 0:
+		summary = ui.Para(fmt.Sprintf("This request raised %d %s in red. Sign only if you understand and intend each one.", dangers, plural(dangers, "warning", "warnings")), tui.Red)
+	case cautions > 0:
+		summary = ui.Para(fmt.Sprintf("This request raised %d %s in yellow. Check %s before you sign.", cautions, plural(cautions, "caution", "cautions"), plural(cautions, "it", "them")), tui.Yellow)
 	}
 	rule := tui.Dim(strings.Repeat("-", ui.Cols()))
+	// Tab shows a transaction raw, as Lute's "View raw" does, and back.
+	raw := map[int]bool{}
 
 	for i := 0; i < n; {
 		last := i+1 == n
-		body := a.txnLines(rv.Txns[i])
+		body := a.txnLines(rv.Txns[i], raw[i])
 		if i == 0 {
 			body = join(overview, []string{"", rule, ""}, body)
 		}
 		// On the last screen Enter signs outright, unless the decision
 		// needs more than a key: then it leads to where that is asked.
-		signHere := last && flagged == 0 && a.platform.KeyboardSuspect() == ""
+		signHere := last && dangers == 0 && a.platform.KeyboardSuspect() == ""
 		if last {
 			body = join(body, []string{"", rule}, summary)
 			if signHere {
@@ -981,7 +987,12 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			esc = "Reject"
 		}
 		hints = append(hints, tui.Hint{Key: escKey, Action: esc})
-		keys := []tui.KeyName{tui.KeyEnter, tui.KeyLeft, tui.KeyEscape}
+		view := "Show raw"
+		if raw[i] {
+			view = "Show summary"
+		}
+		hints = append(hints, tui.Hint{Key: "Tab", Action: view})
+		keys := []tui.KeyName{tui.KeyEnter, tui.KeyLeft, tui.KeyEscape, tui.KeyTab}
 		if !signHere {
 			// Right moves on like Enter, but never signs.
 			keys = append(keys, tui.KeyRight)
@@ -991,6 +1002,8 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			body,
 			tui.PagerOpts{Hints: hints, Keys: keys, MustReachEnd: true, EnterOnly: true})
 		switch {
+		case key == tui.KeyTab:
+			raw[i] = !raw[i]
 		case key == tui.KeyEscape:
 			return false
 		case key == tui.KeyLeft:
@@ -1002,7 +1015,7 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 		case last && signHere:
 			return true
 		case last:
-			return a.decide(join(overview, blank, summary), flagged > 0)
+			return a.decide(join(overview, blank, summary), dangers > 0)
 		default:
 			i++
 		}
@@ -1049,7 +1062,24 @@ func (a *app) decide(summary []string, warned bool) bool {
 	return ui.Pager("Sign?", summary, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Sign"}, {Key: "Esc", Action: "Reject"}}, EnterOnly: true}) == tui.KeyEnter
 }
 
-func (a *app) txnLines(t review.Txn) []string {
+// warningLines shows warnings by severity: dangers in red, cautions in
+// yellow.
+func (a *app) warningLines(ws []review.Warning) []string {
+	var lines []string
+	for _, w := range ws {
+		color := tui.Yellow
+		if w.Severity == review.Danger {
+			color = tui.Red
+		}
+		lines = append(lines, a.ui.Para("! "+w.Text, color)...)
+	}
+	return lines
+}
+
+// txnLines shows a transaction: its headline, what this device does with
+// it and its warnings, then its fields, or with raw set the transaction
+// itself as JSON. The warnings stay in either view.
+func (a *app) txnLines(t review.Txn, raw bool) []string {
 	ui := a.ui
 	lines := append(ui.Para(t.Headline, tui.Bold), "")
 	switch t.Status {
@@ -1065,11 +1095,12 @@ func (a *app) txnLines(t review.Txn) []string {
 	}
 	if len(t.Warnings) > 0 {
 		lines = append(lines, "")
-		for _, w := range t.Warnings {
-			lines = append(lines, ui.Para("! "+w, tui.Red)...)
-		}
+		lines = append(lines, a.warningLines(t.Warnings)...)
 	}
 	lines = append(lines, "")
+	if raw {
+		return append(lines, rawLines(t.Raw, ui.Cols())...)
+	}
 	for _, f := range t.Fields {
 		if f.Address {
 			lines = append(lines, tui.Cyan(f.Label))
@@ -1084,6 +1115,24 @@ func (a *app) txnLines(t review.Txn) []string {
 		lines = append(lines, wrapped...)
 	}
 	return lines
+}
+
+// rawLines fits the raw JSON to cols, keeping its indentation: a line too
+// long is cut, and goes on two spaces further in than it started.
+// review.Raw is printable ASCII, so a byte is a column.
+func rawLines(raw string, cols int) []string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		pad := strings.Repeat(" ", len(line)-len(strings.TrimLeft(line, " "))+2)
+		// Every cut takes more than the pad it adds, so this ends.
+		room := max(cols, len(pad)+8)
+		for len(line) > room {
+			out = append(out, line[:room])
+			line = pad + line[room:]
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func wipe(b []byte) {

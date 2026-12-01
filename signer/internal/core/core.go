@@ -21,8 +21,8 @@ import (
 	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
 )
 
-// Flagged counts the warnings a review raised, for the request as a whole
-// and for each transaction.
+// Flagged counts the warnings a review raised, of either severity, for the
+// request as a whole and for each transaction.
 func Flagged(rv review.File) int {
 	n := len(rv.Warnings)
 	for _, t := range rv.Txns {
@@ -31,10 +31,28 @@ func Flagged(rv review.File) int {
 	return n
 }
 
-// NeedsCare is true when a request raised warnings, so that agreeing to it
-// must take a deliberate act beyond the usual one: the word "yes" on the
-// stick, a ticked acknowledgement on the phone.
-func NeedsCare(rv review.File) bool { return Flagged(rv) > 0 }
+// Dangers counts the warnings of Danger severity a review raised.
+func Dangers(rv review.File) int {
+	n := 0
+	count := func(ws []review.Warning) {
+		for _, w := range ws {
+			if w.Severity == review.Danger {
+				n++
+			}
+		}
+	}
+	count(rv.Warnings)
+	for _, t := range rv.Txns {
+		count(t.Warnings)
+	}
+	return n
+}
+
+// NeedsCare is true when a request raised a Danger warning, so that
+// agreeing to it must take a deliberate act beyond the usual one: the word
+// "yes" on the stick, an acknowledgement on the phone. Cautions alone do
+// not: they are shown, and signing goes ahead as usual.
+func NeedsCare(rv review.File) bool { return Dangers(rv) > 0 }
 
 // Sign signs every transaction the review marked for this device, with keys
 // derived from the keystore for this call only and disposed before it
