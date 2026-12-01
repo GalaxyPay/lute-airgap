@@ -22,6 +22,23 @@ android {
         if (dev) applicationIdSuffix = ".dev"
         manifestPlaceholders["appLabel"] = if (dev) "Lute Airgap (dev)" else "Lute Airgap"
     }
+    buildTypes {
+        // The published build (build.sh release). Left unsigned here: it is
+        // signed afterwards (build.sh sign), so anyone can rebuild the
+        // unsigned APK from source and compare (build.sh verify-apk).
+        release {
+            isMinifyEnabled = false
+            signingConfig = null
+            // Nothing that depends on where or how it was built.
+            vcsInfo.include = false
+        }
+    }
+    // Google's encrypted list of dependencies, otherwise put in the signing
+    // block: not needed, and not checkable.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     buildFeatures {
         compose = true
     }

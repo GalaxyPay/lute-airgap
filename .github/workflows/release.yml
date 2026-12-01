@@ -1,14 +1,20 @@
 name: Release
 
 # A push to main (a merged pull request) whose signer/VERSION has not been
-# released yet builds the image, signs it and the update with the release
-# key, packs the update and its signature into one tar, tags the commit v<version>, and attaches everything to a
+# released yet builds the stick image and the Android app, signs them and
+# their updates with the release key, packs each update and its signature
+# into one tar, tags the commit v<version>, and attaches everything to a
 # draft release for a maintainer to review and publish. A push that keeps an
 # already released version builds nothing.
 #
-# Needs the secret LUTE_AIRGAP_SIGNING_KEY in the release environment: the
-# secret key made by `signer/release-tool.sh keygen`, whose public half is
-# release/lute-airgap.pub. See README, Releasing.
+# Needs, in the release environment:
+# - LUTE_AIRGAP_SIGNING_KEY: the minisign secret key made by
+#   `signer/release-tool.sh keygen`, whose public half is
+#   release/lute-airgap.pub;
+# - LUTE_AIRGAP_APK_KEY and LUTE_AIRGAP_APK_KEY_PASSWORD: the APK signing
+#   key made by `android/build.sh apk-keygen` (base64 of the PKCS#12 file)
+#   and its password, whose certificate is release/lute-airgap-apk.sha256.
+# See README, Releasing.
 on:
   push:
     branches: [main]
@@ -90,6 +96,71 @@ jobs:
           # The update is published as one file, which the device reads as
           # it is: the system file and its signature in a tar.
           bash os/pack-update.sh "os/output/$efi" "os/output/lute-airgap-update-$v.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          if-no-files-found: error
+          path: |
+            os/output/lute-airgap.img
+            os/output/lute-airgap.img.minisig
+            os/output/lute-airgap-update-${{ env.VERSION }}.tar
+
+  android:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: APK signing certificate is recorded
+        run: test -s release/lute-airgap-apk.sha256
+      - name: Signer tests
+        run: |
+          docker build -t lute-airgap-go signer
+          signer/go.sh test ./...
+      - name: App tests
+        run: bash android/build.sh app-test
+      # Unsigned and reproducible: anyone can rebuild it from this commit
+      # and compare (android/build.sh verify-apk).
+      - name: Release APK
+        run: bash android/build.sh release
+      - name: Sign
+        env:
+          LUTE_AIRGAP_APK_KEY: ${{ secrets.LUTE_AIRGAP_APK_KEY }}
+          LUTE_AIRGAP_APK_KEY_PASSWORD: ${{ secrets.LUTE_AIRGAP_APK_KEY_PASSWORD }}
+          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
+        run: |
+          v=$VERSION
+          apk="android/app/out/lute-airgap-android-$v.apk"
+          # The APK signature, checked against release/lute-airgap-apk.sha256.
+          bash android/build.sh sign "android/app/out/lute-airgap-$v-unsigned.apk" "$apk"
+          # The release signature, which the app checks before an update.
+          bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY             -kind lute-airgap-android -version "$v" "$apk"
+          bash signer/release-tool.sh verify -public release/lute-airgap.pub             -kind lute-airgap-android -version "$v" "$apk"
+          bash os/pack-update.sh "$apk" "android/app/out/lute-airgap-android-$v.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          if-no-files-found: error
+          path: |
+            android/app/out/lute-airgap-android-${{ env.VERSION }}.apk
+            android/app/out/lute-airgap-android-${{ env.VERSION }}.apk.minisig
+            android/app/out/lute-airgap-android-${{ env.VERSION }}.tar
+
+  publish:
+    needs: [version, image, android]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Tag and draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,7 +168,4 @@ jobs:
           v=$VERSION
           git tag "v$v" "$GITHUB_SHA"
           git push origin "v$v"
-          gh release create "v$v" --draft --verify-tag --generate-notes \
-            os/output/lute-airgap.img \
-            os/output/lute-airgap.img.minisig \
-            "os/output/lute-airgap-update-$v.tar"
+          gh release create "v$v" --draft --verify-tag --generate-notes             dist/lute-airgap.img             dist/lute-airgap.img.minisig             "dist/lute-airgap-update-$v.tar"             "dist/lute-airgap-android-$v.apk"             "dist/lute-airgap-android-$v.apk.minisig"             "dist/lute-airgap-android-$v.tar"

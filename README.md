@@ -145,15 +145,18 @@ the signer tests and the boot test, and only if they pass builds the release
 image, signs it, tags the commit `v<version>`, and attaches to a draft
 release for a maintainer to publish:
 
-| File                         | What                                                     |
-| ---------------------------- | -------------------------------------------------------- |
-| `lute-airgap.img`            | The stick image, for a new stick.                        |
-| `lute-airgap.img.minisig`    | Its signature.                                           |
-| `lute-airgap-update-<v>.tar` | The update: the system file and its signature, in a tar. |
+| File                                  | What                                                      |
+| ------------------------------------- | --------------------------------------------------------- |
+| `lute-airgap.img`                     | The stick image, for a new stick.                         |
+| `lute-airgap.img.minisig`             | Its signature.                                            |
+| `lute-airgap-update-<v>.tar`          | The update: the system file and its signature, in a tar.  |
+| `lute-airgap-android-<v>.apk`         | The Android app, to sideload. Never published in a store. |
+| `lute-airgap-android-<v>.apk.minisig` | Its signature.                                            |
+| `lute-airgap-android-<v>.tar`         | The app's update: the APK and its signature, in a tar.    |
 
-The update tar is made by [os/pack-update.sh](os/pack-update.sh) and holds
-exactly `lute-airgap-update-<v>.efi` and `lute-airgap-update-<v>.efi.minisig`.
-The device reads it without unpacking it on the stick.
+The update tars are made by [os/pack-update.sh](os/pack-update.sh) and hold
+exactly the payload and its `.minisig`. The device reads them without
+unpacking them on the stick.
 
 ### Release signatures
 
@@ -196,6 +199,42 @@ To replace the key, add the new public key beside the old one in
 installs it then trusts both, and later releases can be signed with the new
 key alone. If the old key leaks, sticks still on older versions trust it,
 so tell users to make new sticks from the new image.
+
+### Android app signing
+
+Android installs an update over the app only if the new APK is signed with
+the same key as the installed one, so this key signs every release for
+good: if it is lost, no update can ever install, and uninstalling deletes
+the keys on the phone. It is separate from the release key above, which
+the app checks before it installs an update at all.
+
+The APK is built unsigned and reproducibly (`android/build.sh release`):
+the same commit gives the same bytes. It is then signed with APK Signature
+Scheme v2 and v3 only, which leave the zip entries as built, so anyone can
+check that a published APK is this source, signed with the release key:
+
+```sh
+android/build.sh verify-apk lute-airgap-android-0.11.0.apk
+```
+
+That rebuilds the APK from the checked-out source (check out the release's
+tag first), and compares every entry, in order, after checking the
+signing certificate against `release/lute-airgap-apk.sha256`.
+
+Setting up the key, once:
+
+```sh
+android/build.sh apk-keygen ../lute-airgap-apk.p12
+```
+
+It asks for a password, and writes the certificate's SHA-256 to
+`release/lute-airgap-apk.sha256`; commit that. Put the base64 of the key
+file (`base64 -w0 ../lute-airgap-apk.p12`) in the secret
+`LUTE_AIRGAP_APK_KEY` and its password in `LUTE_AIRGAP_APK_KEY_PASSWORD`,
+both in the `release` environment, keep an offline backup of the file and
+its password, and delete other copies. The phone's Device status screen
+shows the certificate's SHA-256, for users to compare with the published
+one.
 
 ## Documentation site
 

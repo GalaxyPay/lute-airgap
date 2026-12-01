@@ -10,6 +10,16 @@
 #                             a newer dev build as a signed update file:
 #                             android/app/out/lute-airgap-android-x.y.z.tar
 #   ./build.sh app-test       the app's UI tests, on the JVM with Robolectric
+#   ./build.sh release        the published app, unsigned and reproducible:
+#                             android/app/out/lute-airgap-<version>-unsigned.apk
+#   ./build.sh sign IN OUT    signs a release APK with the APK signing key, from
+#                             $LUTE_AIRGAP_APK_KEY (base64 of the PKCS#12 file)
+#                             and $LUTE_AIRGAP_APK_KEY_PASSWORD, and checks its
+#                             certificate against release/lute-airgap-apk.sha256
+#   ./build.sh verify-apk APK rebuilds a published APK from this source and
+#                             checks it is the same app, signed with that key
+#   ./build.sh apk-keygen OUT makes the APK signing key (PKCS#12) at OUT, outside
+#                             the repository, and its release/lute-airgap-apk.sha256
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
 #   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
 #   ./build.sh spike-update   a newer spike app, packed and signed as an update:
@@ -105,6 +115,36 @@ appdev() {
 	echo "android/app/out/lute-airgap-dev-$version.apk"
 }
 
+# Where the build tools are in the image.
+apksigner=/opt/android-sdk/build-tools/36.1.0/apksigner
+aapt2=/opt/android-sdk/build-tools/36.1.0/aapt2
+
+# release VERSION: the unsigned release APK, from a clean build, in
+# android/app/out. The same source gives the same bytes.
+release() {
+	local version=$1 keyfiles
+	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
+	# shellcheck disable=SC2086
+	aar "$version" "$(keys_from $keyfiles)"
+	run -w /repo/android/app -- gradle --no-daemon -q clean assembleRelease 		-PversionName="$version" -PversionCode="$(versioncode "$version")"
+	mkdir -p "$here/app/out"
+	cp "$here/app/build/outputs/apk/release/app-release-unsigned.apk" "$here/app/out/lute-airgap-$version-unsigned.apk"
+	echo "android/app/out/lute-airgap-$version-unsigned.apk"
+}
+
+# repopath FILE: FILE as a path inside the repository, for the container.
+repopath() {
+	local abs
+	abs=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+	case "$abs" in
+	"$repo"/*) echo "/repo/${abs#"$repo"/}" ;;
+	*)
+		echo "build.sh: $1 must be inside the repository" >&2
+		exit 2
+		;;
+	esac
+}
+
 # versioncode 1.2.3 -> 10203: Android needs it to rise with every release.
 versioncode() {
 	local IFS=.
@@ -140,6 +180,40 @@ dev-update)
 	"$repo/os/pack-update.sh" "$out/lute-airgap-android-$version.apk" "$out/lute-airgap-android-$version.tar"
 	echo "android/app/out/lute-airgap-android-$version.tar"
 	;;
+release)
+	release "${VERSION:-$(cat "$repo/signer/VERSION")}"
+	;;
+sign)
+	[ $# -eq 3 ] || { echo "usage: $0 sign IN.apk OUT.apk" >&2; exit 2; }
+	: "${LUTE_AIRGAP_APK_KEY:?set LUTE_AIRGAP_APK_KEY to the base64 of the PKCS#12 key}"
+	: "${LUTE_AIRGAP_APK_KEY_PASSWORD:?set LUTE_AIRGAP_APK_KEY_PASSWORD}"
+	in=$(repopath "$2")
+	out=$(repopath "$3")
+	want=$(tr -d ' 
+' <"$repo/release/lute-airgap-apk.sha256" 2>/dev/null || true)
+	run -e LUTE_AIRGAP_APK_KEY -e LUTE_AIRGAP_APK_KEY_PASSWORD -- 		sh /repo/android/tools/sign-apk.sh "$in" "$out" "$want"
+	;;
+verify-apk)
+	[ $# -eq 2 ] || { echo "usage: $0 verify-apk PUBLISHED.apk" >&2; exit 2; }
+	apk=$(repopath "$2")
+	version=$(run -- sh /repo/android/tools/apk-version.sh "$apk" | tr -d '
+')
+	[ -n "$version" ] || { echo "build.sh: could not read the version of $2" >&2; exit 1; }
+	built=$(release "$version" | tail -n 1)
+	want=$(tr -d ' 
+' <"$repo/release/lute-airgap-apk.sha256")
+	run -- sh /repo/android/tools/compare-apk.sh "$apk" "/repo/$built" "$want"
+	;;
+apk-keygen)
+	[ $# -eq 2 ] || { echo "usage: $0 apk-keygen OUT.p12 (outside the repository)" >&2; exit 2; }
+	[ ! -e "$2" ] || { echo "build.sh: $2 exists" >&2; exit 1; }
+	dir=$(cd "$(dirname "$2")" && pwd)
+	name=$(basename "$2")
+	case "$dir/" in "$repo"/*) echo "build.sh: keep the key outside the repository" >&2; exit 2 ;; esac
+	run -it -v "$(host "$dir"):/keydir" -- sh /repo/android/tools/apk-keygen.sh "/keydir/$name" /repo/release/lute-airgap-apk.sha256
+	echo "wrote release/lute-airgap-apk.sha256: $(cat "$repo/release/lute-airgap-apk.sha256")"
+	echo "Commit it, and set the release secrets (README, Releasing)."
+	;;
 app-test)
 	# Rebuilt every time, so the tests compile against the current Go API.
 	aar dev ""
@@ -169,7 +243,7 @@ shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-dev|dev-update|app-test|aar|spike|spike-update|shell]" >&2
+	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|aar|spike|spike-update|shell]" >&2
 	exit 2
 	;;
 esac
