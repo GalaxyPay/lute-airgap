@@ -1,16 +1,14 @@
 package app
 
 import (
-	"archive/tar"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/core"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/platform"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/release"
@@ -33,8 +31,6 @@ const (
 	// beyond the system file itself.
 	tarSlack = 64 << 10
 )
-
-var errNotUpdate = errors.New("it is not a Lute Airgap update file; download it again")
 
 type update struct {
 	path          string
@@ -78,47 +74,6 @@ func readCapped(path string, max int64) ([]byte, error) {
 	return data, nil
 }
 
-// unpackUpdate returns the system file and its signature from an update
-// tar held in memory. The tar must hold exactly those two files.
-func unpackUpdate(data []byte) (image, sig []byte, err error) {
-	files := map[string][]byte{}
-	r := tar.NewReader(bytes.NewReader(data))
-	for {
-		h, err := r.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, nil, errNotUpdate
-		}
-		switch h.Typeflag {
-		case tar.TypeDir:
-			continue
-		case tar.TypeReg:
-		default:
-			return nil, nil, errNotUpdate
-		}
-		name := path.Base(h.Name)
-		if _, dup := files[name]; dup {
-			return nil, nil, errNotUpdate
-		}
-		if files[name], err = io.ReadAll(r); err != nil {
-			return nil, nil, errNotUpdate
-		}
-	}
-	if len(files) != 2 {
-		return nil, nil, errNotUpdate
-	}
-	for name, content := range files {
-		if strings.HasSuffix(name, ".efi") {
-			if sig, ok := files[name+".minisig"]; ok && len(sig) <= 4096 {
-				return content, sig, nil
-			}
-		}
-	}
-	return nil, nil, errNotUpdate
-}
-
 // checkUpdate returns the update at path, or why it cannot be installed.
 func (a *app) checkUpdate(path string) (*update, string, bool) {
 	name := review.Printable(filepath.Base(path), 70)
@@ -126,20 +81,17 @@ func (a *app) checkUpdate(path string) (*update, string, bool) {
 	if err != nil {
 		return nil, fmt.Sprintf("%s: %v.", name, err), false
 	}
-	image, sig, err := unpackUpdate(data)
-	if err != nil {
-		return nil, fmt.Sprintf("%s: %v.", name, err), false
-	}
-	version, key, err := release.Check(a.releaseKeys, release.KindUpdate, image, sig)
-	if err != nil {
+	u, err := core.CheckUpdate(a.releaseKeys, release.KindUpdate, ".efi", Version, data)
+	var old *core.NotNewerError
+	switch {
+	case errors.As(err, &old):
+		return nil, fmt.Sprintf("%s: it is version %s, and this stick already runs %s.", name, old.Version, old.Running), false
+	case err != nil:
 		// A file that fails its signature is the one case that may be an
 		// attack rather than a mistake.
 		return nil, fmt.Sprintf("%s: %v.", name, err), errors.Is(err, release.ErrBadSignature) || errors.Is(err, release.ErrUnknownKey)
 	}
-	if !release.Newer(version, Version) {
-		return nil, fmt.Sprintf("%s: it is version %s, and this stick already runs %s.", name, version, Version), false
-	}
-	return &update{path: path, name: name, version: version, key: key, image: image}, "", false
+	return &update{path: path, name: name, version: u.Version, key: u.Key, image: u.Payload}, "", false
 }
 
 // updateFlow installs a newer version from the transfer stick, then deletes
