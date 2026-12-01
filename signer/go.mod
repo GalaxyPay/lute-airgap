@@ -1,13 +1,13 @@
 module github.com/GalaxyPay/lute-airgap/signer
 
-go 1.25.0
+go 1.27.0
 
 require (
 	github.com/algorand/go-algorand-sdk/v2 v2.14.0
-	golang.org/x/crypto v0.45.0
-	golang.org/x/sys v0.38.0
-	golang.org/x/term v0.37.0
-	golang.org/x/text v0.31.0
+	golang.org/x/crypto v0.59.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.48.0
+	golang.org/x/text v0.44.0
 )
 
 require (
