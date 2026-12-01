@@ -15,6 +15,8 @@ import java.io.File
  */
 interface Backend {
     fun version(): String
+    /** The dev build takes any passphrase; the app says so on every screen. */
+    fun devBuild(): Boolean
     fun releaseKeys(): String
     fun hasKeystore(): Boolean
     fun passphraseProblem(passphrase: String): String
@@ -33,6 +35,8 @@ interface Backend {
     fun accounts(): List<Account>
     fun rename(addr: String, name: String)
     fun delete(addr: String, passphrase: String)
+    /** Throws unless [passphrase] is the current one. */
+    fun checkPassphrase(passphrase: String)
     fun changePassphrase(current: String, next: String)
     fun exportAccounts(): ByteArray
 
@@ -48,6 +52,8 @@ interface Backend {
     fun sign(reviewId: String, facts: String): ByteArray
 
     fun policy(facts: String): Policy
+    /** The user restrictions a locked-down phone must keep. */
+    fun policyRestrictions(): List<String>
     fun suggest(prefix: String, max: Int): List<String>
     fun complete(text: String): String
     fun qrSource(payload: ByteArray): QrSource
@@ -78,6 +84,7 @@ class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Back
     private val signer: Signer = Mobile.newSigner(dataDir.path, kdfMiB).also { it.setKeyDeriver(deriver) }
 
     override fun version(): String = Mobile.version()
+    override fun devBuild() = Mobile.devBuild()
     override fun releaseKeys(): String = Mobile.releaseKeys()
     override fun hasKeystore() = signer.hasKeystore()
     override fun passphraseProblem(passphrase: String): String = Mobile.passphraseProblem(passphrase)
@@ -94,6 +101,7 @@ class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Back
     override fun accounts() = Account.list(signer.accounts())
     override fun rename(addr: String, name: String) = signer.rename(addr, name)
     override fun delete(addr: String, passphrase: String) = signer.delete(addr, passphrase)
+    override fun checkPassphrase(passphrase: String) = signer.checkPassphrase(passphrase)
     override fun changePassphrase(current: String, next: String) = signer.changePassphrase(current, next)
     override fun exportAccounts(): ByteArray = signer.exportAccounts()
 
@@ -112,6 +120,9 @@ class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Back
     override fun sign(reviewId: String, facts: String): ByteArray = signer.sign(reviewId, facts)
 
     override fun policy(facts: String) = Policy.parse(Mobile.policy(facts))
+    override fun policyRestrictions() = JSONArray(Mobile.policyRestrictions()).let { a ->
+        (0 until a.length()).map { a.getString(it) }
+    }
     override fun suggest(prefix: String, max: Int) = JSONArray(Mobile.suggest(prefix, max.toLong())).let { a ->
         (0 until a.length()).map { a.getString(it) }
     }

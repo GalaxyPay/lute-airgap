@@ -16,6 +16,11 @@ android {
         targetSdk = 36
         versionCode = (findProperty("versionCode") as String? ?: "1").toInt()
         versionName = findProperty("versionName") as String? ?: "dev"
+        // The dev build (build.sh app-dev) is a separate app, so it can never
+        // open or replace the real one's keys.
+        val dev = findProperty("dev") == "true"
+        if (dev) applicationIdSuffix = ".dev"
+        manifestPlaceholders["appLabel"] = if (dev) "Lute Airgap (dev)" else "Lute Airgap"
     }
     buildFeatures {
         compose = true

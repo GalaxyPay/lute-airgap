@@ -36,6 +36,7 @@ private class FakeBackend : Backend {
     }
 
     override fun version() = "test"
+    override fun devBuild() = false
     override fun releaseKeys() = ""
     override fun hasKeystore() = keystore
     override fun passphraseProblem(passphrase: String) = if (passphrase.length < 10) "too short" else ""
@@ -86,6 +87,11 @@ private class FakeBackend : Backend {
     override fun discard(reviewId: String) { discarded += reviewId }
     override fun sign(reviewId: String, facts: String): ByteArray { live(); return "signed".toByteArray() }
     override fun policy(facts: String) = Policy(true, false, emptyList())
+    override fun policyRestrictions() = listOf("no_install_apps")
+    override fun checkPassphrase(passphrase: String) {
+        live()
+        if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
+    }
     override fun suggest(prefix: String, max: Int) = emptyList<String>()
     override fun complete(text: String) = ""
     override fun qrSource(payload: ByteArray) = object : QrSource {
@@ -146,6 +152,26 @@ class AppTest {
         backend.expired = true
         app.poll()
         assertTrue(app.screen is Screen.Unlock)
+    }
+
+    @Test fun releasingThePhoneNeedsThePassphrase() {
+        var released = 0
+        val device = object : Device {
+            override val owner = true
+            override fun lockDown() {}
+            override fun release() { released++ }
+        }
+        val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
+        backend.open = true
+        owned.go(Screen.Release)
+        owned.releasePhone("wrong passphrase")
+        settle()
+        assertEquals(0, released)
+        assertEquals(Screen.Release, owned.screen)
+        owned.releasePhone("right passphrase")
+        settle()
+        assertEquals(1, released)
+        assertEquals(Screen.Status, owned.screen)
     }
 
     @Test fun leavingDuringACallKeepsTheReasonForLocking() {

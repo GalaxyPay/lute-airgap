@@ -2,6 +2,9 @@
 # Builds the Android app's parts in the Android build container.
 #
 #   ./build.sh app            the app, android/app/out/lute-airgap-<version>.apk
+#   ./build.sh app-dev        a dev build for trying the UI: a separate app,
+#                             app.lute.airgap.dev, that takes any passphrase.
+#                             android/app/out/lute-airgap-dev-<version>.apk
 #   ./build.sh app-test       the app's UI tests, on the JVM with Robolectric
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
 #   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
@@ -52,9 +55,10 @@ run() {
 		lute-airgap-android "$@"
 }
 
-# aar VERSION KEYS: signer/mobile as android/app/libs/signer.aar.
+# aar VERSION KEYS [TAGS]: signer/mobile as android/app/libs/signer.aar,
+# with extra Go build tags (dev) if given.
 aar() {
-	local version=$1 keys=$2
+	local version=$1 keys=$2 tags=falcon${3:+,$3}
 	if [ -z "$keys" ]; then
 		echo "android/build.sh: no release key found; this build will refuse every update" >&2
 	fi
@@ -65,7 +69,7 @@ aar() {
 		go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 		gomobile bind -target=android/arm64 -androidapi 26 \
 			-javapkg=app.lute.airgap \
-			-tags falcon \
+			-tags $tags \
 			-trimpath \
 			-ldflags '-s -w -buildid= -X github.com/GalaxyPay/lute-airgap/signer/mobile.version=$version -X github.com/GalaxyPay/lute-airgap/signer/internal/release.embedded=$keys' \
 			-o /repo/android/app/libs/signer.aar \
@@ -103,6 +107,14 @@ app)
 	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-$version.apk"
 	echo "android/app/out/lute-airgap-$version.apk"
 	;;
+app-dev)
+	version=${VERSION:-$(cat "$repo/signer/VERSION")}
+	aar "$version" "" dev
+	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug 		-PversionName="$version-dev" -PversionCode="$(versioncode "$version")" -Pdev=true
+	mkdir -p "$here/app/out"
+	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-dev-$version.apk"
+	echo "android/app/out/lute-airgap-dev-$version.apk"
+	;;
 app-test)
 	# Rebuilt every time, so the tests compile against the current Go API.
 	aar dev ""
@@ -132,7 +144,7 @@ shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-test|aar|spike|spike-update|shell]" >&2
+	echo "usage: $0 [app|app-dev|app-test|aar|spike|spike-update|shell]" >&2
 	exit 2
 	;;
 esac

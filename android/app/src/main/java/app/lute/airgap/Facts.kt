@@ -30,8 +30,8 @@ object Facts {
             .put("accessibilityServices", JSONArray(accessibilityServices(context)))
             .put("debuggingEnabled", global(context, Settings.Global.ADB_ENABLED))
             .put("deviceOwner", dpm?.isDeviceOwnerApp(context.packageName) == true)
-            .put("lockTask", false)
-            .put("restrictions", JSONArray())
+            .put("lockTask", AndroidDevice.lockTask(context))
+            .put("restrictions", JSONArray(AndroidDevice.restrictions(context)))
             .toString()
     }
 

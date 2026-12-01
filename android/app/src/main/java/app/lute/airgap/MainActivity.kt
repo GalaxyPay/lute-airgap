@@ -26,6 +26,7 @@ private const val KDF_MIB = 512L
 
 class MainActivity : ComponentActivity() {
     private lateinit var app: App
+    private lateinit var device: AndroidDevice
 
     private val radios = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = app.airgapChanged()
@@ -42,7 +43,8 @@ class MainActivity : ComponentActivity() {
                 set(v) = prefs.edit().putLong("autoLock", v).apply()
         }
         val backend = GoBackend(File(filesDir, "keys").apply { mkdirs() }, KDF_MIB, RemoteKeyDeriver(applicationContext))
-        app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings)
+        device = AndroidDevice(this, backend.policyRestrictions())
+        app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings, device)
         setContent { AirgapTheme { AppRoot(app) } }
         // Touches are ignored while another app draws over this one, so an
         // overlay cannot trick the user into sliding to sign.
@@ -55,6 +57,13 @@ class MainActivity : ComponentActivity() {
             this, radios, IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         app.airgapChanged()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Tier 2: applied at every start, so a restriction lifted for an
+        // update, or by anything else, comes back.
+        device.lockDown()
     }
 
     override fun onStop() {

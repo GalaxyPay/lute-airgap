@@ -34,6 +34,7 @@ sealed interface Screen {
     data object Settings : Screen
     data object ChangePassphrase : Screen
     data object Status : Screen
+    data object Release : Screen
 }
 
 /** Choices for the auto-lock, in seconds; 0 never locks by time. */
@@ -48,6 +49,8 @@ class App(
     private val facts: () -> String,
     private val scope: CoroutineScope,
     private val settings: Settings,
+    /** The device-owner side of the phone (tier 2). */
+    val device: Device = NoDevice,
 ) {
     interface Settings {
         var autoLockSeconds: Long
@@ -212,6 +215,20 @@ class App(
         { backend.delete(account.addr, passphrase) },
         onError = { e -> refused(e) },
     ) { refreshed("The key for \"${account.name}\" was deleted from this phone.") }
+
+    /**
+     * Releases a locked-down phone, once the passphrase is typed: lifts
+     * every restriction and gives up device ownership. The keys stay.
+     */
+    fun releasePhone(passphrase: String) = run(
+        "Releasing this phone",
+        { backend.checkPassphrase(passphrase) },
+        onError = { e -> refused(e) },
+    ) {
+        device.release()
+        screen = Screen.Status
+        message = "This phone is released: other apps, settings and adb work again, and Lute Airgap can be uninstalled like any app. Your keys are still here."
+    }
 
     fun changePassphrase(current: String, next: String) = run(
         "Re-encrypting the key storage",

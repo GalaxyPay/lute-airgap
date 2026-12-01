@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Device owner needs no device-admin policies of the old kind: everything
+     the app does as device owner (Lockdown.kt) comes with ownership. -->
+<device-admin>
+    <uses-policies />
+</device-admin>

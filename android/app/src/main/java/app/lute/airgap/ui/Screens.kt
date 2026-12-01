@@ -56,6 +56,17 @@ import kotlinx.coroutines.delay
 import java.security.MessageDigest
 
 /** The whole app: the current screen, a busy overlay and messages. */
+/** On every screen of the dev build, which takes any passphrase. */
+@Composable
+private fun DevBanner() {
+    Text(
+        "Dev build: any passphrase works. Test keys only.",
+        Modifier.fillMaxWidth().background(Color(0xFFB00020)).padding(horizontal = 16.dp, vertical = 6.dp),
+        color = Color.White,
+        style = MaterialTheme.typography.labelLarge,
+    )
+}
+
 @Composable
 fun AppRoot(app: App) {
     LaunchedEffect(Unit) {
@@ -66,7 +77,9 @@ fun AppRoot(app: App) {
     }
     BackHandler(enabled = back(app.screen) != null) { back(app.screen)?.let { it(app) } }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+          if (app.backend.devBuild()) DevBanner()
+          Box(Modifier.fillMaxWidth().weight(1f)) {
             when (val s = app.screen) {
                 Screen.Welcome -> Welcome(app)
                 Screen.NewPassphrase -> NewPassphrase(app)
@@ -88,8 +101,10 @@ fun AppRoot(app: App) {
                 Screen.Settings -> SettingsScreen(app)
                 Screen.ChangePassphrase -> ChangePassphrase(app)
                 Screen.Status -> Status(app)
+                Screen.Release -> ReleasePhone(app)
             }
             app.busy?.let { Busy(it) }
+          }
         }
     }
     app.message?.let { text ->
@@ -114,6 +129,7 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Reviewing -> { a -> a.reject(s.review) }
     Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
+    Screen.Release -> { a -> a.go(Screen.Status) }
     else -> null
 }
 
@@ -591,6 +607,11 @@ private fun Status(app: App) {
                 )
             }
         }
+        if (app.device.owner) {
+            OutlinedButton(onClick = { app.go(Screen.Release) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Release this phone")
+            }
+        }
         HorizontalDivider()
         Text("Version ${app.backend.version()}")
         Text("Release keys: ${app.backend.releaseKeys().ifEmpty { "none built in" }}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
@@ -602,6 +623,16 @@ private fun Status(app: App) {
             style = MaterialTheme.typography.bodySmall,
         )
     }
+}
+
+@Composable
+private fun ReleasePhone(app: App) {
+    PassphrasePage(
+        app, "Release this phone?",
+        "This lifts the lockdown: other apps, settings, Wi-Fi and adb work again, and Lute Airgap gives up control of the phone and can be uninstalled. Your keys stay. To set the phone up as a dedicated device again, it must be reset. Type your passphrase to release it.",
+        "Passphrase", null, onBack = { app.go(Screen.Status) }, doneLabel = "Release",
+        resetKey = app.rejections,
+    ) { app.releasePhone(it) }
 }
 
 private fun certFingerprint(context: Context): String = runCatching {
