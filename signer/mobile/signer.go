@@ -33,17 +33,30 @@ import (
 	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
 )
 
-// Version is set at build time.
-var Version = "dev"
+// version is set at build time, with -X …/mobile.version. It is not
+// exported: gomobile would give the app a setter for it, and the update
+// check compares against it.
+var version = "dev"
 
+// Version is the version of this build.
+func Version() string { return version }
+
+// The error values are not exported, so gomobile gives the app no setter
+// for them; IsLocked and IsNoReview tell them apart.
 var (
-	// ErrLocked is returned by every call that needs keys once the session
+	// errLocked is returned by every call that needs keys once the session
 	// has locked, whether by Lock, by the auto-lock, or by the policy.
-	ErrLocked = errors.New("locked")
-	// ErrNoReview is returned by Sign for an id that is unknown, already
+	errLocked = errors.New("locked")
+	// errNoReview is returned by Sign for an id that is unknown, already
 	// used, or from before the last lock.
-	ErrNoReview = errors.New("that request is no longer open; scan it again")
+	errNoReview = errors.New("that request is no longer open; scan it again")
 )
+
+// IsLocked is true for an error saying the keys have locked.
+func IsLocked(err error) bool { return errors.Is(err, errLocked) }
+
+// IsNoReview is true for an error from Sign about a review no longer open.
+func IsNoReview(err error) bool { return errors.Is(err, errNoReview) }
 
 // phraseIdle is the least auto-lock while a new recovery phrase is being
 // written down: 25 words by hand can take longer than the auto-lock, and
@@ -195,17 +208,17 @@ func (s *Signer) touch() {
 // activity. Callers hold mu.
 func (s *Signer) live() error {
 	if s.ks == nil {
-		return ErrLocked
+		return errLocked
 	}
 	if !s.deadline.IsZero() && s.now().After(s.deadline) {
 		s.lock()
-		return ErrLocked
+		return errLocked
 	}
 	s.touch()
 	return nil
 }
 
-// Touch records activity, keeping the keys open. It returns ErrLocked when
+// Touch records activity, keeping the keys open. It returns an error IsLocked recognises when
 // they have locked already, so the UI can go to the unlock screen.
 func (s *Signer) Touch() error {
 	s.mu.Lock()
@@ -562,7 +575,7 @@ func (s *Signer) Sign(reviewID, facts string) ([]byte, error) {
 	}
 	p, ok := s.reviews[reviewID]
 	if !ok {
-		return nil, ErrNoReview
+		return nil, errNoReview
 	}
 	delete(s.reviews, reviewID)
 	if p.rv.SignCount == 0 {

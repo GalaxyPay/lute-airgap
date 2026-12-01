@@ -65,7 +65,7 @@ aar() {
 			-javapkg=app.lute.airgap \
 			-tags falcon \
 			-trimpath \
-			-ldflags '-s -w -buildid= -X github.com/GalaxyPay/lute-airgap/signer/mobile.Version=$version -X github.com/GalaxyPay/lute-airgap/signer/internal/release.embedded=$keys' \
+			-ldflags '-s -w -buildid= -X github.com/GalaxyPay/lute-airgap/signer/mobile.version=$version -X github.com/GalaxyPay/lute-airgap/signer/internal/release.embedded=$keys' \
 			-o /repo/android/app/libs/signer.aar \
 			./mobile
 	"

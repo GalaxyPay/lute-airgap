@@ -48,14 +48,14 @@ type PolicyJSON struct {
 	Findings   []FindingJSON `json:"findings"`
 }
 
-// RequiredRestrictions are the user restrictions a locked-down phone keeps,
+// requiredRestrictions are the user restrictions a locked-down phone keeps,
 // by the values of Android's UserManager.DISALLOW_* constants. The app sets
 // them at every start. Two are lifted only while an update is installed:
 // no_physical_media while the file is read from the stick, and
 // no_install_apps, which also binds the device owner, while it installs.
 // DISALLOW_AIRPLANE_MODE is not required: it exists only from Android 9, and
 // airplane mode is checked on every use of the keys regardless.
-var RequiredRestrictions = []string{
+var requiredRestrictions = []string{
 	"no_config_wifi",
 	"no_config_bluetooth",
 	"no_config_mobile_networks",
@@ -65,10 +65,10 @@ var RequiredRestrictions = []string{
 	"no_debugging_features",
 }
 
-// PolicyRestrictions returns RequiredRestrictions as a JSON array, for the
+// PolicyRestrictions returns requiredRestrictions as a JSON array, for the
 // app to apply.
 func PolicyRestrictions() string {
-	s, _ := marshal(RequiredRestrictions)
+	s, _ := marshal(requiredRestrictions)
 	return s
 }
 
@@ -112,7 +112,7 @@ func evaluate(f FactsJSON) PolicyJSON {
 			have[r] = true
 		}
 		var missing []string
-		for _, r := range RequiredRestrictions {
+		for _, r := range requiredRestrictions {
 			if !have[r] {
 				missing = append(missing, r)
 			}

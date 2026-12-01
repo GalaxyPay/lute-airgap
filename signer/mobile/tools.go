@@ -138,7 +138,7 @@ func checkUpdate(keys []release.PublicKey, data []byte) (*Update, error) {
 	if len(data) > MaxUpdateBytes {
 		return nil, errors.New("it is too large to be a Lute Airgap update")
 	}
-	u, err := core.CheckUpdate(keys, release.KindAndroid, ".apk", Version, data)
+	u, err := core.CheckUpdate(keys, release.KindAndroid, ".apk", version, data)
 	if err != nil {
 		return nil, err
 	}

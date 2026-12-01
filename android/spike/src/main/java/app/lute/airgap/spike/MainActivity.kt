@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(column) })
 
         val version = packageManager.getPackageInfo(packageName, 0).versionName
-        log("Lute Airgap spike $version, Go core ${Mobile.getVersion()}, release keys ${Mobile.releaseKeys()}")
+        log("Lute Airgap spike $version, Go core ${Mobile.version()}, release keys ${Mobile.releaseKeys()}")
         // Shows that app data survives a self-update.
         val first = File(filesDir, "first-version")
         if (!first.exists()) first.writeText(version ?: "?")

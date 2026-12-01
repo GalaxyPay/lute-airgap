@@ -79,9 +79,9 @@ func TestPolicy(t *testing.T) {
 		{"socket", facts(FactsJSON{AirplaneMode: true, SocketOpened: true}), false, false},
 		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []string{"com.evil/.Tapper"}}), false, false},
 		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true, DebuggingEnabled: true}), true, false},
-		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: RequiredRestrictions}), true, true},
-		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: RequiredRestrictions[1:]}), true, false},
-		{"owner, not pinned", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, Restrictions: RequiredRestrictions}), true, false},
+		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions}), true, true},
+		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions[1:]}), true, false},
+		{"owner, not pinned", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, Restrictions: requiredRestrictions}), true, false},
 		{"unreadable", "{", false, false},
 		{"empty", "", false, false},
 	}
@@ -126,7 +126,7 @@ func TestAutoLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.t = c.t.Add(5*time.Minute + time.Second)
-	if _, err := s.Accounts(); !errors.Is(err, ErrLocked) {
+	if _, err := s.Accounts(); !IsLocked(err) {
 		t.Fatalf("after the auto-lock time: %v", err)
 	}
 	if s.ks != nil {
@@ -253,7 +253,7 @@ func TestReviewAndSign(t *testing.T) {
 		t.Fatal("still unlocked after the airgap failed")
 	}
 	s.Unlock(pass, offline)
-	if _, err := s.Sign(rv.ID, offline); !errors.Is(err, ErrNoReview) {
+	if _, err := s.Sign(rv.ID, offline); !IsNoReview(err) {
 		t.Fatalf("a review survived a lock: %v", err)
 	}
 
@@ -278,10 +278,10 @@ func TestReviewAndSign(t *testing.T) {
 	if file.Txns[0].Stxn == "" || file.Txns[1].Stxn == "" || file.Txns[2].Stxn != "" {
 		t.Fatal("signatures are not where they belong")
 	}
-	if _, err := s.Sign(rv.ID, offline); !errors.Is(err, ErrNoReview) {
+	if _, err := s.Sign(rv.ID, offline); !IsNoReview(err) {
 		t.Fatalf("signed the same review twice: %v", err)
 	}
-	if _, err := s.Sign("made-up", offline); !errors.Is(err, ErrNoReview) {
+	if _, err := s.Sign("made-up", offline); !IsNoReview(err) {
 		t.Fatalf("signed an unknown review: %v", err)
 	}
 }
@@ -375,9 +375,9 @@ func updateTar(t *testing.T, sk release.SecretKey, kind, version, name string, a
 }
 
 func TestCheckUpdate(t *testing.T) {
-	old := Version
-	Version = "1.0.0"
-	t.Cleanup(func() { Version = old })
+	old := version
+	version = "1.0.0"
+	t.Cleanup(func() { version = old })
 	sk, _ := release.GenerateKey()
 	keys := []release.PublicKey{sk.Public()}
 	apk := []byte("PK an apk")
