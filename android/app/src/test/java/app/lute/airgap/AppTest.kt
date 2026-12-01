@@ -62,6 +62,10 @@ private class FakeBackend : Backend {
     override fun changePassphrase(current: String, next: String) = live()
     override fun exportAccounts(): ByteArray { live(); return ByteArray(1) }
     override fun newKey(type: String): NewKey { live(); return NewKey(List(25) { "word$it" }, "ADDR", "Ed25519", listOf(3, 11, 20)) }
+    override fun checkQuiz(answers: List<String>) {
+        live()
+        if (answers != listOf("word2", "word10", "word19")) throw Exception("that is not word 3; check your paper against the screen")
+    }
     override fun saveNewKey(answers: List<String>, name: String): Account {
         live()
         if (answers != listOf("word2", "word10", "word19")) throw Exception("that is not word 3; check your paper against the screen")
@@ -112,7 +116,7 @@ class AppTest {
     @Test fun aWrongPassphraseStaysOnUnlock() {
         app.unlock("wrong")
         settle()
-        assertEquals("Wrong passphrase", (app.screen as Screen.Unlock).note)
+        assertEquals("Wrong passphrase.", (app.screen as Screen.Unlock).note)
     }
 
     @Test fun theAirgapPolicyKeepsKeysLocked() {
@@ -153,18 +157,35 @@ class AppTest {
         assertTrue(app.screen is Screen.Unlock)
     }
 
-    @Test fun aWrongQuizAnswerGoesBackToTheWords() {
+    @Test fun theQuizIsCheckedBeforeTheNameIsAsked() {
         unlocked()
         app.newKey("algo25")
         settle()
         val key = (app.screen as Screen.ShowWords).key
-        app.saveNewKey(key, listOf("word2", "nope", "word19"), "")
+        app.checkQuiz(key, listOf("word2", "nope", "word19"))
         settle()
         assertTrue(app.screen is Screen.ShowWords)
-        assertNotNull(app.message)
+        assertEquals("That is not word 3; check your paper against the screen. Nothing was saved yet.", app.message)
+        app.checkQuiz(key, listOf("word2", "word10", "word19"))
+        settle()
+        assertTrue(app.screen is Screen.NameNewKey)
         app.saveNewKey(key, listOf("word2", "word10", "word19"), "Savings")
         settle()
         assertEquals(Screen.Home, app.screen)
+    }
+
+    @Test fun aRefusedPassphraseClearsTheEntry() {
+        val before = app.rejections
+        app.unlock("wrong")
+        settle()
+        assertEquals(before + 1, app.rejections)
+        assertEquals("Wrong passphrase.", (app.screen as Screen.Unlock).note)
+    }
+
+    @Test fun coreErrorsReadAsSentences() {
+        assertEquals("That is not word 3.", Exception("that is not word 3").text())
+        assertEquals("Wrong passphrase.", Exception("Wrong passphrase").text())
+        assertEquals("Already a sentence!", Exception("already a sentence!").text())
     }
 
     @Test fun signingFlow() {

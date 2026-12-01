@@ -218,7 +218,7 @@ func (s *Signer) live() error {
 	return nil
 }
 
-// Touch records activity, keeping the keys open. It returns an error IsLocked recognises when
+// Touch records activity, keeping the keys open. It returns an error IsLocked recognizes when
 // they have locked already, so the UI can go to the unlock screen.
 func (s *Signer) Touch() error {
 	s.mu.Lock()
@@ -415,6 +415,38 @@ func quiz(n int) []int {
 	return out
 }
 
+// CheckQuiz checks the answers to the new key's quiz without saving it, so
+// the app can ask for a name only once they are right. SaveNewKey checks
+// them again.
+func (s *Signer) CheckQuiz(answers string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return err
+	}
+	_, err := s.checkQuiz(answers)
+	return err
+}
+
+// checkQuiz returns the new key once answers match its quiz. Callers hold
+// mu.
+func (s *Signer) checkQuiz(answers string) (*draft, error) {
+	d := s.draft
+	if d == nil {
+		return nil, errors.New("there is no new key to save")
+	}
+	given := strings.Fields(strings.ToLower(answers))
+	if len(given) != len(d.quiz) {
+		return nil, errors.New("answer every word asked for")
+	}
+	for i, q := range d.quiz {
+		if given[i] != d.words[q] {
+			return nil, fmt.Errorf("that is not word %d; check your paper against the screen", q+1)
+		}
+	}
+	return d, nil
+}
+
 // SaveNewKey saves the key from NewKey under name, once answers (the words
 // asked for by its quiz, in order, separated by spaces) are right. It
 // returns the saved account as AccountJSON. A wrong answer keeps the key
@@ -425,18 +457,9 @@ func (s *Signer) SaveNewKey(answers, name string) (string, error) {
 	if err := s.live(); err != nil {
 		return "", err
 	}
-	d := s.draft
-	if d == nil {
-		return "", errors.New("there is no new key to save")
-	}
-	given := strings.Fields(strings.ToLower(answers))
-	if len(given) != len(d.quiz) {
-		return "", errors.New("answer every word asked for")
-	}
-	for i, q := range d.quiz {
-		if given[i] != d.words[q] {
-			return "", fmt.Errorf("that is not word %d; check your paper against the screen", q+1)
-		}
+	d, err := s.checkQuiz(answers)
+	if err != nil {
+		return "", err
 	}
 	meta, err := s.ks.Add(d.t, d.seed, s.name(name))
 	if err != nil {

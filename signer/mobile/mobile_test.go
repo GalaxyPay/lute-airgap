@@ -180,6 +180,12 @@ func TestNewKey(t *testing.T) {
 		}
 		return strings.Join(a, " ")
 	}
+	if err := s.CheckQuiz(answer(1)); err == nil {
+		t.Fatal("the quiz passed with a wrong word")
+	}
+	if err := s.CheckQuiz(answer(-1)); err != nil {
+		t.Fatalf("the quiz failed with the right words: %v", err)
+	}
 	if _, err := s.SaveNewKey(answer(1), "Savings"); err == nil {
 		t.Fatal("saved with a wrong word")
 	}

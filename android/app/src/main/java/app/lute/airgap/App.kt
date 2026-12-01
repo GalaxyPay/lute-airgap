@@ -1,6 +1,7 @@
 package app.lute.airgap
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +62,13 @@ class App(
         private set
     /** A message for the user, shown until dismissed. */
     var message by mutableStateOf<String?>(null)
+    /**
+     * Counts passphrases the core refused. Passphrase screens clear what
+     * was typed when it changes; a passphrase that is merely too short
+     * stays, to be added to.
+     */
+    var rejections by mutableIntStateOf(0)
+        private set
 
     fun go(to: Screen) {
         screen = to
@@ -77,7 +85,7 @@ class App(
                 when {
                     backend.isLocked(e) -> lockedOut("Locked after a period of inactivity.")
                     onError != null -> onError(e)
-                    else -> message = e.message ?: e.toString()
+                    else -> message = e.text()
                 }
             }
         }
@@ -93,7 +101,10 @@ class App(
     fun unlock(passphrase: String) = run(
         "Checking the passphrase",
         { backend.unlock(passphrase, facts()) },
-        onError = { e -> screen = Screen.Unlock(e.message) },
+        onError = { e ->
+            rejections++
+            screen = Screen.Unlock(e.text())
+        },
     ) { opened() }
 
     private fun opened() {
@@ -132,7 +143,7 @@ class App(
         if (!screen.needsKeys) return
         scope.launch {
             val error = withContext(Dispatchers.Default) { runCatching { backend.checkAirgap(facts()) }.exceptionOrNull() }
-            if (error != null) lockedOut(error.message)
+            if (error != null) lockedOut(error.text())
         }
     }
 
@@ -154,13 +165,26 @@ class App(
         message = "Account not created. Those words will never control an account: destroy any copy you made."
     }
 
-    /** The core checks the answers; a wrong one goes back to the words. */
+    /**
+     * The core checks the words typed back before the name is asked; a
+     * wrong one goes back to the words.
+     */
+    fun checkQuiz(key: NewKey, answers: List<String>) = run(
+        "Checking the words",
+        { backend.checkQuiz(answers) },
+        onError = { e ->
+            screen = Screen.ShowWords(key)
+            message = e.text() + " Nothing was saved yet."
+        },
+    ) { screen = Screen.NameNewKey(key, answers) }
+
+    /** The core checks the answers again before it saves. */
     fun saveNewKey(key: NewKey, answers: List<String>, name: String) = run(
         "Encrypting and saving the key",
         { backend.saveNewKey(answers, name) },
         onError = { e ->
             screen = Screen.ShowWords(key)
-            message = "${e.message}. Nothing was saved yet."
+            message = e.text() + " Nothing was saved yet."
         },
     ) {
         refreshed("Account \"${it.name}\" is ready. To use it in Lute, send your accounts to Lute.")
@@ -181,16 +205,26 @@ class App(
         screen = Screen.AccountDetail(accounts.firstOrNull { it.addr == account.addr } ?: account)
     }
 
-    fun delete(account: Account, passphrase: String) =
-        run("Deleting the key", { backend.delete(account.addr, passphrase) }) {
-            refreshed("The key for \"${account.name}\" was deleted from this phone.")
-        }
+    fun delete(account: Account, passphrase: String) = run(
+        "Deleting the key",
+        { backend.delete(account.addr, passphrase) },
+        onError = { e -> refused(e) },
+    ) { refreshed("The key for \"${account.name}\" was deleted from this phone.") }
 
-    fun changePassphrase(current: String, next: String) =
-        run("Re-encrypting the key storage", { backend.changePassphrase(current, next) }) {
-            screen = Screen.Settings
-            message = "Passphrase changed. Use the new one from now on."
-        }
+    fun changePassphrase(current: String, next: String) = run(
+        "Re-encrypting the key storage",
+        { backend.changePassphrase(current, next) },
+        onError = { e -> refused(e) },
+    ) {
+        screen = Screen.Settings
+        message = "Passphrase changed. Use the new one from now on."
+    }
+
+    /** A passphrase the core refused: say why, and clear the entry. */
+    private fun refused(e: Throwable) {
+        rejections++
+        message = e.text()
+    }
 
     fun autoLockSeconds() = settings.autoLockSeconds
 
@@ -206,7 +240,7 @@ class App(
         { backend.review(bytes) },
         onError = { e ->
             screen = Screen.Home
-            message = "That code did not hold a signing request: ${e.message}"
+            message = "That code did not hold a signing request. " + e.text()
         },
     ) { review ->
         if (review.canSign) {
@@ -227,4 +261,13 @@ class App(
     fun sign(review: Review) = run("Signing", { backend.sign(review.id, facts()) }) {
         screen = Screen.Signed(it, review.toSign)
     }
+}
+
+/**
+ * An error from the core as a sentence for the user. Go writes errors
+ * starting in lower case and without a final period.
+ */
+fun Throwable.text(): String {
+    val s = (message ?: toString()).trim().replaceFirstChar { it.uppercaseChar() }
+    return if (s.endsWith(".") || s.endsWith("!") || s.endsWith("?")) s else "$s."
 }

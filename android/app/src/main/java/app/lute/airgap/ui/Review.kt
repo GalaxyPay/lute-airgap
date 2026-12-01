@@ -107,10 +107,10 @@ private fun Overview(review: Review) {
         Text("Review the request", style = MaterialTheme.typography.headlineSmall)
         Text("This screen is the one to trust. Check every detail against what you meant to do.")
         Spacer(Modifier.height(8.dp))
-        Labelled("Network", review.network.name, color = if (review.network.known) null else CautionAmber)
-        Labelled("To sign", "${review.toSign} of ${review.total}, with keys on this phone")
-        Labelled("Total fee", review.fee)
-        Labelled("Request", review.request, mono = true)
+        Labeled("Network", review.network.name, color = if (review.network.known) null else CautionAmber)
+        Labeled("To sign", "${review.toSign} of ${review.total}, with keys on this phone")
+        Labeled("Total fee", review.fee)
+        Labeled("Request", review.request, mono = true)
         review.warnings.forEach { Text("! $it", color = WarningRed, fontWeight = FontWeight.Medium) }
     }
 }
@@ -154,12 +154,12 @@ private fun FieldRow(f: Field) {
             Text(grouped(f.value), fontFamily = Mono)
         }
     } else {
-        Labelled(f.label, f.value)
+        Labeled(f.label, f.value)
     }
 }
 
 @Composable
-private fun Labelled(label: String, value: String, mono: Boolean = false, color: androidx.compose.ui.graphics.Color? = null) {
+private fun Labeled(label: String, value: String, mono: Boolean = false, color: androidx.compose.ui.graphics.Color? = null) {
     Column {
         Text(label, style = MaterialTheme.typography.labelMedium)
         Text(

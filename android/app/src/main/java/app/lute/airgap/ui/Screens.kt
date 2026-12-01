@@ -190,9 +190,11 @@ private fun PassphrasePage(
     error: String?,
     onBack: (() -> Unit)?,
     doneLabel: String = "Next",
+    /** What was typed is cleared whenever this changes. */
+    resetKey: Any? = null,
     onSubmit: (String) -> Unit,
 ) {
-    var value by remember(title, label) { mutableStateOf("") }
+    var value by remember(title, label, resetKey) { mutableStateOf("") }
     KeyboardPage(
         title, onBack,
         keyboard = {
@@ -242,7 +244,10 @@ private fun NewPassphrase(app: App) {
 
 @Composable
 private fun Unlock(app: App, note: String?) {
-    PassphrasePage(app, "Unlock", "Type the passphrase for the keys on this phone.", "Passphrase", note, onBack = null, doneLabel = "Unlock") {
+    PassphrasePage(
+        app, "Unlock", "Type the passphrase for the keys on this phone.", "Passphrase", note,
+        onBack = null, doneLabel = "Unlock", resetKey = app.rejections,
+    ) {
         app.unlock(it)
     }
 }
@@ -406,7 +411,7 @@ private fun Quiz(app: App, key: NewKey) = WordsEntry(
     key.quiz.map { "Word $it" },
     onBack = { app.go(Screen.ShowWords(key)) },
     showGrid = false,
-) { app.go(Screen.NameNewKey(key, it)) }
+) { app.checkQuiz(key, it) }
 
 @Composable
 private fun RestoreWords(app: App, type: String) = WordsEntry(
@@ -470,6 +475,7 @@ private fun DeleteAccount(app: App, account: Account) {
         app, "Delete \"${account.name}\"?",
         "This deletes the key from this phone. Without its 25-word recovery phrase, the account and its funds are gone for good. Type your passphrase to delete it.",
         "Passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Delete",
+        resetKey = app.rejections,
     ) { app.delete(account, it) }
 }
 
@@ -527,9 +533,10 @@ private fun SettingsScreen(app: App) {
 
 @Composable
 private fun ChangePassphrase(app: App) {
-    var step by remember { mutableStateOf(0) }
-    var current by remember { mutableStateOf("") }
-    var next by remember { mutableStateOf("") }
+    // A refused current passphrase starts the change over, cleared.
+    var step by remember(app.rejections) { mutableStateOf(0) }
+    var current by remember(app.rejections) { mutableStateOf("") }
+    var next by remember(app.rejections) { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     when (step) {
         0 -> PassphrasePage(app, "Change passphrase", "Type your current passphrase.", "Current passphrase", error, { app.go(Screen.Settings) }) {

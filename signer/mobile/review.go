@@ -55,7 +55,7 @@ type GroupJSON struct {
 	Size     int `json:"size"`
 }
 
-// FieldJSON is one labelled value. Address values are shown in full, never
+// FieldJSON is one labeled value. Address values are shown in full, never
 // shortened.
 type FieldJSON struct {
 	Label   string `json:"label"`

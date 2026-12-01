@@ -104,7 +104,8 @@ app)
 	echo "android/app/out/lute-airgap-$version.apk"
 	;;
 app-test)
-	[ -f "$here/app/libs/signer.aar" ] || aar dev ""
+	# Rebuilt every time, so the tests compile against the current Go API.
+	aar dev ""
 	run -w /repo/android/app -- gradle --no-daemon -q testDebugUnitTest
 	echo "app tests passed"
 	;;

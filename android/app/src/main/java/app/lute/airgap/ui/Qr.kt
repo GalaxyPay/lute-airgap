@@ -116,7 +116,7 @@ fun QrLoop(source: QrSource, modifier: Modifier = Modifier) {
             val cell = size.width / m.width
             for (y in 0 until m.height) for (x in 0 until m.width) {
                 // Each module drawn a little larger than its cell, so no
-                // hairline gaps show between neighbours.
+                // hairline gaps show between neighbors.
                 if (m[x, y]) drawRect(Color.Black, Offset(x * cell, y * cell), GeoSize(cell + 0.5f, cell + 0.5f))
             }
         }

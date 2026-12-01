@@ -36,6 +36,7 @@ interface Backend {
     fun exportAccounts(): ByteArray
 
     fun newKey(type: String): NewKey
+    fun checkQuiz(answers: List<String>)
     fun saveNewKey(answers: List<String>, name: String): Account
     fun discardNewKey()
     fun restorePreview(type: String, words: List<String>): Account
@@ -93,6 +94,7 @@ class GoBackend(dataDir: File, kdfMiB: Long) : Backend {
     override fun exportAccounts(): ByteArray = signer.exportAccounts()
 
     override fun newKey(type: String) = NewKey.parse(signer.newKey(type))
+    override fun checkQuiz(answers: List<String>) = signer.checkQuiz(answers.joinToString(" "))
     override fun saveNewKey(answers: List<String>, name: String) =
         Account.parse(org.json.JSONObject(signer.saveNewKey(answers.joinToString(" "), name)))
     override fun discardNewKey() = signer.discardNewKey()
