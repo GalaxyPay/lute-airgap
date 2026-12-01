@@ -359,10 +359,17 @@ func (s *Signer) Delete(addr, passphrase string) error {
 }
 
 // CheckPassphrase returns nil if passphrase is the current one, before an
-// action that needs it typed again (releasing a locked-down phone).
+// action that needs it typed again: releasing a locked-down phone. It works
+// with the keys locked and ignores the airgap policy, since a phone whose
+// lockdown went wrong must still be releasable; the keys are opened only to
+// check, and closed again at once.
 func (s *Signer) CheckPassphrase(passphrase string) error {
-	_, err := s.checkPassphrase(passphrase)
-	return err
+	ks, err := keystore.OpenWith(s.dir, passphrase, s.deriver())
+	if err != nil {
+		return err
+	}
+	ks.Lock()
+	return nil
 }
 
 // checkPassphrase checks the current passphrase without holding mu through

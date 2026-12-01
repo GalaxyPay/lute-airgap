@@ -81,6 +81,7 @@ func TestPolicy(t *testing.T) {
 		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true, DebuggingEnabled: true}), true, false},
 		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
 		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()[1:]}), true, false},
+		{"bluetooth setting on, radio held off", facts(FactsJSON{AirplaneMode: true, BluetoothOn: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
 		{"owner, not pinned", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, Restrictions: requiredRestrictions()}), true, false},
 		{"unreadable", "{", false, false},
 		{"empty", "", false, false},
@@ -533,8 +534,33 @@ func TestCheckPassphrase(t *testing.T) {
 	if err := s.CheckPassphrase("wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
 		t.Fatalf("wrong passphrase: %v", err)
 	}
+	// Locked, and failing the airgap policy: a locked-down phone must
+	// still be releasable.
 	s.Lock()
-	if err := s.CheckPassphrase(pass); !IsLocked(err) {
+	if err := s.CheckPassphrase(pass); err != nil {
 		t.Fatalf("locked: %v", err)
+	}
+	if s.Unlocked() {
+		t.Fatal("CheckPassphrase left the keys open")
+	}
+}
+
+// With no_bluetooth in force the radio is off even if the setting still
+// reads on (seen on a phone), so there is nothing to warn about.
+func TestBluetoothHeldOffIsNotWarnedAbout(t *testing.T) {
+	warns := func(f FactsJSON) bool {
+		p := decode[PolicyJSON](t)(Policy(facts(f)), nil)
+		for _, x := range p.Findings {
+			if strings.Contains(x.Text, "Bluetooth") {
+				return true
+			}
+		}
+		return false
+	}
+	if !warns(FactsJSON{AirplaneMode: true, BluetoothOn: true}) {
+		t.Error("Bluetooth on, not held off: no warning")
+	}
+	if warns(FactsJSON{AirplaneMode: true, BluetoothOn: true, Restrictions: []string{"no_bluetooth"}}) {
+		t.Error("Bluetooth held off: warned anyway")
 	}
 }

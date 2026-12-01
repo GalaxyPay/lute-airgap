@@ -53,14 +53,16 @@ type PolicyJSON struct {
 // them at every start. Two are lifted only while an update is installed:
 // no_physical_media while the file is read from the stick, and
 // no_install_apps, which also binds the device owner, while it installs.
-// no_airplane_mode is set too where Android has it (9 and later), once
-// airplane mode is on, but is not required: airplane mode is checked on
-// every use of the keys regardless. Factory reset is never restricted: the
-// owner of the phone must always be able to wipe it.
+// no_bluetooth switches Bluetooth off and keeps it off. Airplane mode is
+// left alone: no_airplane_mode does not hold it on, it forbids it, and
+// switches it off. Airplane mode is checked on every use of the keys
+// instead. Factory reset is never restricted: the owner of the phone must
+// always be able to wipe it.
 func requiredRestrictions() []string {
 	r := []string{
 		"no_config_wifi",
 		"no_config_bluetooth",
+		"no_bluetooth",
 		"no_config_mobile_networks",
 		"no_install_apps",
 		"no_install_unknown_sources",
@@ -106,7 +108,9 @@ func evaluate(f FactsJSON) PolicyJSON {
 	if f.WifiOn {
 		add("warn", "Wi-Fi is on. Turn it off.")
 	}
-	if f.BluetoothOn {
+	// no_bluetooth keeps the radio off, though the setting may still read
+	// on.
+	if f.BluetoothOn && !restricted(f, "no_bluetooth") {
 		add("warn", "Bluetooth is on. Turn it off.")
 	}
 	if f.NFCOn {
@@ -147,6 +151,15 @@ func evaluate(f FactsJSON) PolicyJSON {
 		}
 	}
 	return out
+}
+
+func restricted(f FactsJSON, r string) bool {
+	for _, x := range f.Restrictions {
+		if x == r {
+			return true
+		}
+	}
+	return false
 }
 
 // Policy returns the verdict on facts (a FactsJSON) as a PolicyJSON. Facts
