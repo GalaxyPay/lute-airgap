@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
+import android.content.Intent
 
 /*
  * Tier 2: the app as device owner of a reset phone.
@@ -37,6 +38,15 @@ interface Device {
 
     /** Undoes the lockdown and gives up device ownership. */
     fun release()
+
+    /** Whether airplane mode is on. */
+    val airplaneMode: Boolean
+
+    /**
+     * Opens Android's airplane mode settings. Lock-task mode hides quick
+     * settings, so in tier 2 this is the only way to turn it on.
+     */
+    fun openAirplaneSettings()
 }
 
 /** A phone where the app is not device owner, and cannot become one. */
@@ -44,6 +54,8 @@ object NoDevice : Device {
     override val owner = false
     override fun lockDown() {}
     override fun release() {}
+    override val airplaneMode = true
+    override fun openAirplaneSettings() {}
 }
 
 /**
@@ -55,24 +67,38 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
     private val admin = ComponentName(activity, AdminReceiver::class.java)
     private val pkg = activity.packageName
 
+    override val airplaneMode
+        get() = Settings.Global.getInt(activity.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+
+    override fun openAirplaneSettings() {
+        val intent = Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+        // In tier 2, Settings may run in lock-task mode until the app is
+        // back in front, when lockDown takes it out again.
+        if (owner) {
+            val settings = intent.resolveActivity(activity.packageManager)?.packageName ?: return
+            dpm.setLockTaskPackages(admin, arrayOf(pkg, settings))
+        }
+        activity.startActivity(intent)
+    }
+
     override val owner get() = dpm.isDeviceOwnerApp(pkg)
 
     override fun lockDown() {
         if (!owner) return
         for (r in required) dpm.addUserRestriction(admin, r)
-        // Android 9 and later can also hold airplane mode on. It is set only
-        // once the user has turned airplane mode on: it stops it changing
-        // either way.
-        if (Build.VERSION.SDK_INT >= 28 && airplaneMode(activity)) {
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_AIRPLANE_MODE)
-        }
+        // Never DISALLOW_AIRPLANE_MODE: it forbids airplane mode, and
+        // switches it off. Cleared in case an earlier build set it.
+        if (Build.VERSION.SDK_INT >= 28) dpm.clearUserRestriction(admin, UserManager.DISALLOW_AIRPLANE_MODE)
         // Only Android's own accessibility services and keyboards.
         dpm.setPermittedAccessibilityServices(admin, emptyList())
         dpm.setPermittedInputMethods(admin, emptyList())
         dpm.setScreenCaptureDisabled(admin, true)
+        // Also takes back Settings, if openAirplaneSettings let it in.
         dpm.setLockTaskPackages(admin, arrayOf(pkg))
         if (Build.VERSION.SDK_INT >= 28) {
             // The power menu, to switch off, and the phone's own screen lock.
+            // Quick settings stay hidden in lock-task mode whatever is
+            // allowed here (tried on a phone), hence openAirplaneSettings.
             dpm.setLockTaskFeatures(
                 admin,
                 DevicePolicyManager.LOCK_TASK_FEATURE_GLOBAL_ACTIONS or DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD,
@@ -105,8 +131,5 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
             val b = context.getSystemService(UserManager::class.java).userRestrictions
             return b.keySet().filter { b.getBoolean(it) }.sorted()
         }
-
-        private fun airplaneMode(context: Context) =
-            Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
     }
 }

@@ -34,7 +34,8 @@ sealed interface Screen {
     data object Settings : Screen
     data object ChangePassphrase : Screen
     data object Status : Screen
-    data object Release : Screen
+    /** Reached from Unlock too, so it works with the keys locked. */
+    data object Release : Screen { override val needsKeys = false }
 }
 
 /** Choices for the auto-lock, in seconds; 0 never locks by time. */
@@ -144,7 +145,12 @@ class App(
     }
 
     /** Called when the airplane mode or radios change. */
+    /** Whether airplane mode is on, as of the last airgapChanged. */
+    var airplaneOn by mutableStateOf(device.airplaneMode)
+        private set
+
     fun airgapChanged() {
+        airplaneOn = device.airplaneMode
         if (!screen.needsKeys) return
         scope.launch {
             val error = withContext(Dispatchers.Default) { runCatching { backend.checkAirgap(facts()) }.exceptionOrNull() }
@@ -226,8 +232,13 @@ class App(
         onError = { e -> refused(e) },
     ) {
         device.release()
-        screen = Screen.Status
+        leaveRelease()
         message = "This phone is released: other apps, settings and adb work again, and Lute Airgap can be uninstalled like any app. Your keys are still here."
+    }
+
+    /** Back from Release: to Status if the keys are open, else Unlock. */
+    fun leaveRelease() {
+        if (backend.unlocked()) screen = Screen.Status else lockedOut(null)
     }
 
     fun changePassphrase(current: String, next: String) = run(

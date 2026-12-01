@@ -37,6 +37,8 @@ class LockdownTest {
         device.lockDown()
         required.forEach { assertTrue(it, restricted(it)) }
         assertFalse("factory reset must stay allowed", restricted(UserManager.DISALLOW_FACTORY_RESET))
+        // It forbids airplane mode rather than holding it on.
+        assertFalse("airplane mode must never be restricted", restricted(UserManager.DISALLOW_AIRPLANE_MODE))
         assertEquals(listOf(activity.packageName), dpm.getLockTaskPackages(admin).toList())
         assertEquals(emptyList<String>(), dpm.getPermittedAccessibilityServices(admin))
         assertEquals(emptyList<String>(), dpm.getPermittedInputMethods(admin))

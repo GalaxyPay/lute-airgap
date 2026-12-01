@@ -88,8 +88,8 @@ private class FakeBackend : Backend {
     override fun sign(reviewId: String, facts: String): ByteArray { live(); return "signed".toByteArray() }
     override fun policy(facts: String) = Policy(true, false, emptyList())
     override fun policyRestrictions() = listOf("no_install_apps")
+    // Works with the keys locked, as the core's does.
     override fun checkPassphrase(passphrase: String) {
-        live()
         if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
     }
     override fun suggest(prefix: String, max: Int) = emptyList<String>()
@@ -154,15 +154,18 @@ class AppTest {
         assertTrue(app.screen is Screen.Unlock)
     }
 
-    @Test fun releasingThePhoneNeedsThePassphrase() {
+    @Test fun releasingThePhoneNeedsThePassphraseButNotOpenKeys() {
         var released = 0
         val device = object : Device {
             override val owner = true
             override fun lockDown() {}
             override fun release() { released++ }
+            override val airplaneMode = true
+            override fun openAirplaneSettings() {}
         }
         val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
-        backend.open = true
+        // From Unlock, keys locked: a lockdown gone wrong must not trap the phone.
+        assertTrue(owned.screen is Screen.Unlock)
         owned.go(Screen.Release)
         owned.releasePhone("wrong passphrase")
         settle()
@@ -171,7 +174,7 @@ class AppTest {
         owned.releasePhone("right passphrase")
         settle()
         assertEquals(1, released)
-        assertEquals(Screen.Status, owned.screen)
+        assertTrue(owned.screen is Screen.Unlock)
     }
 
     @Test fun leavingDuringACallKeepsTheReasonForLocking() {

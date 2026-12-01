@@ -129,7 +129,7 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Reviewing -> { a -> a.reject(s.review) }
     Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
-    Screen.Release -> { a -> a.go(Screen.Status) }
+    Screen.Release -> { a -> a.leaveRelease() }
     else -> null
 }
 
@@ -208,6 +208,8 @@ private fun PassphrasePage(
     doneLabel: String = "Next",
     /** What was typed is cleared whenever this changes. */
     resetKey: Any? = null,
+    /** Shown under the entry. */
+    extra: @Composable () -> Unit = {},
     onSubmit: (String) -> Unit,
 ) {
     var value by remember(title, label, resetKey) { mutableStateOf("") }
@@ -226,6 +228,7 @@ private fun PassphrasePage(
         intro?.let { Text(it) }
         EntryField(label, value, masked = true)
         error?.let { Text(it, color = WarningRed) }
+        extra()
     }
 }
 
@@ -263,6 +266,16 @@ private fun Unlock(app: App, note: String?) {
     PassphrasePage(
         app, "Unlock", "Type the passphrase for the keys on this phone.", "Passphrase", note,
         onBack = null, doneLabel = "Unlock", resetKey = app.rejections,
+        // Offered here as well as on the status screen: a phone whose
+        // lockdown keeps the keys locked must still be releasable.
+        extra = {
+            if (!app.airplaneOn) {
+                Button(onClick = { app.device.openAirplaneSettings() }) { Text("Turn on airplane mode") }
+            }
+            if (app.device.owner) {
+                TextButton(onClick = { app.go(Screen.Release) }) { Text("Release this phone") }
+            }
+        },
     ) {
         app.unlock(it)
     }
@@ -630,7 +643,7 @@ private fun ReleasePhone(app: App) {
     PassphrasePage(
         app, "Release this phone?",
         "This lifts the lockdown: other apps, settings, Wi-Fi and adb work again, and Lute Airgap gives up control of the phone and can be uninstalled. Your keys stay. To set the phone up as a dedicated device again, it must be reset. Type your passphrase to release it.",
-        "Passphrase", null, onBack = { app.go(Screen.Status) }, doneLabel = "Release",
+        "Passphrase", null, onBack = { app.leaveRelease() }, doneLabel = "Release",
         resetKey = app.rejections,
     ) { app.releasePhone(it) }
 }

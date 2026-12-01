@@ -24,8 +24,9 @@ object Facts {
         return JSONObject()
             .put("socketOpened", socketOpens())
             .put("airplaneMode", global(context, Settings.Global.AIRPLANE_MODE_ON))
-            .put("wifiOn", global(context, Settings.Global.WIFI_ON))
-            .put("bluetoothOn", global(context, Settings.Global.BLUETOOTH_ON))
+            // Both settings say more than on or off; see the values below.
+            .put("wifiOn", setting(context, Settings.Global.WIFI_ON) in WIFI_RADIO_ON)
+            .put("bluetoothOn", setting(context, Settings.Global.BLUETOOTH_ON) == BLUETOOTH_RADIO_ON)
             .put("nfcOn", NfcAdapter.getDefaultAdapter(context)?.isEnabled == true)
             .put("accessibilityServices", JSONArray(accessibilityServices(context)))
             .put("debuggingEnabled", global(context, Settings.Global.ADB_ENABLED))
@@ -35,7 +36,15 @@ object Facts {
             .toString()
     }
 
-    private fun global(context: Context, name: String) = Settings.Global.getInt(context.contentResolver, name, 0) != 0
+    private fun setting(context: Context, name: String) = Settings.Global.getInt(context.contentResolver, name, 0)
+
+    private fun global(context: Context, name: String) = setting(context, name) != 0
+
+    // wifi_on: 0 off, 1 on, 2 on with airplane mode, 3 off for airplane mode
+    // (it was on before). bluetooth_on: 0 off, 1 on, 2 off for airplane mode.
+    // Seen on a phone in airplane mode: wifi_on 3, bluetooth_on 2.
+    private val WIFI_RADIO_ON = setOf(1, 2)
+    private const val BLUETOOTH_RADIO_ON = 1
 
     /**
      * Whether the app could open a network socket. Without the INTERNET
