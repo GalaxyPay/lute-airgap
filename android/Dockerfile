@@ -1,7 +1,7 @@
 # Toolchain for the Android app: Go (the same version as signer/Dockerfile),
 # the Android SDK and NDK for gomobile and its cgo build of the Falcon C
-# library, and a JDK for Gradle. Debian rather than Alpine: the NDK needs
-# glibc.
+# library, and a JDK and Gradle for the app. Debian rather than Alpine: the
+# NDK needs glibc.
 #
 # Every download is pinned: the base image by digest, the command-line
 # tools by checksum, and the SDK packages by version. gomobile and gobind
@@ -35,5 +35,15 @@ RUN yes | sdkmanager --licenses >/dev/null \
 		"ndk;${ANDROID_NDK_VERSION}" \
 		"platform-tools" \
 	&& rm -rf /root/.android/cache
+
+# Gradle itself, rather than a wrapper in each project.
+ARG GRADLE_VERSION=9.9.3
+ARG GRADLE_SHA256=4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b
+RUN curl -fsSLo /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" \
+	&& echo "${GRADLE_SHA256}  /tmp/gradle.zip" | sha256sum -c - \
+	&& unzip -q /tmp/gradle.zip -d /opt \
+	&& mv "/opt/gradle-${GRADLE_VERSION}" /opt/gradle \
+	&& rm /tmp/gradle.zip
+ENV PATH=$PATH:/opt/gradle/bin
 
 WORKDIR /src

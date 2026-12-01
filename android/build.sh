@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# Builds the Android app's Go core in the Android build container.
+# Builds the Android app's parts in the Android build container.
 #
-#   ./build.sh aar      signer/mobile as android/app/libs/signer.aar (arm64)
-#   ./build.sh shell    a shell in the build container
+#   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
+#   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
+#   ./build.sh spike-update   a newer spike app, packed and signed as an update:
+#                             android/spike/out/lute-airgap-android-0.0.2.tar
+#   ./build.sh shell          a shell in the build container
 #
 # The release public keys are built in, as for the stick (signer/build.sh):
-# from release/*.pub, or the files in $LUTE_AIRGAP_RELEASE_KEYS.
+# from release/*.pub, or the files in $LUTE_AIRGAP_RELEASE_KEYS. The spike
+# builds trust only os/test/release-test.pub, whose secret half is in the
+# repository, so their update can be signed here.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 mode=${1:-aar}
-version=${VERSION:-$(cat "$repo/signer/VERSION")}
 
-keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
-keys=""
-for f in $keyfiles; do
-	line=$(grep -v '^untrusted comment:' "$f" | tr -d '\r' | grep . | tail -n 1)
-	keys=${keys:+$keys,}$line
-done
-if [ -z "$keys" ]; then
-	echo "android/build.sh: no release key found; this app will refuse every update" >&2
-fi
+keys_from() {
+	local keys="" line f
+	for f in "$@"; do
+		line=$(grep -v '^untrusted comment:' "$f" | tr -d '\r' | grep . | tail -n 1)
+		keys=${keys:+$keys,}$line
+	done
+	echo "$keys"
+}
 
 export MSYS_NO_PATHCONV=1
 host() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
@@ -35,17 +38,24 @@ run() {
 		shift
 	done
 	shift
-	docker run --rm "${opts[@]}" \
+	# The caller's options come last, so they win over these defaults.
+	docker run --rm \
 		-v "$(host "$repo"):/repo" \
 		-v lute-airgap-gomod:/go/pkg/mod \
 		-v lute-airgap-android-gocache:/root/.cache/go-build \
 		-v lute-airgap-gradle:/root/.gradle \
+		-v lute-airgap-android-home:/root/.android \
 		-w /repo/signer \
+		"${opts[@]}" \
 		lute-airgap-android "$@"
 }
 
-case "$mode" in
-aar)
+# aar VERSION KEYS: signer/mobile as android/app/libs/signer.aar.
+aar() {
+	local version=$1 keys=$2
+	if [ -z "$keys" ]; then
+		echo "android/build.sh: no release key found; this build will refuse every update" >&2
+	fi
 	mkdir -p "$here/app/libs"
 	# gomobile and gobind at the version signer/go.mod records as tools.
 	run -- sh -c "
@@ -59,13 +69,43 @@ aar)
 			-o /repo/android/app/libs/signer.aar \
 			./mobile
 	"
+}
+
+# spike VERSION CODE: the spike app at that version, in android/spike/out.
+spike() {
+	local version=$1 code=$2
+	aar "$version" "$(keys_from "$repo/os/test/release-test.pub")"
+	run -w /repo/android/spike -- gradle --no-daemon -q assembleDebug \
+		-PversionName="$version" -PversionCode="$code"
+	mkdir -p "$here/spike/out"
+	cp "$here/spike/build/outputs/apk/debug/spike-debug.apk" "$here/spike/out/lute-airgap-spike-$version.apk"
+}
+
+case "$mode" in
+aar)
+	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
+	# shellcheck disable=SC2086
+	aar "${VERSION:-$(cat "$repo/signer/VERSION")}" "$(keys_from $keyfiles)"
 	echo "android/app/libs/signer.aar"
+	;;
+spike)
+	spike 0.0.1 1
+	echo "android/spike/out/lute-airgap-spike-0.0.1.apk"
+	;;
+spike-update)
+	spike 0.0.2 2
+	out=$here/spike/out
+	cp "$out/lute-airgap-spike-0.0.2.apk" "$out/lute-airgap-android-0.0.2.apk"
+	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key \
+		-kind lute-airgap-android -version 0.0.2 android/spike/out/lute-airgap-android-0.0.2.apk)
+	"$repo/os/pack-update.sh" "$out/lute-airgap-android-0.0.2.apk" "$out/lute-airgap-android-0.0.2.tar"
+	echo "android/spike/out/lute-airgap-android-0.0.2.tar"
 	;;
 shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [aar|shell]" >&2
+	echo "usage: $0 [aar|spike|spike-update|shell]" >&2
 	exit 2
 	;;
 esac
