@@ -50,8 +50,9 @@ type PolicyJSON struct {
 
 // requiredRestrictions are the user restrictions a locked-down phone keeps,
 // by the values of Android's UserManager.DISALLOW_* constants. The app sets
-// them at every start. Two are lifted only while an update is installed:
-// no_physical_media while the file is read from the stick, and
+// them at every start. Three are lifted only while an update is installed:
+// no_physical_media and no_usb_file_transfer while the file is read from
+// the stick (Android mounts no USB disk while either is set), and
 // no_install_apps, which also binds the device owner, while it installs.
 // no_bluetooth switches Bluetooth off and keeps it off. Airplane mode is
 // left alone: no_airplane_mode does not hold it on, it forbids it, and
