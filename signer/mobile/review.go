@@ -19,11 +19,13 @@ type ReviewJSON struct {
 	// Fee is the total fee of the transactions to sign, with its unit.
 	Fee string `json:"fee"`
 	// Warnings are about the request as a whole.
-	Warnings []string `json:"warnings"`
+	Warnings []WarningJSON `json:"warnings"`
 	// Flagged counts every warning, here and on the transactions.
 	Flagged int `json:"flagged"`
-	// NeedsCare means signing must take a ticked acknowledgement of the
-	// warnings as well as the slide.
+	// Dangers counts the warnings with danger set.
+	Dangers int `json:"dangers"`
+	// NeedsCare means signing must take an acknowledgement of each danger
+	// warning as well as the slide. Cautions are shown, and need none.
 	NeedsCare bool `json:"needsCare"`
 	// CanSign is false when no key here is asked to sign anything.
 	CanSign bool      `json:"canSign"`
@@ -44,9 +46,19 @@ type TxnJSON struct {
 	// Status is "sign", "noKey" or "context".
 	Status   string      `json:"status"`
 	Signer   string      `json:"signer"`
-	Group    *GroupJSON  `json:"group"`
-	Warnings []string    `json:"warnings"`
-	Fields   []FieldJSON `json:"fields"`
+	Group    *GroupJSON    `json:"group"`
+	Warnings []WarningJSON `json:"warnings"`
+	Fields   []FieldJSON   `json:"fields"`
+	// Raw is the transaction as indented JSON, for the raw view. It is
+	// printable ASCII and newlines only (review.Raw), so it is shown as is.
+	Raw string `json:"raw"`
+}
+
+// WarningJSON is one warning. Danger ones are red and must be
+// acknowledged before signing; the others are cautions, in amber.
+type WarningJSON struct {
+	Text   string `json:"text"`
+	Danger bool   `json:"danger"`
 }
 
 // GroupJSON is a transaction's place in its atomic group.
@@ -65,10 +77,10 @@ type FieldJSON struct {
 
 var statusNames = map[review.Status]string{review.Sign: "sign", review.NoKey: "noKey", review.ContextOnly: "context"}
 
-func clean(list []string) []string {
-	out := make([]string, len(list))
-	for i, s := range list {
-		out[i] = review.Printable(s, 600)
+func clean(list []review.Warning) []WarningJSON {
+	out := make([]WarningJSON, len(list))
+	for i, w := range list {
+		out[i] = WarningJSON{Text: review.Printable(w.Text, 600), Danger: w.Severity == review.Danger}
 	}
 	return out
 }
@@ -87,6 +99,7 @@ func reviewJSON(id string, rv review.File) ReviewJSON {
 		Fee:       review.FormatAmount(rv.FeeToSign, 6) + " " + review.Printable(rv.Network.Unit, 16),
 		Warnings:  clean(rv.Warnings),
 		Flagged:   core.Flagged(rv),
+		Dangers:   core.Dangers(rv),
 		NeedsCare: core.NeedsCare(rv),
 		CanSign:   rv.SignCount > 0,
 		Txns:      []TxnJSON{},
@@ -99,6 +112,7 @@ func reviewJSON(id string, rv review.File) ReviewJSON {
 			Signer:   t.Signer,
 			Warnings: clean(t.Warnings),
 			Fields:   []FieldJSON{},
+			Raw:      t.Raw,
 		}
 		if t.Group != nil {
 			tj.Group = &GroupJSON{Position: t.Group.Position, Size: t.Group.Size}

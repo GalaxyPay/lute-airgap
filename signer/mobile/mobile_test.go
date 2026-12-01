@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/algorand/go-algorand-sdk/v2/types"
+
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
@@ -311,8 +313,22 @@ func TestWarningsNeedCare(t *testing.T) {
 	tx := testutil.Pay(ed.Addr, testutil.RandomAddress(), 1)
 	tx.RekeyTo = testutil.Addr(testutil.RandomAddress())
 	rv := decode[ReviewJSON](t)(s.Review(testutil.Unsigned("rekey1", []testutil.Item{{Txn: tx, Signer: ed.Addr}}, nil)))
-	if !rv.NeedsCare || rv.Flagged == 0 || len(rv.Txns[0].Warnings) == 0 {
-		t.Fatalf("a rekey raised no warning: %+v", rv)
+	if !rv.NeedsCare || rv.Flagged == 0 || rv.Dangers == 0 || len(rv.Txns[0].Warnings) == 0 || !rv.Txns[0].Warnings[0].Danger {
+		t.Fatalf("a rekey raised no danger warning: %+v", rv)
+	}
+	if !strings.Contains(rv.Txns[0].Raw, `"rekey": "`) {
+		t.Fatalf("no raw transaction: %q", rv.Txns[0].Raw)
+	}
+
+	// A smart contract call is a caution: shown, but signing needs no
+	// acknowledgement.
+	call := testutil.Pay(ed.Addr, ed.Addr, 0)
+	call.Type = types.ApplicationCallTx
+	call.PaymentTxnFields = types.PaymentTxnFields{}
+	call.ApplicationID = 7
+	rv = decode[ReviewJSON](t)(s.Review(testutil.Unsigned("call1", []testutil.Item{{Txn: call, Signer: ed.Addr}}, nil)))
+	if rv.NeedsCare || rv.Dangers != 0 || rv.Flagged != 1 || rv.Txns[0].Warnings[0].Danger {
+		t.Fatalf("an app call needs care: %+v", rv)
 	}
 }
 
