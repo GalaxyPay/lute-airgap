@@ -7,3 +7,5 @@ os/dl/
 *.img.xz
 coverage/
 __pycache__/
+# Built by android/build.sh aar
+android/app/libs/
