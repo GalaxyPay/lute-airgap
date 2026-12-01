@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -17,8 +19,8 @@ import java.io.File
 
 /**
  * Argon2id memory for the keystore, as on the stick. Spike 0b measured
- * about 3 s per unlock on a 2.7 GB phone. Step H moves the derivation to a
- * short-lived process, so the memory goes back to Android after each use.
+ * about 3 s per unlock on a 2.7 GB phone. It runs in a short-lived process
+ * (Kdf.kt), so the memory goes back to Android after each use.
  */
 private const val KDF_MIB = 512L
 
@@ -39,7 +41,7 @@ class MainActivity : ComponentActivity() {
                 get() = prefs.getLong("autoLock", AUTO_LOCKS.first().first)
                 set(v) = prefs.edit().putLong("autoLock", v).apply()
         }
-        val backend = GoBackend(File(filesDir, "keys").apply { mkdirs() }, KDF_MIB)
+        val backend = GoBackend(File(filesDir, "keys").apply { mkdirs() }, KDF_MIB, RemoteKeyDeriver(applicationContext))
         app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings)
         setContent { AirgapTheme { AppRoot(app) } }
         // Touches are ignored while another app draws over this one, so an
@@ -65,5 +67,19 @@ class MainActivity : ComponentActivity() {
     override fun onUserInteraction() {
         super.onUserInteraction()
         app.interaction()
+    }
+
+    /**
+     * Every touch's time goes into the entropy mixed into new keys, as every
+     * key press does on the stick: the time only, never where the finger
+     * was, so nothing about what was typed is kept.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP,
+            -> app.backend.addTiming(SystemClock.elapsedRealtimeNanos())
+        }
+        return super.dispatchTouchEvent(ev)
     }
 }

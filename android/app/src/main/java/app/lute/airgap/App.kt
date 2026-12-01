@@ -83,7 +83,9 @@ class App(
             busy = null
             result.fold(then) { e ->
                 when {
-                    backend.isLocked(e) -> lockedOut("Locked after a period of inactivity.")
+                    // Already at Unlock, the reason given there stands
+                    // (the app was left, say).
+                    backend.isLocked(e) -> if (screen !is Screen.Unlock) lockedOut("Locked after a period of inactivity.")
                     onError != null -> onError(e)
                     else -> message = e.text()
                 }

@@ -3,6 +3,9 @@ package app.lute.airgap
 import app.lute.airgap.ui.review as sampleReview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -22,6 +25,8 @@ private class FakeBackend : Backend {
     val reviewed = mutableListOf<String>()
     val discarded = mutableListOf<String>()
     var nextReview = sampleReview(txns = 2)
+    /** Runs inside changePassphrase, as if during its key derivation. */
+    var duringChange: (() -> Unit)? = null
 
     private fun live() {
         if (!open || expired) {
@@ -59,7 +64,10 @@ private class FakeBackend : Backend {
     override fun accounts(): List<Account> { live(); return listOf(Account("A".repeat(58), "algo25", "Ed25519", "Spending")) }
     override fun rename(addr: String, name: String) = live()
     override fun delete(addr: String, passphrase: String) = live()
-    override fun changePassphrase(current: String, next: String) = live()
+    override fun changePassphrase(current: String, next: String) {
+        duringChange?.invoke()
+        live()
+    }
     override fun exportAccounts(): ByteArray { live(); return ByteArray(1) }
     override fun newKey(type: String): NewKey { live(); return NewKey(List(25) { "word$it" }, "ADDR", "Ed25519", listOf(3, 11, 20)) }
     override fun checkQuiz(answers: List<String>) {
@@ -91,21 +99,17 @@ private class FakeBackend : Backend {
 class AppTest {
     private val backend = FakeBackend()
     private val settings = object : App.Settings { override var autoLockSeconds = 300L }
-    private val app = App(backend, { JSONObject().put("airplaneMode", backend.airgapOk).toString() }, CoroutineScope(Dispatchers.Unconfined), settings)
+    private val job = SupervisorJob()
+    private val app = App(backend, { JSONObject().put("airplaneMode", backend.airgapOk).toString() }, CoroutineScope(job + Dispatchers.Unconfined), settings)
 
-    /** Waits for the call App.run started to finish. */
-    private fun settle() {
-        val until = System.currentTimeMillis() + 5_000
-        while (app.busy != null && System.currentTimeMillis() < until) Thread.sleep(5)
-        Thread.sleep(20)
+    /** Waits for every call App.run started, result handling included. */
+    private fun settle() = runBlocking {
+        withTimeout(5_000) { job.children.forEach { it.join() } }
     }
 
     private fun unlocked() {
         app.unlock("right passphrase")
         settle()
-        // busy clears just before the result is handled, so wait for it.
-        val until = System.currentTimeMillis() + 5_000
-        while (app.screen != Screen.Home && System.currentTimeMillis() < until) Thread.sleep(5)
         assertEquals(Screen.Home, app.screen)
     }
 
@@ -142,6 +146,14 @@ class AppTest {
         backend.expired = true
         app.poll()
         assertTrue(app.screen is Screen.Unlock)
+    }
+
+    @Test fun leavingDuringACallKeepsTheReasonForLocking() {
+        unlocked()
+        backend.duringChange = { app.lock("Locked because Lute Airgap was left.") }
+        app.changePassphrase("right passphrase", "another passphrase")
+        settle()
+        assertEquals("Locked because Lute Airgap was left.", (app.screen as Screen.Unlock).note)
     }
 
     @Test fun aCallFindingKeysLockedGoesToUnlock() {

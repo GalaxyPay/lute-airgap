@@ -24,5 +24,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Argon2id runs here and the process ends after each use, so its
+             memory is returned to Android (see Kdf.kt). -->
+        <service
+            android:name=".KdfService"
+            android:exported="false"
+            android:process=":kdf" />
     </application>
 </manifest>

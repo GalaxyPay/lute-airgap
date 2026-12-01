@@ -1,5 +1,6 @@
 package app.lute.airgap
 
+import app.lute.airgap.mobile.KeyDeriver
 import app.lute.airgap.mobile.Mobile
 import app.lute.airgap.mobile.QRDecoder
 import app.lute.airgap.mobile.Signer
@@ -69,9 +70,12 @@ interface QrSink {
     fun payload(): ByteArray
 }
 
-/** The Go core, built into libs/signer.aar. */
-class GoBackend(dataDir: File, kdfMiB: Long) : Backend {
-    private val signer: Signer = Mobile.newSigner(dataDir.path, kdfMiB)
+/**
+ * The Go core, built into libs/signer.aar. Passphrases are checked through
+ * [deriver] when given, else in this process.
+ */
+class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Backend {
+    private val signer: Signer = Mobile.newSigner(dataDir.path, kdfMiB).also { it.setKeyDeriver(deriver) }
 
     override fun version(): String = Mobile.version()
     override fun releaseKeys(): String = Mobile.releaseKeys()
