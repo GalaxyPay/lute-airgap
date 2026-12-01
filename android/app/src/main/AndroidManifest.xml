@@ -4,11 +4,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Only to see whether the phone is on a network (Facts.kt); it gives
+         no network use, which needs INTERNET. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Self-update (Update.kt): installs a signed update over this app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
 
-    <!-- To find Android's airplane mode settings (Lockdown.kt). -->
+    <!-- To find Android's network settings (Lockdown.kt). -->
     <queries>
         <intent>
             <action android:name="android.settings.AIRPLANE_MODE_SETTINGS" />

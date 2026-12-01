@@ -46,6 +46,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.lute.airgap.AUTO_LOCKS
@@ -61,6 +64,20 @@ import kotlinx.coroutines.delay
 import java.security.MessageDigest
 
 /** The whole app: the current screen, a busy overlay and messages. */
+/**
+ * Opens the network settings when the phone is not offline: airplane mode
+ * off, or a network connected (Wi-Fi turned back on in airplane mode, say).
+ */
+@Composable
+private fun NetworkButton(app: App) {
+    val label = when {
+        !app.airplaneOn -> "Turn on airplane mode"
+        app.connected -> "Turn off Wi-Fi and mobile data"
+        else -> return
+    }
+    Button(onClick = { app.device.openNetworkSettings() }) { Text(label) }
+}
+
 /** On every screen of the dev build, which takes any passphrase. */
 @Composable
 private fun DevBanner() {
@@ -81,6 +98,15 @@ fun AppRoot(app: App) {
         }
     }
     BackHandler(enabled = back(app.screen) != null) { back(app.screen)?.let { it(app) } }
+    // The screen stays on while the keys are open, so the app's auto-lock
+    // decides when they lock: turning the screen off locks them, and the
+    // phone's own screen timeout cannot be changed in tier 2.
+    val view = LocalView.current
+    val keysOpen = app.screen.needsKeys
+    DisposableEffect(keysOpen) {
+        view.keepScreenOn = keysOpen
+        onDispose { view.keepScreenOn = false }
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
           if (app.backend.devBuild()) DevBanner()
@@ -99,6 +125,8 @@ fun AppRoot(app: App) {
                 is Screen.AccountDetail -> AccountDetail(app, s.account)
                 is Screen.Rename -> NameEntry(app, "Rename", s.account.name) { app.rename(s.account, it) }
                 is Screen.Delete -> DeleteAccount(app, s.account)
+                is Screen.PhrasePassphrase -> PhrasePassphrase(app, s.account)
+                is Screen.Phrase -> ShownPhrase(app, s.account, s.words)
                 Screen.Export -> Export(app)
                 Screen.Scan -> Scan(app)
                 is Screen.Reviewing -> ReviewContent(s.review, onSign = { app.sign(s.review) }, onReject = { app.reject(s.review) })
@@ -134,6 +162,8 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.RestoreConfirm -> { a -> a.go(Screen.RestoreWords(s.type)) }
     is Screen.Rename -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
+    is Screen.PhrasePassphrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
+    is Screen.Phrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Reviewing -> { a -> a.reject(s.review) }
     Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
     Screen.Release -> { a -> a.backToStatus() }
@@ -277,9 +307,7 @@ private fun Unlock(app: App, note: String?) {
         // Offered here as well as on the status screen: a phone whose
         // lockdown keeps the keys locked must still be releasable.
         extra = {
-            if (!app.airplaneOn) {
-                Button(onClick = { app.device.openAirplaneSettings() }) { Text("Turn on airplane mode") }
-            }
+            NetworkButton(app)
             if (app.device.owner) {
                 TextButton(onClick = { app.go(Screen.Release) }) { Text("Release this phone") }
             }
@@ -346,8 +374,12 @@ private fun ChooseType(app: App, restoring: Boolean) = Page(if (restoring) "Rest
     }
 }
 
+/**
+ * Words in numbered columns. With [onTap], each word can be tapped (to
+ * retype it); [editing] marks the one being retyped.
+ */
 @Composable
-private fun WordGrid(words: List<String>, count: Int) {
+private fun WordGrid(words: List<String>, count: Int, editing: Int? = null, onTap: ((Int) -> Unit)? = null) {
     val rows = (count + 2) / 3
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (r in 0 until rows) {
@@ -355,10 +387,14 @@ private fun WordGrid(words: List<String>, count: Int) {
                 for (c in 0 until 3) {
                     val i = c * rows + r
                     if (i < count) {
+                        val tappable = onTap != null && i < words.size
                         Text(
-                            "${(i + 1).toString().padStart(2)} ${words.getOrElse(i) { "______" }}",
+                            "${(i + 1).toString().padStart(2)} ${if (i == editing) "______" else words.getOrElse(i) { "______" }}",
                             fontFamily = Mono,
-                            modifier = Modifier.weight(1f),
+                            color = if (i == editing) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                            modifier = Modifier.weight(1f).then(
+                                if (tappable) Modifier.clickable { onTap!!(i) }.testTag("word-$i") else Modifier,
+                            ),
                         )
                     } else {
                         Spacer(Modifier.weight(1f))
@@ -385,7 +421,8 @@ private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", { app.dis
 
 /**
  * Collects words on the in-app keyboard, one per label, with suggestions
- * from the core's word list.
+ * from the core's word list. Backspace only edits the word being typed; to
+ * fix an earlier word, tap it in the grid and type it again.
  */
 @Composable
 private fun WordsEntry(
@@ -399,9 +436,14 @@ private fun WordsEntry(
 ) {
     val words = remember(title) { mutableStateListOf<String>() }
     var typed by remember(title) { mutableStateOf("") }
+    // The earlier word being retyped, if one was tapped.
+    var editing by remember(title) { mutableStateOf<Int?>(null) }
+    val current = editing ?: words.size
     val suggestions = if (typed.isEmpty()) emptyList() else app.backend.suggest(typed, 6)
     fun accept(w: String) {
-        if (words.size < labels.size) words.add(w)
+        val e = editing
+        if (e != null) words[e] = w else if (words.size < labels.size) words.add(w)
+        editing = null
         typed = ""
     }
     KeyboardPage(
@@ -411,32 +453,46 @@ private fun WordsEntry(
                 onChar = { c ->
                     when {
                         c == ' ' -> app.backend.complete(typed).takeIf { it.isNotEmpty() }?.let(::accept)
-                        words.size < labels.size && typed.length < 12 -> typed += c
+                        current < labels.size && typed.length < 12 -> typed += c
                     }
                 },
-                onBackspace = {
-                    if (typed.isNotEmpty()) typed = typed.dropLast(1)
-                    else if (words.isNotEmpty()) typed = words.removeAt(words.size - 1)
-                },
+                onBackspace = { if (typed.isNotEmpty()) typed = typed.dropLast(1) },
                 onDone = {
-                    if (words.size == labels.size) onDone(words.toList())
+                    if (editing == null && words.size == labels.size) onDone(words.toList())
                     else app.backend.complete(typed).takeIf { it.isNotEmpty() }?.let(::accept)
                 },
                 onTiming = { app.backend.addTiming(it) },
                 lettersOnly = true,
-                doneLabel = if (words.size == labels.size) "Continue" else "Next",
+                doneLabel = if (editing == null && words.size == labels.size) "Continue" else "Next",
             )
         },
     ) {
         Text(intro)
-        if (showGrid) WordGrid(words, labels.size) else labels.forEachIndexed { i, l ->
-            Text("$l: ${words.getOrElse(i) { "" }}", fontFamily = Mono)
+        val retype = { i: Int ->
+            editing = i
+            typed = ""
         }
-        if (words.size < labels.size) {
-            EntryField(labels[words.size], typed, masked = false)
-            WordInput(typed, suggestions, onPick = ::accept)
+        if (showGrid) {
+            WordGrid(words, labels.size, editing, onTap = retype)
         } else {
-            Text("All words entered.", color = MaterialTheme.colorScheme.primary)
+            labels.forEachIndexed { i, l ->
+                Text(
+                    "$l: ${if (i == editing) "" else words.getOrElse(i) { "" }}",
+                    fontFamily = Mono,
+                    modifier = if (i < words.size) Modifier.clickable { retype(i) }.testTag("word-$i") else Modifier,
+                )
+            }
+        }
+        if (current < labels.size) {
+            EntryField(labels[current], typed, masked = false)
+            WordInput(typed, suggestions, onPick = ::accept)
+            if (editing != null) {
+                TextButton(onClick = { editing = null; typed = "" }) { Text("Keep \"${words[current]}\"") }
+            } else if (words.isNotEmpty()) {
+                Text("To fix a word, tap it.", style = MaterialTheme.typography.bodySmall)
+            }
+        } else {
+            Text("All words entered. To fix a word, tap it.", color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -501,10 +557,35 @@ private fun AccountDetail(app: App, account: Account) = Page(account.name, { app
     Text("Address", style = MaterialTheme.typography.labelMedium)
     Text(account.addr, fontFamily = Mono)
     OutlinedButton(onClick = { app.go(Screen.Rename(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Rename") }
+    OutlinedButton(onClick = { app.go(Screen.PhrasePassphrase(account)) }, modifier = Modifier.fillMaxWidth()) {
+        Text("Show recovery phrase")
+    }
     OutlinedButton(onClick = { app.go(Screen.Delete(account)) }, modifier = Modifier.fillMaxWidth()) {
         Text("Delete from this phone", color = WarningRed)
     }
 }
+
+@Composable
+private fun PhrasePassphrase(app: App, account: Account) {
+    PassphrasePage(
+        app, "Show recovery phrase",
+        "Anyone who sees these words controls \"${account.name}\". Make sure no one is watching, then type your passphrase.",
+        "Passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Show",
+        resetKey = app.rejections,
+    ) { app.showPhrase(account, it) }
+}
+
+@Composable
+private fun ShownPhrase(app: App, account: Account, words: List<String>) =
+    Page("Recovery phrase", { app.go(Screen.AccountDetail(account)) }) {
+        Text("\"${account.name}\", ${account.typeLabel}.", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Write these 25 words on paper, in order, with their numbers, and the account type. Do not photograph them or type them into an online device.",
+            color = CautionAmber,
+        )
+        WordGrid(words, words.size)
+        Button(onClick = { app.go(Screen.AccountDetail(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+    }
 
 @Composable
 private fun DeleteAccount(app: App, account: Account) {
@@ -552,7 +633,7 @@ private fun SettingsScreen(app: App) {
     val settingsChoice = remember { mutableStateOf<Long?>(null) }
     Page("Settings", { app.go(Screen.Home) }) {
         Text("Lock after", style = MaterialTheme.typography.titleMedium)
-        Text("The keys lock after this long without a touch, and always when the app is left.", style = MaterialTheme.typography.bodySmall)
+        Text("The keys lock after this long without a touch, and always when the app is left or the screen is turned off. The screen stays on until then.", style = MaterialTheme.typography.bodySmall)
         val current = settingsChoice.value ?: app.autoLockSeconds()
         AUTO_LOCKS.forEach { (seconds, label) ->
             Row(
@@ -560,6 +641,17 @@ private fun SettingsScreen(app: App) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RadioButton(selected = current == seconds, onClick = { app.setAutoLock(seconds); settingsChoice.value = seconds })
+                Text(label)
+            }
+        }
+        HorizontalDivider()
+        Text("Theme", style = MaterialTheme.typography.titleMedium)
+        THEMES.forEach { (value, label) ->
+            Row(
+                Modifier.fillMaxWidth().clickable { app.chooseTheme(value) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = app.theme == value, onClick = { app.chooseTheme(value) })
                 Text(label)
             }
         }

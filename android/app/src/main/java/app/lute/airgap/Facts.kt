@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.net.ConnectivityManager
 import android.nfc.NfcAdapter
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
@@ -23,6 +24,7 @@ object Facts {
         val dpm = context.getSystemService(DevicePolicyManager::class.java)
         return JSONObject()
             .put("socketOpened", socketOpens())
+            .put("networkConnected", connected(context))
             .put("airplaneMode", global(context, Settings.Global.AIRPLANE_MODE_ON))
             // Both settings say more than on or off; see the values below.
             .put("wifiOn", setting(context, Settings.Global.WIFI_ON) in WIFI_RADIO_ON)
@@ -35,6 +37,10 @@ object Facts {
             .put("restrictions", JSONArray(AndroidDevice.restrictions(context)))
             .toString()
     }
+
+    /** Whether the phone is on any network, which other apps could use. */
+    private fun connected(context: Context): Boolean =
+        context.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
 
     private fun setting(context: Context, name: String) = Settings.Global.getInt(context.contentResolver, name, 0)
 

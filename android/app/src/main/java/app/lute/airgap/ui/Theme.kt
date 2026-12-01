@@ -16,7 +16,15 @@ val WarningRed = Color(0xFFD32F2F)
 /** Amber for cautions, in either theme. */
 val CautionAmber = Color(0xFFB26A00)
 
+/** Theme choices for Settings: the stored value, and its label. */
+val THEMES = listOf("system" to "Same as the phone", "light" to "Light", "dark" to "Dark")
+
 @Composable
-fun AirgapTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(), content = content)
+fun AirgapTheme(theme: String = "system", content: @Composable () -> Unit) {
+    val dark = when (theme) {
+        "light" -> false
+        "dark" -> true
+        else -> isSystemInDarkTheme()
+    }
+    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme(), content = content)
 }

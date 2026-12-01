@@ -42,11 +42,15 @@ interface Device {
     /** Whether airplane mode is on. */
     val airplaneMode: Boolean
 
+    /** Whether the phone is on any network. */
+    val connected: Boolean
+
     /**
-     * Opens Android's airplane mode settings. Lock-task mode hides quick
-     * settings, so in tier 2 this is the only way to turn it on.
+     * Opens Android's network settings, with airplane mode, Wi-Fi and
+     * mobile data. Lock-task mode hides quick settings, so in tier 2 this
+     * is the only way to change them.
      */
-    fun openAirplaneSettings()
+    fun openNetworkSettings()
 
     /**
      * Before [picker] opens to choose an update on a USB stick. In tier 2
@@ -67,7 +71,8 @@ object NoDevice : Device {
     override fun lockDown() {}
     override fun release() {}
     override val airplaneMode = true
-    override fun openAirplaneSettings() {}
+    override val connected = false
+    override fun openNetworkSettings() {}
 }
 
 /**
@@ -82,7 +87,10 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
     override val airplaneMode
         get() = Settings.Global.getInt(activity.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
 
-    override fun openAirplaneSettings() {
+    override val connected
+        get() = activity.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
+
+    override fun openNetworkSettings() {
         val intent = Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
         // In tier 2, Settings may run in lock-task mode until the app is
         // back in front, when lockDown takes it out again.
@@ -112,12 +120,12 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
         dpm.setPermittedAccessibilityServices(admin, emptyList())
         dpm.setPermittedInputMethods(admin, emptyList())
         dpm.setScreenCaptureDisabled(admin, true)
-        // Also takes back Settings, if openAirplaneSettings let it in.
+        // Also takes back Settings, if openNetworkSettings let it in.
         dpm.setLockTaskPackages(admin, listOfNotNull(pkg, reading).toTypedArray())
         if (Build.VERSION.SDK_INT >= 28) {
             // The power menu, to switch off, and the phone's own screen lock.
             // Quick settings stay hidden in lock-task mode whatever is
-            // allowed here (tried on a phone), hence openAirplaneSettings.
+            // allowed here (tried on a phone), hence openNetworkSettings.
             dpm.setLockTaskFeatures(
                 admin,
                 DevicePolicyManager.LOCK_TASK_FEATURE_GLOBAL_ACTIONS or DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD,

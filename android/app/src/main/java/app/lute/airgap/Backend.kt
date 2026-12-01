@@ -37,6 +37,8 @@ interface Backend {
     fun delete(addr: String, passphrase: String)
     /** Throws unless [passphrase] is the current one. */
     fun checkPassphrase(passphrase: String)
+    /** An account's 25 recovery words, once the passphrase is typed again. */
+    fun recoveryPhrase(addr: String, passphrase: String): List<String>
     fun changePassphrase(current: String, next: String)
     fun exportAccounts(): ByteArray
 
@@ -110,6 +112,8 @@ class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Back
     override fun rename(addr: String, name: String) = signer.rename(addr, name)
     override fun delete(addr: String, passphrase: String) = signer.delete(addr, passphrase)
     override fun checkPassphrase(passphrase: String) = signer.checkPassphrase(passphrase)
+    override fun recoveryPhrase(addr: String, passphrase: String) =
+        JSONArray(signer.recoveryPhrase(addr, passphrase)).let { a -> (0 until a.length()).map { a.getString(it) } }
     override fun changePassphrase(current: String, next: String) = signer.changePassphrase(current, next)
     override fun exportAccounts(): ByteArray = signer.exportAccounts()
 

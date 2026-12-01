@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -32,6 +34,11 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) = app.airgapChanged()
     }
 
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = runOnUiThread { app.airgapChanged() }
+        override fun onLost(network: Network) = runOnUiThread { app.airgapChanged() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // No screenshots, screen recording or app-switcher thumbnails.
@@ -39,13 +46,16 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val settings = object : App.Settings {
             override var autoLockSeconds: Long
-                get() = prefs.getLong("autoLock", AUTO_LOCKS.first().first)
+                get() = prefs.getLong("autoLock", DEFAULT_AUTO_LOCK)
                 set(v) = prefs.edit().putLong("autoLock", v).apply()
+            override var theme: String
+                get() = prefs.getString("theme", "system") ?: "system"
+                set(v) = prefs.edit().putString("theme", v).apply()
         }
         val backend = GoBackend(File(filesDir, "keys").apply { mkdirs() }, KDF_MIB, RemoteKeyDeriver(applicationContext))
         device = AndroidDevice(this, backend.policyRestrictions())
         app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings, device)
-        setContent { AirgapTheme { AppRoot(app) } }
+        setContent { AirgapTheme(app.theme) { AppRoot(app) } }
         InstallEvents.listener = { text -> runOnUiThread { app.message = text } }
         // Touches are ignored while another app draws over this one, so an
         // overlay cannot trick the user into sliding to sign.
@@ -57,6 +67,9 @@ class MainActivity : ComponentActivity() {
         ContextCompat.registerReceiver(
             this, radios, IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        // Any network coming or going: Wi-Fi turned on in airplane mode,
+        // say. Called off the main thread.
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networks)
         app.airgapChanged()
     }
 
@@ -74,6 +87,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         unregisterReceiver(radios)
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         // Leaving the app locks the keys, whatever the auto-lock.
         app.lock("Locked because Lute Airgap was left.")
         super.onStop()

@@ -92,6 +92,12 @@ private class FakeBackend : Backend {
         if (String(data) != "signed update") throw Exception("This update is not signed by a Lute Airgap release key.")
         return UpdateInfo("9.9.9", "ABCD", byteArrayOf(1, 2, 3))
     }
+    override fun recoveryPhrase(addr: String, passphrase: String): List<String> {
+        live()
+        if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
+        return List(25) { "word$it" }
+    }
+
     // Works with the keys locked, as the core's does.
     override fun checkPassphrase(passphrase: String) {
         if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
@@ -108,7 +114,10 @@ private class FakeBackend : Backend {
 @RunWith(RobolectricTestRunner::class)
 class AppTest {
     private val backend = FakeBackend()
-    private val settings = object : App.Settings { override var autoLockSeconds = 300L }
+    private val settings = object : App.Settings {
+        override var autoLockSeconds = 300L
+        override var theme = "system"
+    }
     private val job = SupervisorJob()
     private val app = App(backend, { JSONObject().put("airplaneMode", backend.airgapOk).toString() }, CoroutineScope(job + Dispatchers.Unconfined), settings)
 
@@ -165,7 +174,8 @@ class AppTest {
             override fun lockDown() {}
             override fun release() { released++ }
             override val airplaneMode = true
-            override fun openAirplaneSettings() {}
+            override val connected = false
+            override fun openNetworkSettings() {}
         }
         val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
         // From Unlock, keys locked: a lockdown gone wrong must not trap the phone.
@@ -188,7 +198,8 @@ class AppTest {
         override fun lockDown() {}
         override fun release() {}
         override val airplaneMode = true
-        override fun openAirplaneSettings() {}
+        override val connected = false
+        override fun openNetworkSettings() {}
         override fun endReadingStick() { reading-- }
         override fun install(apk: ByteArray) { installed += apk }
     }
@@ -221,6 +232,32 @@ class AppTest {
         settle()
         assertEquals(-2, device.reading)
         assertTrue(device.installed.isEmpty())
+    }
+
+    @Test fun theRecoveryPhraseNeedsThePassphraseAgain() {
+        unlocked()
+        val account = app.accounts.firstOrNull() ?: Account("ADDR", "algo25", "Ed25519", "Savings")
+        app.go(Screen.PhrasePassphrase(account))
+        app.showPhrase(account, "wrong passphrase")
+        settle()
+        assertTrue(app.screen is Screen.PhrasePassphrase)
+        app.showPhrase(account, "right passphrase")
+        settle()
+        assertEquals(25, (app.screen as Screen.Phrase).words.size)
+    }
+
+    @Test fun anAutoLockNoLongerOfferedCountsAsTheDefault() {
+        settings.autoLockSeconds = 0
+        assertEquals(DEFAULT_AUTO_LOCK, app.autoLockSeconds())
+        settings.autoLockSeconds = 120
+        assertEquals(120L, app.autoLockSeconds())
+    }
+
+    @Test fun theThemeIsRemembered() {
+        assertEquals("system", app.theme)
+        app.chooseTheme("dark")
+        assertEquals("dark", app.theme)
+        assertEquals("dark", settings.theme)
     }
 
     @Test fun leavingDuringACallKeepsTheReasonForLocking() {

@@ -27,6 +27,8 @@ sealed interface Screen {
     data class AccountDetail(val account: Account) : Screen
     data class Rename(val account: Account) : Screen
     data class Delete(val account: Account) : Screen
+    data class PhrasePassphrase(val account: Account) : Screen
+    class Phrase(val account: Account, val words: List<String>) : Screen
     data object Export : Screen
     data object Scan : Screen
     data class Reviewing(val review: Review) : Screen
@@ -42,8 +44,15 @@ sealed interface Screen {
     class UpdateReady(val update: UpdateInfo) : Screen { override val needsKeys = false }
 }
 
-/** Choices for the auto-lock, in seconds; 0 never locks by time. */
-val AUTO_LOCKS = listOf(300L to "5 minutes", 600L to "10 minutes", 1800L to "30 minutes", 0L to "Off")
+/**
+ * Choices for the auto-lock, in seconds. Shorter than the stick's, and
+ * never off: a phone is carried about, and its screen stays on while the
+ * keys are open.
+ */
+val AUTO_LOCKS = listOf(120L to "2 minutes", 300L to "5 minutes", 600L to "10 minutes")
+
+/** The auto-lock until another is chosen, and for one no longer offered. */
+const val DEFAULT_AUTO_LOCK = 300L
 
 /**
  * The app's state, and every call into the core. Calls run off the main
@@ -59,6 +68,8 @@ class App(
 ) {
     interface Settings {
         var autoLockSeconds: Long
+        /** "system", "light" or "dark". */
+        var theme: String
     }
 
     var screen by mutableStateOf<Screen>(if (backend.hasKeystore()) Screen.Unlock() else Screen.Welcome)
@@ -118,7 +129,7 @@ class App(
     ) { opened() }
 
     private fun opened() {
-        backend.setAutoLock(settings.autoLockSeconds)
+        backend.setAutoLock(autoLockSeconds())
         accounts = backend.accounts()
         screen = Screen.Home
     }
@@ -153,8 +164,13 @@ class App(
     var airplaneOn by mutableStateOf(device.airplaneMode)
         private set
 
+    /** Whether the phone is on a network, as of the last airgapChanged. */
+    var connected by mutableStateOf(device.connected)
+        private set
+
     fun airgapChanged() {
         airplaneOn = device.airplaneMode
+        connected = device.connected
         if (!screen.needsKeys) return
         scope.launch {
             val error = withContext(Dispatchers.Default) { runCatching { backend.checkAirgap(facts()) }.exceptionOrNull() }
@@ -291,7 +307,24 @@ class App(
         message = e.text()
     }
 
-    fun autoLockSeconds() = settings.autoLockSeconds
+    /** The chosen auto-lock; a choice no longer offered counts as the default. */
+    fun autoLockSeconds() = settings.autoLockSeconds.takeIf { s -> AUTO_LOCKS.any { it.first == s } } ?: DEFAULT_AUTO_LOCK
+
+    /** "system", "light" or "dark"; the app's colors follow it. */
+    var theme by mutableStateOf(settings.theme)
+        private set
+
+    fun chooseTheme(value: String) {
+        settings.theme = value
+        theme = value
+    }
+
+    /** Shows an account's recovery phrase, once the passphrase is typed again. */
+    fun showPhrase(account: Account, passphrase: String) = run(
+        "Checking the passphrase",
+        { backend.recoveryPhrase(account.addr, passphrase) },
+        onError = { e -> refused(e) },
+    ) { screen = Screen.Phrase(account, it) }
 
     fun setAutoLock(seconds: Long) {
         settings.autoLockSeconds = seconds
