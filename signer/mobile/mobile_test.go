@@ -79,9 +79,9 @@ func TestPolicy(t *testing.T) {
 		{"socket", facts(FactsJSON{AirplaneMode: true, SocketOpened: true}), false, false},
 		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []string{"com.evil/.Tapper"}}), false, false},
 		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true, DebuggingEnabled: true}), true, false},
-		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions}), true, true},
-		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions[1:]}), true, false},
-		{"owner, not pinned", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, Restrictions: requiredRestrictions}), true, false},
+		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
+		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()[1:]}), true, false},
+		{"owner, not pinned", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, Restrictions: requiredRestrictions()}), true, false},
 		{"unreadable", "{", false, false},
 		{"empty", "", false, false},
 	}
@@ -522,5 +522,19 @@ func TestNoLockHeldWhileDeriving(t *testing.T) {
 	}
 	if err := s.Delete("NOSUCHADDRESS", pass); !IsLocked(err) {
 		t.Fatalf("Delete after a relock: %v", err)
+	}
+}
+
+func TestCheckPassphrase(t *testing.T) {
+	s, _ := newTestSigner(t)
+	if err := s.CheckPassphrase(pass); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckPassphrase("wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
+		t.Fatalf("wrong passphrase: %v", err)
+	}
+	s.Lock()
+	if err := s.CheckPassphrase(pass); !IsLocked(err) {
+		t.Fatalf("locked: %v", err)
 	}
 }

@@ -153,7 +153,16 @@ func (s *Signer) deriver() keystore.Derive {
 func (s *Signer) HasKeystore() bool { return keystore.Exists(s.dir) }
 
 // PassphraseProblem says what is wrong with a new passphrase, or "".
-func PassphraseProblem(passphrase string) string { return keystore.PassphraseProblem(passphrase) }
+func PassphraseProblem(passphrase string) string {
+	if dev && passphrase != "" {
+		return ""
+	}
+	return keystore.PassphraseProblem(passphrase)
+}
+
+// DevBuild is true for the dev build, which accepts any passphrase: the app
+// says so on every screen.
+func DevBuild() bool { return dev }
 
 // AddTiming feeds the time of a touch, in nanoseconds from any monotonic
 // clock, into the entropy mixed into new keys.
@@ -184,7 +193,7 @@ func (s *Signer) Setup(passphrase, facts string) error {
 	if err := requireAirgap(facts); err != nil {
 		return err
 	}
-	if p := keystore.PassphraseProblem(passphrase); p != "" {
+	if p := PassphraseProblem(passphrase); p != "" {
 		return errors.New(p)
 	}
 	ks, err := keystore.CreateWith(s.dir, passphrase, s.kdf, s.deriver())
@@ -349,6 +358,13 @@ func (s *Signer) Delete(addr, passphrase string) error {
 	return ks.Remove(addr)
 }
 
+// CheckPassphrase returns nil if passphrase is the current one, before an
+// action that needs it typed again (releasing a locked-down phone).
+func (s *Signer) CheckPassphrase(passphrase string) error {
+	_, err := s.checkPassphrase(passphrase)
+	return err
+}
+
 // checkPassphrase checks the current passphrase without holding mu through
 // the derivation: it can take seconds, and the app's KeyDeriver needs the
 // main thread, which may be waiting on mu (to lock, say). It returns the
@@ -386,7 +402,7 @@ func (s *Signer) ChangePassphrase(current, next string) error {
 	if err != nil {
 		return err
 	}
-	if p := keystore.PassphraseProblem(next); p != "" {
+	if p := PassphraseProblem(next); p != "" {
 		return errors.New(p)
 	}
 	// Derived without mu held, as in checkPassphrase.

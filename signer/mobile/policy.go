@@ -53,22 +53,32 @@ type PolicyJSON struct {
 // them at every start. Two are lifted only while an update is installed:
 // no_physical_media while the file is read from the stick, and
 // no_install_apps, which also binds the device owner, while it installs.
-// DISALLOW_AIRPLANE_MODE is not required: it exists only from Android 9, and
-// airplane mode is checked on every use of the keys regardless.
-var requiredRestrictions = []string{
-	"no_config_wifi",
-	"no_config_bluetooth",
-	"no_config_mobile_networks",
-	"no_install_apps",
-	"no_usb_file_transfer",
-	"no_physical_media",
-	"no_debugging_features",
+// no_airplane_mode is set too where Android has it (9 and later), once
+// airplane mode is on, but is not required: airplane mode is checked on
+// every use of the keys regardless. Factory reset is never restricted: the
+// owner of the phone must always be able to wipe it.
+func requiredRestrictions() []string {
+	r := []string{
+		"no_config_wifi",
+		"no_config_bluetooth",
+		"no_config_mobile_networks",
+		"no_install_apps",
+		"no_install_unknown_sources",
+		"no_add_user",
+		"no_usb_file_transfer",
+		"no_physical_media",
+	}
+	// The dev build keeps adb, to install and inspect it.
+	if !dev {
+		r = append(r, "no_debugging_features")
+	}
+	return r
 }
 
 // PolicyRestrictions returns requiredRestrictions as a JSON array, for the
 // app to apply.
 func PolicyRestrictions() string {
-	s, _ := marshal(requiredRestrictions)
+	s, _ := marshal(requiredRestrictions())
 	return s
 }
 
@@ -112,7 +122,7 @@ func evaluate(f FactsJSON) PolicyJSON {
 			have[r] = true
 		}
 		var missing []string
-		for _, r := range requiredRestrictions {
+		for _, r := range requiredRestrictions() {
 			if !have[r] {
 				missing = append(missing, r)
 			}
