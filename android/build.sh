@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Android app's parts in the Android build container.
 #
+#   ./build.sh app            the app, android/app/out/lute-airgap-<version>.apk
+#   ./build.sh app-test       the app's UI tests, on the JVM with Robolectric
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
 #   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
 #   ./build.sh spike-update   a newer spike app, packed and signed as an update:
@@ -81,7 +83,31 @@ spike() {
 	cp "$here/spike/build/outputs/apk/debug/spike-debug.apk" "$here/spike/out/lute-airgap-spike-$version.apk"
 }
 
+# versioncode 1.2.3 -> 10203: Android needs it to rise with every release.
+versioncode() {
+	local IFS=.
+	# shellcheck disable=SC2086
+	set -- $1
+	echo $((${1:-0} * 10000 + ${2:-0} * 100 + ${3:-0}))
+}
+
 case "$mode" in
+app)
+	version=${VERSION:-$(cat "$repo/signer/VERSION")}
+	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
+	# shellcheck disable=SC2086
+	aar "$version" "$(keys_from $keyfiles)"
+	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug \
+		-PversionName="$version" -PversionCode="$(versioncode "$version")"
+	mkdir -p "$here/app/out"
+	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-$version.apk"
+	echo "android/app/out/lute-airgap-$version.apk"
+	;;
+app-test)
+	[ -f "$here/app/libs/signer.aar" ] || aar dev ""
+	run -w /repo/android/app -- gradle --no-daemon -q testDebugUnitTest
+	echo "app tests passed"
+	;;
 aar)
 	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
 	# shellcheck disable=SC2086
@@ -105,7 +131,7 @@ shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [aar|spike|spike-update|shell]" >&2
+	echo "usage: $0 [app|app-test|aar|spike|spike-update|shell]" >&2
 	exit 2
 	;;
 esac

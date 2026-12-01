@@ -1,0 +1,609 @@
+package app.lute.airgap.ui
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import app.lute.airgap.AUTO_LOCKS
+import app.lute.airgap.Account
+import app.lute.airgap.App
+import app.lute.airgap.Level
+import app.lute.airgap.NewKey
+import app.lute.airgap.Policy
+import app.lute.airgap.Screen
+import kotlinx.coroutines.delay
+import java.security.MessageDigest
+
+/** The whole app: the current screen, a busy overlay and messages. */
+@Composable
+fun AppRoot(app: App) {
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            app.poll()
+        }
+    }
+    BackHandler(enabled = back(app.screen) != null) { back(app.screen)?.let { it(app) } }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            when (val s = app.screen) {
+                Screen.Welcome -> Welcome(app)
+                Screen.NewPassphrase -> NewPassphrase(app)
+                is Screen.Unlock -> Unlock(app, s.note)
+                Screen.Home -> Home(app)
+                is Screen.ChooseType -> ChooseType(app, s.restoring)
+                is Screen.ShowWords -> ShowWords(app, s.key)
+                is Screen.Quiz -> Quiz(app, s.key)
+                is Screen.NameNewKey -> NameEntry(app, "Name the account", "") { app.saveNewKey(s.key, s.answers, it) }
+                is Screen.RestoreWords -> RestoreWords(app, s.type)
+                is Screen.RestoreConfirm -> RestoreConfirm(app, s.type, s.words, s.preview)
+                is Screen.AccountDetail -> AccountDetail(app, s.account)
+                is Screen.Rename -> NameEntry(app, "Rename", s.account.name) { app.rename(s.account, it) }
+                is Screen.Delete -> DeleteAccount(app, s.account)
+                Screen.Export -> Export(app)
+                Screen.Scan -> Scan(app)
+                is Screen.Reviewing -> ReviewContent(s.review, onSign = { app.sign(s.review) }, onReject = { app.reject(s.review) })
+                is Screen.Signed -> Signed(app, s.bytes, s.count)
+                Screen.Settings -> SettingsScreen(app)
+                Screen.ChangePassphrase -> ChangePassphrase(app)
+                Screen.Status -> Status(app)
+            }
+            app.busy?.let { Busy(it) }
+        }
+    }
+    app.message?.let { text ->
+        AlertDialog(
+            onDismissRequest = { app.message = null },
+            confirmButton = { TextButton(onClick = { app.message = null }) { Text("OK") } },
+            text = { Text(text) },
+        )
+    }
+}
+
+/** Where Back goes from each screen; null leaves it to Android. */
+private fun back(s: Screen): ((App) -> Unit)? = when (s) {
+    Screen.NewPassphrase -> { a -> a.go(Screen.Welcome) }
+    is Screen.ChooseType, Screen.Export, Screen.Scan, Screen.Settings, Screen.Status, is Screen.AccountDetail,
+    is Screen.RestoreWords, is Screen.Signed -> { a -> a.go(Screen.Home) }
+    is Screen.ShowWords -> { a -> a.discardNewKey() }
+    is Screen.Quiz -> { a -> a.go(Screen.ShowWords(s.key)) }
+    is Screen.NameNewKey -> { a -> a.go(Screen.Quiz(s.key)) }
+    is Screen.RestoreConfirm -> { a -> a.go(Screen.RestoreWords(s.type)) }
+    is Screen.Rename -> { a -> a.go(Screen.AccountDetail(s.account)) }
+    is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
+    is Screen.Reviewing -> { a -> a.reject(s.review) }
+    Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
+    else -> null
+}
+
+@Composable
+private fun Busy(label: String) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            // Swallows taps while the core works.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Card {
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator()
+                Spacer(Modifier.width(16.dp))
+                Text("$label…")
+            }
+        }
+    }
+}
+
+/** A scrolling page with a title, and an optional Back. */
+@Composable
+private fun Page(title: String, onBack: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) TextButton(onClick = onBack) { Text("‹ Back") }
+            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(8.dp))
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+/** A title and text above, the in-app keyboard below. */
+@Composable
+private fun KeyboardPage(title: String, onBack: (() -> Unit)?, keyboard: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) { Page(title, onBack, content) }
+        keyboard()
+    }
+}
+
+// ----- first start, unlock ----------------------------------------------
+
+@Composable
+private fun Welcome(app: App) = Page("Welcome to Lute Airgap") {
+    Text("This phone becomes an offline signing device for Lute Airgap accounts.")
+    Text("It stays offline", fontWeight = FontWeight.Bold)
+    Text("Keep it in airplane mode. Requests come from Lute, and signatures go back, as QR codes on the screens; the keys never leave this phone.")
+    Text("Your passphrase", fontWeight = FontWeight.Bold)
+    Text("Your keys are encrypted with a passphrase you choose next and type every time you open the app. It protects them if the phone is lost or stolen.")
+    Text("Your recovery phrases", fontWeight = FontWeight.Bold)
+    Text(
+        "The passphrase is NOT a backup. Each account has its own 25-word recovery phrase, which you will write on paper. " +
+            "Those words are how you get an account back if this phone is lost or broken.",
+        color = CautionAmber,
+    )
+    Button(onClick = { app.go(Screen.NewPassphrase) }, modifier = Modifier.fillMaxWidth()) { Text("Get started") }
+}
+
+/** Typing a passphrase on the in-app keyboard. */
+@Composable
+private fun PassphrasePage(
+    app: App,
+    title: String,
+    intro: String?,
+    label: String,
+    error: String?,
+    onBack: (() -> Unit)?,
+    doneLabel: String = "Next",
+    onSubmit: (String) -> Unit,
+) {
+    var value by remember(title, label) { mutableStateOf("") }
+    KeyboardPage(
+        title, onBack,
+        keyboard = {
+            InAppKeyboard(
+                onChar = { if (value.length < 256) value += it },
+                onBackspace = { value = value.dropLast(1) },
+                onDone = { onSubmit(value) },
+                onTiming = { app.backend.addTiming(it) },
+                doneLabel = doneLabel,
+            )
+        },
+    ) {
+        intro?.let { Text(it) }
+        EntryField(label, value, masked = true)
+        error?.let { Text(it, color = WarningRed) }
+    }
+}
+
+@Composable
+private fun NewPassphrase(app: App) {
+    var first by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    if (first == null) {
+        PassphrasePage(
+            app, "Choose a passphrase",
+            "Several unrelated words make a good passphrase: long, and easy to type. If you forget it, " +
+                "the keys on this phone can only be recovered from their 25-word recovery phrases.",
+            "Passphrase", error, onBack = { app.go(Screen.Welcome) },
+        ) {
+            val problem = app.backend.passphraseProblem(it)
+            if (problem.isEmpty()) {
+                first = it
+                error = null
+            } else {
+                error = problem
+            }
+        }
+    } else {
+        PassphrasePage(app, "Choose a passphrase", null, "Type it again", error, onBack = { first = null }, doneLabel = "Create") {
+            if (it == first) app.setup(it) else {
+                first = null
+                error = "The two did not match. Try again."
+            }
+        }
+    }
+}
+
+@Composable
+private fun Unlock(app: App, note: String?) {
+    PassphrasePage(app, "Unlock", "Type the passphrase for the keys on this phone.", "Passphrase", note, onBack = null, doneLabel = "Unlock") {
+        app.unlock(it)
+    }
+}
+
+// ----- home ----------------------------------------------------------------
+
+@Composable
+private fun Home(app: App) = Page("Lute Airgap") {
+    Button(onClick = { app.go(Screen.Scan) }, modifier = Modifier.fillMaxWidth(), enabled = app.accounts.isNotEmpty()) {
+        Text("Sign a request from Lute")
+    }
+    Text("Accounts", style = MaterialTheme.typography.titleMedium)
+    if (app.accounts.isEmpty()) {
+        Text("No accounts yet. Create one, or restore one from its recovery phrase.")
+    }
+    app.accounts.forEach { a ->
+        Card(Modifier.fillMaxWidth().clickable { app.go(Screen.AccountDetail(a)) }) {
+            Column(Modifier.padding(12.dp)) {
+                Text(a.name, fontWeight = FontWeight.Medium)
+                Text(a.typeLabel, style = MaterialTheme.typography.bodySmall)
+                Text(a.addr.take(6) + "…" + a.addr.takeLast(6), fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    OutlinedButton(onClick = { app.go(Screen.Export) }, modifier = Modifier.fillMaxWidth(), enabled = app.accounts.isNotEmpty()) {
+        Text("Send accounts to Lute")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { app.go(Screen.ChooseType(false)) }, modifier = Modifier.weight(1f)) { Text("New account") }
+        OutlinedButton(onClick = { app.go(Screen.ChooseType(true)) }, modifier = Modifier.weight(1f)) { Text("Restore") }
+    }
+    HorizontalDivider()
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { app.go(Screen.Settings) }) { Text("Settings") }
+        TextButton(onClick = { app.go(Screen.Status) }) { Text("Device status") }
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = { app.lock() }) { Text("Lock") }
+    }
+}
+
+// ----- new and restored accounts ---------------------------------------------
+
+@Composable
+private fun ChooseType(app: App, restoring: Boolean) = Page(if (restoring) "Restore an account" else "New account", { app.go(Screen.Home) }) {
+    Text(
+        if (restoring) "Which kind of account does the phrase belong to? The same 25 words give a different address for each kind, so pick the one you used when the account was created."
+        else "What kind of key should protect this account?",
+    )
+    listOf(
+        Triple("falcon25", "Falcon-1024 (post-quantum)", "Designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger."),
+        Triple("algo25", "Ed25519 (classic)", "The standard Algorand account. Smallest fees, but not quantum-resistant."),
+    ).forEach { (type, label, hint) ->
+        Card(Modifier.fillMaxWidth().clickable { if (restoring) app.go(Screen.RestoreWords(type)) else app.newKey(type) }) {
+            Column(Modifier.padding(12.dp)) {
+                Text(label, fontWeight = FontWeight.Medium)
+                Text(hint, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WordGrid(words: List<String>, count: Int) {
+    val rows = (count + 2) / 3
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (r in 0 until rows) {
+            Row(Modifier.fillMaxWidth()) {
+                for (c in 0 until 3) {
+                    val i = c * rows + r
+                    if (i < count) {
+                        Text(
+                            "${(i + 1).toString().padStart(2)} ${words.getOrElse(i) { "______" }}",
+                            fontFamily = Mono,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", { app.discardNewKey() }) {
+    Text(
+        "Write these 25 words on paper, in order, with their numbers. Anyone who has them controls the account; if you lose them and this phone, the account is gone.",
+        color = CautionAmber,
+    )
+    Text("Do not photograph them or type them into an online device.")
+    WordGrid(key.words, key.words.size)
+    Text("Account type: ${key.typeLabel}. Note this next to the words.")
+    Text(grouped(key.addr), fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+    Button(onClick = { app.go(Screen.Quiz(key)) }, modifier = Modifier.fillMaxWidth()) { Text("I have written them down") }
+    TextButton(onClick = { app.discardNewKey() }) { Text("Cancel and throw this key away") }
+}
+
+/**
+ * Collects words on the in-app keyboard, one per label, with suggestions
+ * from the core's word list.
+ */
+@Composable
+private fun WordsEntry(
+    app: App,
+    title: String,
+    intro: String,
+    labels: List<String>,
+    onBack: () -> Unit,
+    showGrid: Boolean,
+    onDone: (List<String>) -> Unit,
+) {
+    val words = remember(title) { mutableStateListOf<String>() }
+    var typed by remember(title) { mutableStateOf("") }
+    val suggestions = if (typed.isEmpty()) emptyList() else app.backend.suggest(typed, 6)
+    fun accept(w: String) {
+        if (words.size < labels.size) words.add(w)
+        typed = ""
+    }
+    KeyboardPage(
+        title, onBack,
+        keyboard = {
+            InAppKeyboard(
+                onChar = { c ->
+                    when {
+                        c == ' ' -> app.backend.complete(typed).takeIf { it.isNotEmpty() }?.let(::accept)
+                        words.size < labels.size && typed.length < 12 -> typed += c
+                    }
+                },
+                onBackspace = {
+                    if (typed.isNotEmpty()) typed = typed.dropLast(1)
+                    else if (words.isNotEmpty()) typed = words.removeAt(words.size - 1)
+                },
+                onDone = {
+                    if (words.size == labels.size) onDone(words.toList())
+                    else app.backend.complete(typed).takeIf { it.isNotEmpty() }?.let(::accept)
+                },
+                onTiming = { app.backend.addTiming(it) },
+                lettersOnly = true,
+                doneLabel = if (words.size == labels.size) "Continue" else "Next",
+            )
+        },
+    ) {
+        Text(intro)
+        if (showGrid) WordGrid(words, labels.size) else labels.forEachIndexed { i, l ->
+            Text("$l: ${words.getOrElse(i) { "" }}", fontFamily = Mono)
+        }
+        if (words.size < labels.size) {
+            EntryField(labels[words.size], typed, masked = false)
+            WordInput(typed, suggestions, onPick = ::accept)
+        } else {
+            Text("All words entered.", color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun Quiz(app: App, key: NewKey) = WordsEntry(
+    app, "Check your copy",
+    "To make sure the phrase on your paper is right, type the words asked for.",
+    key.quiz.map { "Word $it" },
+    onBack = { app.go(Screen.ShowWords(key)) },
+    showGrid = false,
+) { app.go(Screen.NameNewKey(key, it)) }
+
+@Composable
+private fun RestoreWords(app: App, type: String) = WordsEntry(
+    app, "Recovery phrase",
+    "Type the 25 words in order. A few letters are usually enough for each.",
+    (1..25).map { "Word $it" },
+    onBack = { app.go(Screen.ChooseType(true)) },
+    showGrid = true,
+) { app.restorePreview(type, it) }
+
+@Composable
+private fun RestoreConfirm(app: App, type: String, words: List<String>, preview: Account) {
+    var naming by remember { mutableStateOf(false) }
+    if (naming) {
+        NameEntry(app, "Name the account", "") { app.restore(type, words, it) }
+        return
+    }
+    Page("Is this the account?", { app.go(Screen.RestoreWords(type)) }) {
+        Text("Type: ${preview.typeLabel}")
+        Text(grouped(preview.addr), fontFamily = Mono)
+        Text("If this is not the address you expected, the phrase belongs to the other kind of account. Go back and restore it as that kind.")
+        Button(onClick = { naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Yes, save it") }
+    }
+}
+
+/** A short name, typed on the in-app keyboard; empty takes the default. */
+@Composable
+private fun NameEntry(app: App, title: String, initial: String, onDone: (String) -> Unit) {
+    var value by remember(title) { mutableStateOf(initial) }
+    KeyboardPage(
+        title, onBack = null,
+        keyboard = {
+            InAppKeyboard(
+                onChar = { if (value.length < 40) value += it },
+                onBackspace = { value = value.dropLast(1) },
+                onDone = { onDone(value.trim()) },
+                onTiming = { app.backend.addTiming(it) },
+                doneLabel = "Save",
+            )
+        },
+    ) {
+        Text("A name helps you tell accounts apart here and in Lute. Leave it empty for a default.")
+        EntryField("Name", value, masked = false)
+    }
+}
+
+@Composable
+private fun AccountDetail(app: App, account: Account) = Page(account.name, { app.go(Screen.Home) }) {
+    Text(account.typeLabel)
+    Text("Address", style = MaterialTheme.typography.labelMedium)
+    Text(grouped(account.addr), fontFamily = Mono)
+    OutlinedButton(onClick = { app.go(Screen.Rename(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Rename") }
+    OutlinedButton(onClick = { app.go(Screen.Delete(account)) }, modifier = Modifier.fillMaxWidth()) {
+        Text("Delete from this phone", color = WarningRed)
+    }
+}
+
+@Composable
+private fun DeleteAccount(app: App, account: Account) {
+    PassphrasePage(
+        app, "Delete \"${account.name}\"?",
+        "This deletes the key from this phone. Without its 25-word recovery phrase, the account and its funds are gone for good. Type your passphrase to delete it.",
+        "Passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Delete",
+    ) { app.delete(account, it) }
+}
+
+// ----- QR ------------------------------------------------------------------------
+
+@Composable
+private fun Export(app: App) {
+    var payload by remember { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(Unit) { app.run("Preparing", { app.backend.exportAccounts() }) { payload = it } }
+    Page("Send accounts to Lute", { app.go(Screen.Home) }) {
+        Text("In Lute, choose Add account, then Airgap account, then Scan from phone, and hold this screen up to the camera.")
+        Text("The codes hold public addresses only: nothing in them can spend your funds.", style = MaterialTheme.typography.bodySmall)
+        payload?.let { bytes -> QrLoop(remember(bytes) { app.backend.qrSource(bytes) }) }
+    }
+}
+
+@Composable
+private fun Scan(app: App) = Page("Scan the request", { app.go(Screen.Home) }) {
+    Text("In Lute, choose Phone on the signing screen, and point this camera at the code it shows.")
+    QrScanner(remember { app.backend.qrSink() }) { app.reviewScanned(it) }
+}
+
+@Composable
+private fun Signed(app: App, bytes: ByteArray, count: Int) = Page("Signed", { app.go(Screen.Home) }) {
+    Text(
+        "$count ${if (count == 1) "transaction" else "transactions"} signed. In Lute, click Scan signed code and hold this screen up to the camera.",
+        color = MaterialTheme.colorScheme.primary,
+    )
+    QrLoop(remember(bytes) { app.backend.qrSource(bytes) })
+    Button(onClick = { app.go(Screen.Home) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+}
+
+// ----- settings, status -----------------------------------------------------
+
+@Composable
+private fun SettingsScreen(app: App) {
+    val settingsChoice = remember { mutableStateOf<Long?>(null) }
+    Page("Settings", { app.go(Screen.Home) }) {
+        Text("Lock after", style = MaterialTheme.typography.titleMedium)
+        Text("The keys lock after this long without a touch, and always when the app is left.", style = MaterialTheme.typography.bodySmall)
+        val current = settingsChoice.value ?: app.autoLockSeconds()
+        AUTO_LOCKS.forEach { (seconds, label) ->
+            Row(
+                Modifier.fillMaxWidth().clickable { app.setAutoLock(seconds); settingsChoice.value = seconds },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = current == seconds, onClick = { app.setAutoLock(seconds); settingsChoice.value = seconds })
+                Text(label)
+            }
+        }
+        HorizontalDivider()
+        OutlinedButton(onClick = { app.go(Screen.ChangePassphrase) }, modifier = Modifier.fillMaxWidth()) { Text("Change passphrase") }
+    }
+}
+
+@Composable
+private fun ChangePassphrase(app: App) {
+    var step by remember { mutableStateOf(0) }
+    var current by remember { mutableStateOf("") }
+    var next by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    when (step) {
+        0 -> PassphrasePage(app, "Change passphrase", "Type your current passphrase.", "Current passphrase", error, { app.go(Screen.Settings) }) {
+            current = it
+            error = null
+            step = 1
+        }
+        1 -> PassphrasePage(app, "Change passphrase", "Type the new passphrase.", "New passphrase", error, { step = 0 }) {
+            val problem = app.backend.passphraseProblem(it)
+            if (problem.isEmpty()) {
+                next = it
+                error = null
+                step = 2
+            } else {
+                error = problem
+            }
+        }
+        else -> PassphrasePage(app, "Change passphrase", null, "Type it again", error, { step = 1 }, doneLabel = "Change") {
+            if (it == next) app.changePassphrase(current, next) else {
+                error = "The two did not match. Try again."
+                step = 1
+            }
+        }
+    }
+}
+
+@Composable
+private fun Status(app: App) {
+    var policy by remember { mutableStateOf<Policy?>(null) }
+    LaunchedEffect(Unit) { app.policy { policy = it } }
+    val context = LocalContext.current
+    val fingerprint = remember { certFingerprint(context) }
+    Page("Device status", { app.go(Screen.Home) }) {
+        policy?.let { p ->
+            Text(
+                if (!p.ok) "KEYS LOCKED: this phone fails the airgap check" else if (p.lockedDown) "Locked down" else "Not locked down",
+                style = MaterialTheme.typography.titleMedium,
+                color = if (!p.ok) WarningRed else if (p.lockedDown) MaterialTheme.colorScheme.primary else CautionAmber,
+            )
+            p.findings.forEach { f ->
+                Text(
+                    when (f.level) {
+                        Level.Block -> "✗ "
+                        Level.Warn -> "! "
+                        Level.Ok -> "✓ "
+                    } + f.text,
+                    color = when (f.level) {
+                        Level.Block -> WarningRed
+                        Level.Warn -> CautionAmber
+                        Level.Ok -> MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            }
+        }
+        HorizontalDivider()
+        Text("Version ${app.backend.version()}")
+        Text("Release keys: ${app.backend.releaseKeys().ifEmpty { "none built in" }}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+        Text("App signing certificate (SHA-256):", style = MaterialTheme.typography.labelMedium)
+        Text(fingerprint, fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Compare the certificate with the one published in the Lute Airgap docs. A different one means this is not the official app.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+private fun certFingerprint(context: Context): String = runCatching {
+    val pm = context.packageManager
+    val cert = if (Build.VERSION.SDK_INT >= 28) {
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo!!.apkContentsSigners[0]
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures!![0]
+    }
+    MessageDigest.getInstance("SHA-256").digest(cert.toByteArray()).joinToString(":") { "%02X".format(it) }
+}.getOrDefault("unknown")

@@ -1,0 +1,131 @@
+package app.lute.airgap
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+// What the Go core returns, parsed from its JSON (signer/mobile). The core
+// has already made every text safe to show; the UI lays it out.
+
+data class Account(val addr: String, val type: String, val typeLabel: String, val name: String) {
+    companion object {
+        fun parse(o: JSONObject) = Account(
+            addr = o.getString("addr"),
+            type = o.getString("type"),
+            typeLabel = o.optString("typeLabel", o.getString("type")),
+            name = o.optString("name", ""),
+        )
+
+        fun list(json: String) = JSONArray(json).objects().map(::parse)
+    }
+}
+
+/** A new key to write down. [quiz] numbers words from 1. */
+data class NewKey(val words: List<String>, val addr: String, val typeLabel: String, val quiz: List<Int>) {
+    companion object {
+        fun parse(json: String) = JSONObject(json).let { o ->
+            NewKey(o.getJSONArray("words").strings(), o.getString("addr"), o.getString("typeLabel"), o.getJSONArray("quiz").ints())
+        }
+    }
+}
+
+data class Network(val name: String, val known: Boolean, val unit: String)
+
+data class Field(val label: String, val value: String, val address: Boolean)
+
+data class Group(val position: Int, val size: Int)
+
+enum class TxnStatus { Sign, NoKey, Context }
+
+data class Txn(
+    val kind: String,
+    val headline: String,
+    val status: TxnStatus,
+    val signer: String,
+    val group: Group?,
+    val warnings: List<String>,
+    val fields: List<Field>,
+)
+
+data class Review(
+    val id: String,
+    val request: String,
+    val network: Network,
+    val toSign: Int,
+    val total: Int,
+    val fee: String,
+    val warnings: List<String>,
+    val flagged: Int,
+    /** Signing also needs the warnings acknowledged. */
+    val needsCare: Boolean,
+    val canSign: Boolean,
+    val txns: List<Txn>,
+) {
+    companion object {
+        fun parse(json: String): Review {
+            val o = JSONObject(json)
+            val net = o.getJSONObject("network")
+            return Review(
+                id = o.getString("id"),
+                request = o.getString("request"),
+                network = Network(net.getString("name"), net.getBoolean("known"), net.getString("unit")),
+                toSign = o.getInt("toSign"),
+                total = o.getInt("total"),
+                fee = o.getString("fee"),
+                warnings = o.optJSONArray("warnings")?.strings().orEmpty(),
+                flagged = o.getInt("flagged"),
+                needsCare = o.getBoolean("needsCare"),
+                canSign = o.getBoolean("canSign"),
+                txns = o.getJSONArray("txns").objects().map { t ->
+                    Txn(
+                        kind = t.getString("kind"),
+                        headline = t.getString("headline"),
+                        status = when (t.getString("status")) {
+                            "sign" -> TxnStatus.Sign
+                            "noKey" -> TxnStatus.NoKey
+                            else -> TxnStatus.Context
+                        },
+                        signer = t.optString("signer", ""),
+                        group = t.optJSONObject("group")?.let { Group(it.getInt("position"), it.getInt("size")) },
+                        warnings = t.optJSONArray("warnings")?.strings().orEmpty(),
+                        fields = t.getJSONArray("fields").objects().map {
+                            Field(it.getString("label"), it.getString("value"), it.optBoolean("address"))
+                        },
+                    )
+                },
+            )
+        }
+    }
+}
+
+enum class Level { Block, Warn, Ok }
+
+data class Finding(val level: Level, val text: String)
+
+/** The core's verdict on the phone: [ok] false keeps the keys locked. */
+data class Policy(val ok: Boolean, val lockedDown: Boolean, val findings: List<Finding>) {
+    companion object {
+        fun parse(json: String): Policy {
+            val o = JSONObject(json)
+            return Policy(
+                ok = o.getBoolean("ok"),
+                lockedDown = o.getBoolean("lockedDown"),
+                findings = o.getJSONArray("findings").objects().map {
+                    Finding(
+                        when (it.getString("level")) {
+                            "block" -> Level.Block
+                            "warn" -> Level.Warn
+                            else -> Level.Ok
+                        },
+                        it.getString("text"),
+                    )
+                },
+            )
+        }
+    }
+}
+
+private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
+
+private fun JSONArray.strings() = (0 until length()).map { getString(it) }
+
+private fun JSONArray.ints() = (0 until length()).map { getInt(it) }

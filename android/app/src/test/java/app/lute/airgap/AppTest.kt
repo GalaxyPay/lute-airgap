@@ -1,0 +1,223 @@
+package app.lute.airgap
+
+import app.lute.airgap.ui.review as sampleReview
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+private class LockedException : Exception("locked")
+
+/** A Backend without Go: enough state to drive App's flows. */
+private class FakeBackend : Backend {
+    var keystore = true
+    var open = false
+    var expired = false
+    var airgapOk = true
+    val reviewed = mutableListOf<String>()
+    val discarded = mutableListOf<String>()
+    var nextReview = sampleReview(txns = 2)
+
+    private fun live() {
+        if (!open || expired) {
+            open = false
+            throw LockedException()
+        }
+    }
+
+    override fun version() = "test"
+    override fun releaseKeys() = ""
+    override fun hasKeystore() = keystore
+    override fun passphraseProblem(passphrase: String) = if (passphrase.length < 10) "too short" else ""
+    override fun setup(passphrase: String, facts: String) { keystore = true; open = true }
+    override fun unlock(passphrase: String, facts: String) {
+        if (!airgapOk) throw Exception("Airplane mode is off. Turn it on to use your keys.")
+        if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
+        open = true
+        expired = false
+    }
+    override fun lock() { open = false }
+    override fun unlocked(): Boolean {
+        if (expired) open = false
+        return open
+    }
+    override fun touch() = live()
+    override fun checkAirgap(facts: String) {
+        if (!airgapOk) {
+            open = false
+            throw Exception("Airplane mode is off.")
+        }
+    }
+    override fun setAutoLock(seconds: Long) {}
+    override fun addTiming(nanos: Long) {}
+    override fun isLocked(e: Throwable) = e is LockedException
+    override fun accounts(): List<Account> { live(); return listOf(Account("A".repeat(58), "algo25", "Ed25519", "Spending")) }
+    override fun rename(addr: String, name: String) = live()
+    override fun delete(addr: String, passphrase: String) = live()
+    override fun changePassphrase(current: String, next: String) = live()
+    override fun exportAccounts(): ByteArray { live(); return ByteArray(1) }
+    override fun newKey(type: String): NewKey { live(); return NewKey(List(25) { "word$it" }, "ADDR", "Ed25519", listOf(3, 11, 20)) }
+    override fun saveNewKey(answers: List<String>, name: String): Account {
+        live()
+        if (answers != listOf("word2", "word10", "word19")) throw Exception("that is not word 3; check your paper against the screen")
+        return Account("ADDR", "algo25", "Ed25519", name.ifEmpty { "Account 2" })
+    }
+    override fun discardNewKey() {}
+    override fun restorePreview(type: String, words: List<String>): Account { live(); return Account("ADDR", type, type, "") }
+    override fun restore(type: String, words: List<String>, name: String): Account { live(); return Account("ADDR", type, type, name) }
+    override fun review(request: ByteArray): Review { live(); reviewed += request.decodeToString(); return nextReview }
+    override fun discard(reviewId: String) { discarded += reviewId }
+    override fun sign(reviewId: String, facts: String): ByteArray { live(); return "signed".toByteArray() }
+    override fun policy(facts: String) = Policy(true, false, emptyList())
+    override fun suggest(prefix: String, max: Int) = emptyList<String>()
+    override fun complete(text: String) = ""
+    override fun qrSource(payload: ByteArray) = object : QrSource {
+        override val blocks = 1
+        override fun next() = "LA1:"
+    }
+    override fun qrSink() = throw UnsupportedOperationException()
+}
+
+@RunWith(RobolectricTestRunner::class)
+class AppTest {
+    private val backend = FakeBackend()
+    private val settings = object : App.Settings { override var autoLockSeconds = 300L }
+    private val app = App(backend, { JSONObject().put("airplaneMode", backend.airgapOk).toString() }, CoroutineScope(Dispatchers.Unconfined), settings)
+
+    /** Waits for the call App.run started to finish. */
+    private fun settle() {
+        val until = System.currentTimeMillis() + 5_000
+        while (app.busy != null && System.currentTimeMillis() < until) Thread.sleep(5)
+        Thread.sleep(20)
+    }
+
+    private fun unlocked() {
+        app.unlock("right passphrase")
+        settle()
+        assertEquals(Screen.Home, app.screen)
+    }
+
+    @Test fun startsAtUnlockOrWelcome() {
+        assertTrue(app.screen is Screen.Unlock)
+        backend.keystore = false
+        val fresh = App(backend, { "{}" }, CoroutineScope(Dispatchers.Unconfined), settings)
+        assertEquals(Screen.Welcome, fresh.screen)
+    }
+
+    @Test fun aWrongPassphraseStaysOnUnlock() {
+        app.unlock("wrong")
+        settle()
+        assertEquals("Wrong passphrase", (app.screen as Screen.Unlock).note)
+    }
+
+    @Test fun theAirgapPolicyKeepsKeysLocked() {
+        backend.airgapOk = false
+        app.unlock("right passphrase")
+        settle()
+        assertTrue((app.screen as Screen.Unlock).note!!.contains("Airplane mode"))
+    }
+
+    @Test fun lockingFromAnyScreenGoesToUnlock() {
+        unlocked()
+        app.go(Screen.Settings)
+        app.lock("Locked because Lute Airgap was left.")
+        assertEquals("Locked because Lute Airgap was left.", (app.screen as Screen.Unlock).note)
+        assertTrue(app.accounts.isEmpty())
+    }
+
+    @Test fun theAutoLockIsNoticed() {
+        unlocked()
+        backend.expired = true
+        app.poll()
+        assertTrue(app.screen is Screen.Unlock)
+    }
+
+    @Test fun aCallFindingKeysLockedGoesToUnlock() {
+        unlocked()
+        backend.expired = true
+        app.newKey("algo25")
+        settle()
+        assertTrue(app.screen is Screen.Unlock)
+    }
+
+    @Test fun theAirgapFailingLocks() {
+        unlocked()
+        backend.airgapOk = false
+        app.airgapChanged()
+        settle()
+        assertTrue(app.screen is Screen.Unlock)
+    }
+
+    @Test fun aWrongQuizAnswerGoesBackToTheWords() {
+        unlocked()
+        app.newKey("algo25")
+        settle()
+        val key = (app.screen as Screen.ShowWords).key
+        app.saveNewKey(key, listOf("word2", "nope", "word19"), "")
+        settle()
+        assertTrue(app.screen is Screen.ShowWords)
+        assertNotNull(app.message)
+        app.saveNewKey(key, listOf("word2", "word10", "word19"), "Savings")
+        settle()
+        assertEquals(Screen.Home, app.screen)
+    }
+
+    @Test fun signingFlow() {
+        unlocked()
+        app.reviewScanned("request".toByteArray())
+        settle()
+        val r = (app.screen as Screen.Reviewing).review
+        app.sign(r)
+        settle()
+        assertEquals(2, (app.screen as Screen.Signed).count)
+    }
+
+    @Test fun aRequestWithNothingToSignIsDiscarded() {
+        unlocked()
+        backend.nextReview = sampleReview(txns = 1).copy(canSign = false, toSign = 0)
+        app.reviewScanned("request".toByteArray())
+        settle()
+        assertEquals(Screen.Home, app.screen)
+        assertEquals(listOf("r1"), backend.discarded)
+    }
+
+    @Test fun rejectingDiscards() {
+        unlocked()
+        app.reviewScanned("request".toByteArray())
+        settle()
+        app.reject((app.screen as Screen.Reviewing).review)
+        assertEquals(listOf("r1"), backend.discarded)
+        assertEquals(Screen.Home, app.screen)
+    }
+}
+
+/** The review JSON as signer/mobile writes it, parsed. */
+@RunWith(RobolectricTestRunner::class)
+class ModelsTest {
+    @Test fun parsesAReview() {
+        val json = """
+            {"id":"abc","request":"k3m9x2pq7h","network":{"name":"Algorand TestNet","known":true,"unit":"ALGO"},
+             "toSign":1,"total":2,"fee":"0.001 ALGO","warnings":["MIXED NETWORKS"],"flagged":2,"needsCare":true,"canSign":true,
+             "txns":[{"kind":"Payment","headline":"Send 1 ALGO","status":"sign","signer":"S","group":{"position":1,"size":2},
+                      "warnings":["REKEY"],"fields":[{"label":"To","value":"T","address":true}]},
+                     {"kind":"Payment","headline":"Receive","status":"context","signer":"","group":null,"warnings":[],"fields":[]}]}
+        """.trimIndent()
+        val r = Review.parse(json)
+        assertEquals(TxnStatus.Sign, r.txns[0].status)
+        assertEquals(TxnStatus.Context, r.txns[1].status)
+        assertEquals(Group(1, 2), r.txns[0].group)
+        assertEquals(null, r.txns[1].group)
+        assertTrue(r.needsCare)
+        assertTrue(r.txns[0].fields[0].address)
+    }
+
+    @Test fun parsesAPolicy() {
+        val p = Policy.parse("""{"ok":false,"lockedDown":false,"findings":[{"level":"block","text":"Airplane mode is off."},{"level":"warn","text":"x"}]}""")
+        assertEquals(listOf(Level.Block, Level.Warn), p.findings.map { it.level })
+    }
+}
