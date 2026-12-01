@@ -420,3 +420,107 @@ func TestCheckUpdate(t *testing.T) {
 		t.Fatal("accepted an oversized file")
 	}
 }
+
+// elsewhere stands in for the app's KDF process: it gets the passphrase and
+// the KDF as JSON, and calls DeriveKey as that process does.
+type elsewhere struct {
+	calls  int
+	err    error
+	during func()
+}
+
+func (e *elsewhere) DeriveKey(passphrase, kdf string) ([]byte, error) {
+	e.calls++
+	if e.during != nil {
+		e.during()
+	}
+	if e.err != nil {
+		return nil, e.err
+	}
+	return DeriveKey(passphrase, kdf)
+}
+
+func TestKeyDeriverIsUsedForEveryPassphrase(t *testing.T) {
+	c := &clock{time.Unix(1_700_000_000, 0)}
+	dir := t.TempDir()
+	s := NewSigner(dir, 0)
+	s.kdf = fastKDF
+	s.now = c.now
+	d := &elsewhere{}
+	s.SetKeyDeriver(d)
+	if err := s.Setup(pass, offline); err != nil {
+		t.Fatal(err)
+	}
+	s.Lock()
+	if err := s.Unlock(pass, offline); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ChangePassphrase(pass, "another passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("NOSUCHADDRESS", "wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
+		t.Fatalf("Delete: %v", err)
+	}
+	// Setup, Unlock, ChangePassphrase twice (check, then rewrap), Delete.
+	if d.calls != 5 {
+		t.Fatalf("%d derivations elsewhere, want 5", d.calls)
+	}
+
+	// A keystore made elsewhere opens in process, and the reverse.
+	in := NewSigner(dir, 0)
+	if err := in.Unlock("another passphrase", offline); err != nil {
+		t.Fatal(err)
+	}
+
+	// The other process's failure is what the user sees.
+	s.Lock()
+	d.err = errors.New("Not enough memory to unlock. Close other apps and try again.")
+	if err := s.Unlock("another passphrase", offline); err != d.err {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if s.Unlocked() {
+		t.Fatal("unlocked after a failed derivation")
+	}
+}
+
+func TestDeriveKeyRefusesBadKDF(t *testing.T) {
+	for _, kdf := range []string{"", "{", `{"name":"scrypt","m":1024,"t":1,"p":1,"salt":"AAAAAAAAAAAAAAAAAAAAAA=="}`, `{"name":"argon2id","m":1024,"t":1,"p":1}`} {
+		if _, err := DeriveKey(pass, kdf); err == nil {
+			t.Errorf("DeriveKey accepted %q", kdf)
+		}
+	}
+}
+
+// The app's KeyDeriver needs the main thread, and the main thread may be
+// waiting to lock the Signer (the app was left). So no passphrase check may
+// hold the Signer's lock while it derives: here the derivation locks the
+// Signer itself, which would deadlock if it did.
+func TestNoLockHeldWhileDeriving(t *testing.T) {
+	s, _ := newTestSigner(t)
+	d := &elsewhere{}
+	s.SetKeyDeriver(d)
+	d.during = func() { s.Lock() }
+	if err := s.ChangePassphrase(pass, "another passphrase"); !IsLocked(err) {
+		t.Fatalf("ChangePassphrase: %v", err)
+	}
+	if err := s.Unlock(pass, offline); err != nil {
+		t.Fatalf("the passphrase changed after all: %v", err)
+	}
+	if err := s.Delete("NOSUCHADDRESS", pass); !IsLocked(err) {
+		t.Fatalf("Delete: %v", err)
+	}
+	// Locked and opened again while deriving: still refused, since the
+	// check was against the keystore as it was.
+	d.during = nil
+	if err := s.Unlock(pass, offline); err != nil {
+		t.Fatal(err)
+	}
+	d.during = func() {
+		d.during = nil
+		s.Lock()
+		_ = s.Unlock(pass, offline)
+	}
+	if err := s.Delete("NOSUCHADDRESS", pass); !IsLocked(err) {
+		t.Fatalf("Delete after a relock: %v", err)
+	}
+}

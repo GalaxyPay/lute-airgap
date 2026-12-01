@@ -75,6 +75,7 @@ type Signer struct {
 	keys    []release.PublicKey
 	now     func() time.Time
 	timings *entropy.KeyTimings
+	derive  keystore.Derive
 
 	ks       *keystore.Keystore
 	idle     time.Duration
@@ -99,7 +100,53 @@ func NewSigner(dataDir string, kdfMiB int) *Signer {
 	return &Signer{
 		dir: dataDir, kdf: kdf, keys: release.Keys(), now: time.Now,
 		timings: entropy.NewKeyTimings(), idle: 5 * time.Minute,
+		derive: keystore.Argon2id,
 	}
+}
+
+// KeyDeriver runs Argon2id for a Signer, somewhere else. The app runs it in
+// a short-lived process: the memory Argon2id takes is not returned to
+// Android until the process that used it ends, and 512 MiB held for good is
+// too much for a small phone. kdf is the keystore's KDF as JSON; pass both
+// to DeriveKey in the other process. The error's message is shown to the
+// user.
+type KeyDeriver interface {
+	DeriveKey(passphrase, kdf string) ([]byte, error)
+}
+
+// DeriveKey runs Argon2id in this process: what a KeyDeriver's other
+// process calls. kdf is the JSON it was given.
+func DeriveKey(passphrase, kdf string) ([]byte, error) {
+	var k keystore.KDF
+	if err := json.Unmarshal([]byte(kdf), &k); err != nil {
+		return nil, errors.New("keystore file is damaged")
+	}
+	return keystore.Argon2id(passphrase, k)
+}
+
+// SetKeyDeriver makes every passphrase check, from Setup to Delete, derive
+// through d. Call it once, before any of them. nil derives in this process.
+func (s *Signer) SetKeyDeriver(d KeyDeriver) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d == nil {
+		s.derive = keystore.Argon2id
+		return
+	}
+	s.derive = func(passphrase string, kdf keystore.KDF) ([]byte, error) {
+		j, err := json.Marshal(kdf)
+		if err != nil {
+			return nil, err
+		}
+		return d.DeriveKey(passphrase, string(j))
+	}
+}
+
+// deriver is the current Derive, for calls made without holding mu.
+func (s *Signer) deriver() keystore.Derive {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.derive
 }
 
 // HasKeystore is true once Setup has run on this device.
@@ -140,7 +187,7 @@ func (s *Signer) Setup(passphrase, facts string) error {
 	if p := keystore.PassphraseProblem(passphrase); p != "" {
 		return errors.New(p)
 	}
-	ks, err := keystore.Create(s.dir, passphrase, s.kdf)
+	ks, err := keystore.CreateWith(s.dir, passphrase, s.kdf, s.deriver())
 	if err != nil {
 		return err
 	}
@@ -156,7 +203,7 @@ func (s *Signer) Unlock(passphrase, facts string) error {
 	if err := requireAirgap(facts); err != nil {
 		return err
 	}
-	ks, err := keystore.Open(s.dir, passphrase)
+	ks, err := keystore.OpenWith(s.dir, passphrase, s.deriver())
 	if err != nil {
 		return err
 	}
@@ -290,32 +337,70 @@ func (s *Signer) Rename(addr, name string) error {
 // Delete removes an account's key from this device. The passphrase must be
 // typed again: without the recovery phrase, this cannot be undone.
 func (s *Signer) Delete(addr, passphrase string) error {
+	ks, err := s.checkPassphrase(passphrase)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.stillOpen(ks); err != nil {
+		return err
+	}
+	return ks.Remove(addr)
+}
+
+// checkPassphrase checks the current passphrase without holding mu through
+// the derivation: it can take seconds, and the app's KeyDeriver needs the
+// main thread, which may be waiting on mu (to lock, say). It returns the
+// keystore it checked against; pass that to stillOpen before using it.
+func (s *Signer) checkPassphrase(passphrase string) (*keystore.Keystore, error) {
+	s.mu.Lock()
+	if err := s.live(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	ks, check := s.ks, s.ks.Checker()
+	s.mu.Unlock()
+	if err := check.Check(passphrase); err != nil {
+		return nil, err
+	}
+	return ks, nil
+}
+
+// stillOpen, with mu held, fails if the keys locked, or were locked and
+// opened again, since checkPassphrase.
+func (s *Signer) stillOpen(ks *keystore.Keystore) error {
 	if err := s.live(); err != nil {
 		return err
 	}
-	if !s.ks.Verify(passphrase) {
-		return keystore.ErrWrongPassphrase
+	if s.ks != ks {
+		return errLocked
 	}
-	return s.ks.Remove(addr)
+	return nil
 }
 
 // ChangePassphrase re-encrypts the keystore under a new passphrase, once the
 // current one has been typed.
 func (s *Signer) ChangePassphrase(current, next string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.live(); err != nil {
+	ks, err := s.checkPassphrase(current)
+	if err != nil {
 		return err
-	}
-	if !s.ks.Verify(current) {
-		return keystore.ErrWrongPassphrase
 	}
 	if p := keystore.PassphraseProblem(next); p != "" {
 		return errors.New(p)
 	}
-	return s.ks.ChangePassphrase(next, s.kdf)
+	// Derived without mu held, as in checkPassphrase.
+	w, err := keystore.DeriveNew(next, s.kdf, s.deriver())
+	if err != nil {
+		return err
+	}
+	defer w.Wipe()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stillOpen(ks); err != nil {
+		return err
+	}
+	return ks.Rewrap(w)
 }
 
 // ExportAccounts returns the accounts file for Lute: public keys only.
