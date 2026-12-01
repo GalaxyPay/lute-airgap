@@ -2,6 +2,7 @@ package app.lute.airgap.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -69,6 +70,7 @@ import java.util.concurrent.Executors
 
 /** Codes per second. Slower suits poor light and older webcams. */
 private val SPEEDS = listOf(2, 4, 6, 8, 12)
+private const val SPEED_KEY = "qrSpeed"
 
 /** Keeps the screen on, at full brightness, while shown. */
 @Composable
@@ -94,7 +96,15 @@ private fun encode(text: String): BitMatrix = QRCodeWriter().encode(
 /** Shows [source] as an endless loop of QR codes, for Lute's camera. */
 @Composable
 fun QrLoop(source: QrSource, modifier: Modifier = Modifier) {
-    var speed by remember { mutableIntStateOf(2) }
+    // The last speed chosen is remembered; it is not sensitive.
+    val prefs = LocalContext.current.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    var speed by remember {
+        mutableIntStateOf(SPEEDS.indexOf(prefs.getInt(SPEED_KEY, 0)).takeIf { it >= 0 } ?: (SPEEDS.size - 1))
+    }
+    fun setSpeed(i: Int) {
+        speed = i
+        prefs.edit().putInt(SPEED_KEY, SPEEDS[i]).apply()
+    }
     var matrix by remember { mutableStateOf<BitMatrix?>(null) }
     BrightAndAwake(full = true)
     LaunchedEffect(source, speed) {
@@ -121,9 +131,9 @@ fun QrLoop(source: QrSource, modifier: Modifier = Modifier) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { speed-- }, enabled = speed > 0) { Text("Slower") }
+            TextButton(onClick = { setSpeed(speed - 1) }, enabled = speed > 0) { Text("Slower") }
             Text("${source.blocks} codes · ${SPEEDS[speed]}/s", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { speed++ }, enabled = speed < SPEEDS.size - 1) { Text("Faster") }
+            TextButton(onClick = { setSpeed(speed + 1) }, enabled = speed < SPEEDS.size - 1) { Text("Faster") }
         }
     }
 }

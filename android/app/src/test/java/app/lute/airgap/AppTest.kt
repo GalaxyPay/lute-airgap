@@ -103,6 +103,9 @@ class AppTest {
     private fun unlocked() {
         app.unlock("right passphrase")
         settle()
+        // busy clears just before the result is handled, so wait for it.
+        val until = System.currentTimeMillis() + 5_000
+        while (app.screen != Screen.Home && System.currentTimeMillis() < until) Thread.sleep(5)
         assertEquals(Screen.Home, app.screen)
     }
 

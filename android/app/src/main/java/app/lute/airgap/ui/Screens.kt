@@ -341,7 +341,7 @@ private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", { app.dis
     Text("Do not photograph them or type them into an online device.")
     WordGrid(key.words, key.words.size)
     Text("Account type: ${key.typeLabel}. Note this next to the words.")
-    Text(grouped(key.addr), fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+    Text(key.addr, fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
     Button(onClick = { app.go(Screen.Quiz(key)) }, modifier = Modifier.fillMaxWidth()) { Text("I have written them down") }
     TextButton(onClick = { app.discardNewKey() }) { Text("Cancel and throw this key away") }
 }
@@ -431,7 +431,7 @@ private fun RestoreConfirm(app: App, type: String, words: List<String>, preview:
     }
     Page("Is this the account?", { app.go(Screen.RestoreWords(type)) }) {
         Text("Type: ${preview.typeLabel}")
-        Text(grouped(preview.addr), fontFamily = Mono)
+        Text(preview.addr, fontFamily = Mono)
         Text("If this is not the address you expected, the phrase belongs to the other kind of account. Go back and restore it as that kind.")
         Button(onClick = { naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Yes, save it") }
     }
@@ -462,7 +462,7 @@ private fun NameEntry(app: App, title: String, initial: String, onDone: (String)
 private fun AccountDetail(app: App, account: Account) = Page(account.name, { app.go(Screen.Home) }) {
     Text(account.typeLabel)
     Text("Address", style = MaterialTheme.typography.labelMedium)
-    Text(grouped(account.addr), fontFamily = Mono)
+    Text(account.addr, fontFamily = Mono)
     OutlinedButton(onClick = { app.go(Screen.Rename(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Rename") }
     OutlinedButton(onClick = { app.go(Screen.Delete(account)) }, modifier = Modifier.fillMaxWidth()) {
         Text("Delete from this phone", color = WarningRed)

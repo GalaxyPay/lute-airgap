@@ -81,8 +81,4 @@ class ReviewContentTest {
         assertEquals(1, rejected)
         assertEquals(0, signed)
     }
-
-    @Test fun groupsAddresses() {
-        assertEquals("ABCD EFGH IJ", grouped("ABCDEFGHIJ"))
-    }
 }

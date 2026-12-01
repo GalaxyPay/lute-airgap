@@ -37,9 +37,6 @@ import app.lute.airgap.Review
 import app.lute.airgap.Txn
 import app.lute.airgap.TxnStatus
 
-/** An address in groups of four, to compare character by character. */
-fun grouped(addr: String) = addr.chunked(4).joinToString(" ")
-
 /**
  * The request as the core reviewed it, one card per transaction. Signing
  * is a slide, enabled only once every card has been scrolled into view,
@@ -151,7 +148,7 @@ private fun FieldRow(f: Field) {
     if (f.address) {
         Column {
             Text(f.label, style = MaterialTheme.typography.labelMedium)
-            Text(grouped(f.value), fontFamily = Mono)
+            Text(f.value, fontFamily = Mono)
         }
     } else {
         Labeled(f.label, f.value)
