@@ -7,7 +7,21 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.sp
+import app.lute.airgap.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -75,7 +89,7 @@ private fun NetworkButton(app: App) {
         app.connected -> "Turn off Wi-Fi and mobile data"
         else -> return
     }
-    Button(onClick = { app.device.openNetworkSettings() }) { Text(label) }
+    PrimaryButton(onClick = { app.device.openNetworkSettings() }) { Text(label) }
 }
 
 /** On every screen of the dev build, which takes any passphrase. */
@@ -154,7 +168,7 @@ fun AppRoot(app: App) {
 /** Where Back goes from each screen; null leaves it to Android. */
 private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     Screen.NewPassphrase -> { a -> a.go(Screen.Welcome) }
-    is Screen.ChooseType, Screen.Export, Screen.Scan, Screen.Settings, Screen.Status, is Screen.AccountDetail,
+    is Screen.ChooseType, Screen.Export, Screen.Scan, Screen.Status, is Screen.AccountDetail,
     is Screen.RestoreWords, is Screen.Signed -> { a -> a.go(Screen.Home) }
     is Screen.ShowWords -> { a -> a.discardNewKey() }
     is Screen.Quiz -> { a -> a.go(Screen.ShowWords(s.key)) }
@@ -165,6 +179,7 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.PhrasePassphrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Phrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Reviewing -> { a -> a.reject(s.review) }
+    Screen.Settings -> { a -> a.go(Screen.Status) }
     Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
     Screen.Release -> { a -> a.backToStatus() }
     Screen.Update, is Screen.UpdateReady -> { a -> a.backToStatus() }
@@ -220,6 +235,7 @@ private fun KeyboardPage(title: String, onBack: (() -> Unit)?, keyboard: @Compos
 
 @Composable
 private fun Welcome(app: App) = Page("Welcome to Lute Airgap") {
+    LuteBanner(app.backend.version())
     Text("This phone becomes an offline signing device for Lute Airgap accounts.")
     Text("It stays offline", fontWeight = FontWeight.Bold)
     Text("Keep it in airplane mode. Requests come from Lute, and signatures go back, as QR codes on the screens; the keys never leave this phone.")
@@ -231,7 +247,7 @@ private fun Welcome(app: App) = Page("Welcome to Lute Airgap") {
             "Those words are how you get an account back if this phone is lost or broken.",
         color = CautionAmber,
     )
-    Button(onClick = { app.go(Screen.NewPassphrase) }, modifier = Modifier.fillMaxWidth()) { Text("Get started") }
+    PrimaryButton(onClick = { app.go(Screen.NewPassphrase) }, modifier = Modifier.fillMaxWidth()) { Text("Get started") }
 }
 
 /** Typing a passphrase on the in-app keyboard. */
@@ -248,6 +264,8 @@ private fun PassphrasePage(
     resetKey: Any? = null,
     /** Shown under the entry. */
     extra: @Composable () -> Unit = {},
+    /** Shown above the intro. */
+    header: @Composable () -> Unit = {},
     onSubmit: (String) -> Unit,
 ) {
     var value by remember(title, label, resetKey) { mutableStateOf("") }
@@ -263,6 +281,7 @@ private fun PassphrasePage(
             )
         },
     ) {
+        header()
         intro?.let { Text(it) }
         EntryField(label, value, masked = true)
         error?.let { Text(it, color = WarningRed) }
@@ -304,6 +323,7 @@ private fun Unlock(app: App, note: String?) {
     PassphrasePage(
         app, "Unlock", "Type the passphrase for the keys on this phone.", "Passphrase", note,
         onBack = null, doneLabel = "Unlock", resetKey = app.rejections,
+        header = { LuteBanner(app.backend.version()) },
         // Offered here as well as on the status screen: a phone whose
         // lockdown keeps the keys locked must still be releasable.
         extra = {
@@ -319,37 +339,200 @@ private fun Unlock(app: App, note: String?) {
 
 // ----- home ----------------------------------------------------------------
 
+/**
+ * Accounts: one card each, with its whole address. Sending them to Lute and
+ * locking are in the bar above; signing is in the middle of the tabs below.
+ */
 @Composable
-private fun Home(app: App) = Page("Lute Airgap") {
-    Button(onClick = { app.go(Screen.Scan) }, modifier = Modifier.fillMaxWidth(), enabled = app.accounts.isNotEmpty()) {
-        Text("Sign a request from Lute")
-    }
-    Text("Accounts", style = MaterialTheme.typography.titleMedium)
-    if (app.accounts.isEmpty()) {
-        Text("No accounts yet. Create one, or restore one from its recovery phrase.")
-    }
-    app.accounts.forEach { a ->
-        Card(Modifier.fillMaxWidth().clickable { app.go(Screen.AccountDetail(a)) }) {
-            Column(Modifier.padding(12.dp)) {
-                Text(a.name, fontWeight = FontWeight.Medium)
-                Text(a.typeLabel, style = MaterialTheme.typography.bodySmall)
-                Text(a.addr.take(6) + "…" + a.addr.takeLast(6), fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+private fun Home(app: App) {
+    val brand = LocalBrand.current
+    val any = app.accounts.isNotEmpty()
+    TabScreen(app, Tab.Accounts) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Accounts", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = { app.go(Screen.Export) }, enabled = any, modifier = Modifier.testTag("export")) {
+                Icon(AppIcons.QrCode, contentDescription = "Send accounts to Lute")
+            }
+            IconButton(onClick = { app.lock() }, modifier = Modifier.testTag("lock")) {
+                Icon(AppIcons.Lock, contentDescription = "Lock")
             }
         }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!any) {
+                Text("No accounts yet. Create one, or restore one from its recovery phrase.", color = brand.muted)
+            }
+            app.accounts.forEach { a -> AccountCard(a) { app.go(Screen.AccountDetail(a)) } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = { app.go(Screen.ChooseType(false)) }, modifier = Modifier.weight(1f).height(48.dp)) { Text("New account") }
+                OutlinedButton(onClick = { app.go(Screen.ChooseType(true)) }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Restore") }
+            }
+            if (any) {
+                Text(
+                    "Send accounts to Lute (the code button above) to watch their balances and build requests there.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = brand.muted,
+                )
+            }
+            // Room for the Sign button, which rises above the tabs.
+            Spacer(Modifier.height(16.dp))
+        }
     }
-    OutlinedButton(onClick = { app.go(Screen.Export) }, modifier = Modifier.fillMaxWidth(), enabled = app.accounts.isNotEmpty()) {
-        Text("Send accounts to Lute")
+}
+
+@Composable
+private fun AccountCard(a: Account, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    val pq = a.type == "falcon25"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, brand.border, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(a.name, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (pq) "Post-quantum" else "Ed25519",
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (pq) brand.accentSoft else MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (pq) brand.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // The whole address, never shortened or split up.
+        Text(a.addr, fontFamily = Mono, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { app.go(Screen.ChooseType(false)) }, modifier = Modifier.weight(1f)) { Text("New account") }
-        OutlinedButton(onClick = { app.go(Screen.ChooseType(true)) }, modifier = Modifier.weight(1f)) { Text("Restore") }
+}
+
+private enum class Tab { Accounts, Device }
+
+/** A screen with the tabs below it: Accounts, Sign in the middle, Device. */
+private val TabBarHeight = 84.dp
+/** How far the Sign button rises above the bar. */
+private val SignRise = 22.dp
+
+@Composable
+private fun TabScreen(app: App, current: Tab, content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(bottom = TabBarHeight), content = content)
+        TabBar(app, current, Modifier.align(Alignment.BottomCenter))
     }
-    HorizontalDivider()
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { app.go(Screen.Settings) }) { Text("Settings") }
-        TextButton(onClick = { app.go(Screen.Status) }) { Text("Device status") }
-        Spacer(Modifier.weight(1f))
-        TextButton(onClick = { app.lock() }) { Text("Lock") }
+}
+
+/**
+ * The tabs, laid over the bottom of the screen so the Sign button can rise
+ * above them and still be tapped all over: the strip beside it is empty,
+ * and passes touches through to the screen.
+ */
+@Composable
+private fun TabBar(app: App, current: Tab, modifier: Modifier) {
+    val brand = LocalBrand.current
+    val colors = MaterialTheme.colorScheme
+    val canSign = app.accounts.isNotEmpty()
+    Box(modifier.fillMaxWidth().height(TabBarHeight + SignRise)) {
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(TabBarHeight)) {
+            HorizontalDivider(color = brand.border)
+            Row(
+                Modifier.fillMaxSize().background(colors.surfaceContainerLow).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                TabItem(AppIcons.Key, "Accounts", current == Tab.Accounts, Modifier.weight(1f)) { app.go(Screen.Home) }
+                Spacer(Modifier.weight(1f))
+                TabItem(AppIcons.Shield, "Device", current == Tab.Device, Modifier.weight(1f)) { app.go(Screen.Status) }
+            }
+        }
+        // Signing, the app's main action, in the middle and raised.
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .clip(RoundedCornerShape(16.dp))
+                .selectable(selected = false, enabled = canSign, role = Role.Button) { app.go(Screen.Scan) }
+                .padding(horizontal = 12.dp)
+                .testTag("sign"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(if (canSign) brand.fill else colors.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(AppIcons.Scan, contentDescription = null, tint = if (canSign) brand.onFill else brand.muted, modifier = Modifier.size(30.dp))
+            }
+            Text(
+                "Sign",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (canSign) colors.onSurface else brand.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TabItem(icon: ImageVector, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    val color = if (selected) brand.accent else brand.muted
+    Column(
+        modifier
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .padding(bottom = 12.dp, top = 8.dp)
+            .testTag("tab-$label"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (selected) brand.accentSoft else Color.Transparent)
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = color)
+    }
+}
+
+/**
+ * Lute's triskelion and wordmark, with "AIRGAP" and the version: as the
+ * stick's lock screen has.
+ */
+@Composable
+private fun LuteBanner(version: String, modifier: Modifier = Modifier) {
+    val brand = LocalBrand.current
+    Row(
+        modifier.fillMaxWidth().padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(R.drawable.lute_mark), contentDescription = null, modifier = Modifier.height(72.dp))
+        Spacer(Modifier.width(18.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Image(
+                painterResource(R.drawable.lute_wordmark),
+                contentDescription = "Lute",
+                modifier = Modifier.height(34.dp),
+                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
+            )
+            Text(
+                "AIRGAP  $version",
+                style = MaterialTheme.typography.labelMedium,
+                letterSpacing = 3.sp,
+                color = brand.muted,
+            )
+        }
     }
 }
 
@@ -415,7 +598,7 @@ private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", { app.dis
     WordGrid(key.words, key.words.size)
     Text("Account type: ${key.typeLabel}. Note this next to the words.")
     Text(key.addr, fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
-    Button(onClick = { app.go(Screen.Quiz(key)) }, modifier = Modifier.fillMaxWidth()) { Text("I have written them down") }
+    PrimaryButton(onClick = { app.go(Screen.Quiz(key)) }, modifier = Modifier.fillMaxWidth()) { Text("I have written them down") }
     TextButton(onClick = { app.discardNewKey() }) { Text("Cancel and throw this key away") }
 }
 
@@ -526,7 +709,7 @@ private fun RestoreConfirm(app: App, type: String, words: List<String>, preview:
         Text("Type: ${preview.typeLabel}")
         Text(preview.addr, fontFamily = Mono)
         Text("If this is not the address you expected, the phrase belongs to the other kind of account. Go back and restore it as that kind.")
-        Button(onClick = { naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Yes, save it") }
+        PrimaryButton(onClick = { naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Yes, save it") }
     }
 }
 
@@ -584,7 +767,7 @@ private fun ShownPhrase(app: App, account: Account, words: List<String>) =
             color = CautionAmber,
         )
         WordGrid(words, words.size)
-        Button(onClick = { app.go(Screen.AccountDetail(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+        PrimaryButton(onClick = { app.go(Screen.AccountDetail(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
     }
 
 @Composable
@@ -623,7 +806,7 @@ private fun Signed(app: App, bytes: ByteArray, count: Int) = Page("Signed", { ap
         color = MaterialTheme.colorScheme.primary,
     )
     QrLoop(remember(bytes) { app.backend.qrSource(bytes) })
-    Button(onClick = { app.go(Screen.Home) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+    PrimaryButton(onClick = { app.go(Screen.Home) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
 }
 
 // ----- settings, status -----------------------------------------------------
@@ -631,7 +814,7 @@ private fun Signed(app: App, bytes: ByteArray, count: Int) = Page("Signed", { ap
 @Composable
 private fun SettingsScreen(app: App) {
     val settingsChoice = remember { mutableStateOf<Long?>(null) }
-    Page("Settings", { app.go(Screen.Home) }) {
+    Page("Settings", { app.go(Screen.Status) }) {
         Text("Lock after", style = MaterialTheme.typography.titleMedium)
         Text("The keys lock after this long without a touch, and always when the app is left or the screen is turned off. The screen stays on until then.", style = MaterialTheme.typography.bodySmall)
         val current = settingsChoice.value ?: app.autoLockSeconds()
@@ -698,7 +881,10 @@ private fun Status(app: App) {
     LaunchedEffect(Unit) { app.policy { policy = it } }
     val context = LocalContext.current
     val fingerprint = remember { certFingerprint(context) }
-    Page("Device status", { app.go(Screen.Home) }) {
+    TabScreen(app, Tab.Device) { Page("Device") {
+        OutlinedButton(onClick = { app.go(Screen.Settings) }, modifier = Modifier.fillMaxWidth().testTag("settings")) {
+            Text("Settings: auto-lock, theme, passphrase")
+        }
         policy?.let { p ->
             Text(
                 if (!p.ok) "KEYS LOCKED: this phone fails the airgap check" else if (p.lockedDown) "Locked down" else "Not locked down",
@@ -738,7 +924,8 @@ private fun Status(app: App) {
             "Compare the certificate with the one published in the Lute Airgap docs. A different one means this is not the official app.",
             style = MaterialTheme.typography.bodySmall,
         )
-    }
+        Spacer(Modifier.height(16.dp))
+    } }
 }
 
 @Composable
@@ -751,7 +938,7 @@ private fun UpdateScreen(app: App) {
         Text("Download lute-airgap-android-<version>.tar from the Lute Airgap releases on a computer, and copy it to a USB stick.")
         Text("Tap Choose the update file, then plug the stick into this phone, and choose the file on it. A stick plugged in before may not show.")
         Text("Only an update signed with a Lute Airgap release key, and newer than this version (${app.backend.version()}), is accepted.")
-        Button(
+        PrimaryButton(
             onClick = {
                 val types = arrayOf("application/x-tar", "application/octet-stream", "*/*")
                 app.device.beginReadingStick(
@@ -769,7 +956,7 @@ private fun UpdateReady(app: App, update: UpdateInfo) = Page("Install the update
     Text("Version ${update.version}, signed with release key ${update.keyId}.", style = MaterialTheme.typography.titleMedium)
     Text("It replaces version ${app.backend.version()}. Your keys and settings stay.")
     Text("Check the key against the one published in the Lute Airgap docs.", style = MaterialTheme.typography.bodySmall)
-    Button(onClick = { app.installUpdate(update) }, modifier = Modifier.fillMaxWidth()) { Text("Install") }
+    PrimaryButton(onClick = { app.installUpdate(update) }, modifier = Modifier.fillMaxWidth()) { Text("Install") }
     OutlinedButton(onClick = { app.backToStatus() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
 }
 

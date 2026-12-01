@@ -26,6 +26,8 @@
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
+        android:icon="${appIcon}"
+        android:roundIcon="${appIcon}"
         android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">

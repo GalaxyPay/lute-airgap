@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lute's dark ground (its avatar's background). -->
+    <color name="ic_launcher_background">#FF141216</color>
+    <!-- The dev build's: the red of its "Dev build" banner. -->
+    <color name="ic_launcher_dev_background">#FFB00020</color>
+</resources>

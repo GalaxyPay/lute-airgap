@@ -21,6 +21,7 @@ android {
         val dev = findProperty("dev") == "true"
         if (dev) applicationIdSuffix = ".dev"
         manifestPlaceholders["appLabel"] = if (dev) "Lute Airgap (dev)" else "Lute Airgap"
+        manifestPlaceholders["appIcon"] = if (dev) "@mipmap/ic_launcher_dev" else "@mipmap/ic_launcher"
     }
     buildTypes {
         // The published build (build.sh release). Left unsigned here: it is

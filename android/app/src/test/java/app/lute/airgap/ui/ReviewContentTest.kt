@@ -1,17 +1,21 @@
 package app.lute.airgap.ui
 
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.hasTestTag
 import app.lute.airgap.Field
 import app.lute.airgap.Group
 import app.lute.airgap.Network
 import app.lute.airgap.Review
 import app.lute.airgap.Txn
 import app.lute.airgap.TxnStatus
+import app.lute.airgap.Warning
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -21,19 +25,25 @@ import org.robolectric.annotation.Config
 
 private const val ADDR = "RK7PKJMPXQ5ZQ6UUKHVEJ6XJ5D6X3W5PZ5Z6Y2B3C4D5E6F7G8H9JKLMNA"
 
-fun review(txns: Int, warnings: List<String> = emptyList()) = Review(
+/** [warnings] go on the last transaction; [fields] on every one. */
+fun review(txns: Int, warnings: List<Warning> = emptyList(), fields: Int = 3) = Review(
     id = "r1", request = "k3m9x2pq7h",
     network = Network("Algorand TestNet", true, "ALGO"),
     toSign = txns, total = txns, fee = "0.001 ALGO",
-    warnings = emptyList(), flagged = warnings.size, needsCare = warnings.isNotEmpty(), canSign = true,
+    warnings = emptyList(), flagged = warnings.size, needsCare = warnings.any { it.danger }, canSign = true,
     txns = (1..txns).map { i ->
         Txn(
             kind = "Payment", headline = "Send $i ALGO", status = TxnStatus.Sign, signer = ADDR,
             group = Group(i, txns), warnings = if (i == txns) warnings else emptyList(),
-            fields = listOf(Field("From", ADDR, true), Field("To", ADDR, true), Field("Amount", "$i ALGO", false)),
+            fields = listOf(Field("From", ADDR, true), Field("To", ADDR, true), Field("Amount", "$i ALGO", false)) +
+                (4..fields).map { Field("Field $it", "value $it", false) },
+            raw = "{\n  \"amt\": ${i}000000,\n  \"type\": \"pay\"\n}",
         )
     },
 )
+
+private val danger = Warning("REKEY: hands ALL control of this account to another address.", danger = true)
+private val caution = Warning("A smart contract call can move funds in ways this screen cannot show.", danger = false)
 
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w360dp-h640dp")
@@ -47,36 +57,102 @@ class ReviewContentTest {
         AirgapTheme { ReviewContent(r, onSign = { signed++ }, onReject = { rejected++ }) }
     }
 
-    private fun scrollToEnd() {
-        rule.onNodeWithTag("review-list").performScrollToNode(hasTestTag("reject"))
+    /** Scrolls the page to its end, as reading it does. */
+    private fun read() {
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("page-end"))
         rule.waitForIdle()
     }
 
-    @Test fun signingWaitsUntilEveryTransactionWasSeen() {
-        show(review(txns = 12))
-        // The slider comes after every card: until the list has been
-        // scrolled past them all, there is nothing to slide.
+    private fun next() {
+        read()
+        rule.onNodeWithTag("next").performClick()
+        rule.waitForIdle()
+    }
+
+    @Test fun signingIsOnTheLastPage() {
+        show(review(txns = 3))
+        rule.onNodeWithTag("position").assertTextEquals("1 of 3")
+        // Until every transaction has been shown, there is nothing to slide.
         rule.onNodeWithTag("slide-handle", useUnmergedTree = true).assertDoesNotExist()
-        scrollToEnd()
+        next()
+        next()
+        rule.onNodeWithTag("position").assertTextEquals("3 of 3")
+        read()
         rule.slide(1.2f)
         assertEquals(1, signed)
     }
 
-    @Test fun warningsMustBeAcknowledged() {
-        show(review(txns = 2, warnings = listOf("REKEY: control of this account moves to another address.")))
-        scrollToEnd()
+    @Test fun previousGoesBack() {
+        show(review(txns = 2))
+        next()
+        rule.onNodeWithTag("position").assertTextEquals("2 of 2")
+        rule.onNodeWithText("Previous transaction").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("position").assertTextEquals("1 of 2")
+        // A page once read stays read.
+        rule.onNodeWithTag("next").assertIsEnabled()
+    }
+
+    @Test fun nextWaitsForTheEndOfThePage() {
+        show(review(txns = 2, fields = 40))
+        rule.onNodeWithTag("next").assertIsNotEnabled()
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("page-end"))
+        rule.waitForIdle()
+        rule.onNodeWithTag("next").assertIsEnabled()
+    }
+
+    @Test fun dangerWarningsMustBeAcknowledged() {
+        show(review(txns = 2, warnings = listOf(danger)))
+        next()
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("page-end"))
         rule.slide(1.2f)
-        assertEquals("signed without acknowledging the warnings", 0, signed)
-        rule.onNodeWithTag("acknowledge").performScrollTo().performClick()
-        rule.onNodeWithTag("reject").performScrollTo()
+        assertEquals("signed without acknowledging the warning", 0, signed)
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("acknowledge"))
+        rule.onNodeWithTag("acknowledge").performClick()
+        rule.waitForIdle()
         rule.slide(1.2f)
         assertEquals(1, signed)
+    }
+
+    @Test fun aDangerWarningHoldsBackNext() {
+        val r = review(txns = 2).let { it.copy(txns = listOf(it.txns[0].copy(warnings = listOf(danger)), it.txns[1])) }
+        show(r)
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("page-end"))
+        rule.onNodeWithTag("next").assertIsNotEnabled()
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("acknowledge"))
+        rule.onNodeWithTag("acknowledge").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("next").assertIsEnabled()
+    }
+
+    @Test fun cautionsNeedNoAcknowledgement() {
+        show(review(txns = 1, warnings = listOf(caution)))
+        rule.onNodeWithTag("cautions").assertExists()
+        rule.onNodeWithTag("acknowledge").assertDoesNotExist()
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("page-end"))
+        rule.slide(1.2f)
+        assertEquals(1, signed)
+    }
+
+    @Test fun rawShowsTheTransactionAndKeepsTheWarnings() {
+        show(review(txns = 1, warnings = listOf(danger)))
+        rule.onNodeWithTag("raw").assertDoesNotExist()
+        rule.onNodeWithTag("raw-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("raw").assertExists()
+        rule.onNodeWithText("\"type\": \"pay\"", substring = true).assertExists()
+        rule.onNodeWithText("Amount").assertDoesNotExist()
+        // The warning, and what it asks, stay in the raw view.
+        rule.onNodeWithText(danger.text).assertExists()
+        rule.onNodeWithTag("acknowledge").assertExists()
+        rule.onNodeWithTag("raw-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Amount").assertExists()
     }
 
     @Test fun rejectAlwaysWorks() {
-        show(review(txns = 12, warnings = listOf("a warning")))
-        // Without acknowledging the warning: rejecting needs nothing.
-        scrollToEnd()
+        show(review(txns = 12, warnings = listOf(danger)))
+        // On the first page, without reading anything: rejecting needs nothing.
         rule.onNodeWithTag("reject").performClick()
         assertEquals(1, rejected)
         assertEquals(0, signed)

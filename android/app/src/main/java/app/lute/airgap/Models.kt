@@ -34,6 +34,12 @@ data class Field(val label: String, val value: String, val address: Boolean)
 
 data class Group(val position: Int, val size: Int)
 
+/**
+ * A warning from the core. [danger] ones are red and must be acknowledged
+ * before signing; the others are cautions, amber, and need nothing more.
+ */
+data class Warning(val text: String, val danger: Boolean)
+
 enum class TxnStatus { Sign, NoKey, Context }
 
 data class Txn(
@@ -42,8 +48,10 @@ data class Txn(
     val status: TxnStatus,
     val signer: String,
     val group: Group?,
-    val warnings: List<String>,
+    val warnings: List<Warning>,
     val fields: List<Field>,
+    /** The transaction as indented JSON, printable ASCII only: for the raw view. */
+    val raw: String = "",
 )
 
 data class Review(
@@ -53,9 +61,10 @@ data class Review(
     val toSign: Int,
     val total: Int,
     val fee: String,
-    val warnings: List<String>,
+    /** About the request as a whole. */
+    val warnings: List<Warning>,
     val flagged: Int,
-    /** Signing also needs the warnings acknowledged. */
+    /** Signing also needs each danger warning acknowledged. */
     val needsCare: Boolean,
     val canSign: Boolean,
     val txns: List<Txn>,
@@ -71,7 +80,7 @@ data class Review(
                 toSign = o.getInt("toSign"),
                 total = o.getInt("total"),
                 fee = o.getString("fee"),
-                warnings = o.optJSONArray("warnings")?.strings().orEmpty(),
+                warnings = o.optJSONArray("warnings")?.warnings().orEmpty(),
                 flagged = o.getInt("flagged"),
                 needsCare = o.getBoolean("needsCare"),
                 canSign = o.getBoolean("canSign"),
@@ -86,10 +95,11 @@ data class Review(
                         },
                         signer = t.optString("signer", ""),
                         group = t.optJSONObject("group")?.let { Group(it.getInt("position"), it.getInt("size")) },
-                        warnings = t.optJSONArray("warnings")?.strings().orEmpty(),
+                        warnings = t.optJSONArray("warnings")?.warnings().orEmpty(),
                         fields = t.getJSONArray("fields").objects().map {
                             Field(it.getString("label"), it.getString("value"), it.optBoolean("address"))
                         },
+                        raw = t.optString("raw", ""),
                     )
                 },
             )
@@ -127,5 +137,7 @@ data class Policy(val ok: Boolean, val lockedDown: Boolean, val findings: List<F
 private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
 private fun JSONArray.strings() = (0 until length()).map { getString(it) }
+
+private fun JSONArray.warnings() = objects().map { Warning(it.getString("text"), it.optBoolean("danger")) }
 
 private fun JSONArray.ints() = (0 until length()).map { getInt(it) }

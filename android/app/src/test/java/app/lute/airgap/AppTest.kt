@@ -350,9 +350,10 @@ class ModelsTest {
     @Test fun parsesAReview() {
         val json = """
             {"id":"abc","request":"k3m9x2pq7h","network":{"name":"Algorand TestNet","known":true,"unit":"ALGO"},
-             "toSign":1,"total":2,"fee":"0.001 ALGO","warnings":["MIXED NETWORKS"],"flagged":2,"needsCare":true,"canSign":true,
+             "toSign":1,"total":2,"fee":"0.001 ALGO","warnings":[{"text":"MIXED NETWORKS","danger":true}],"flagged":2,"dangers":2,"needsCare":true,"canSign":true,
              "txns":[{"kind":"Payment","headline":"Send 1 ALGO","status":"sign","signer":"S","group":{"position":1,"size":2},
-                      "warnings":["REKEY"],"fields":[{"label":"To","value":"T","address":true}]},
+                      "warnings":[{"text":"REKEY","danger":true},{"text":"App call","danger":false}],
+                      "fields":[{"label":"To","value":"T","address":true}],"raw":"{\n  \"type\": \"pay\"\n}"},
                      {"kind":"Payment","headline":"Receive","status":"context","signer":"","group":null,"warnings":[],"fields":[]}]}
         """.trimIndent()
         val r = Review.parse(json)
@@ -362,6 +363,10 @@ class ModelsTest {
         assertEquals(null, r.txns[1].group)
         assertTrue(r.needsCare)
         assertTrue(r.txns[0].fields[0].address)
+        assertEquals(listOf(Warning("MIXED NETWORKS", true)), r.warnings)
+        assertEquals(listOf(Warning("REKEY", true), Warning("App call", false)), r.txns[0].warnings)
+        assertEquals("{\n  \"type\": \"pay\"\n}", r.txns[0].raw)
+        assertEquals("", r.txns[1].raw)
     }
 
     @Test fun parsesAPolicy() {
