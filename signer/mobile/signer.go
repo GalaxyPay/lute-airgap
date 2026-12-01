@@ -226,8 +226,21 @@ func (s *Signer) Touch() error {
 	return s.live()
 }
 
-// Unlocked is true while the keys are open and in time.
-func (s *Signer) Unlocked() bool { return s.Touch() == nil }
+// Unlocked is true while the keys are open and in time. Unlike Touch it
+// does not count as activity, so the UI can poll it without keeping the
+// keys open; when the time is up it locks them.
+func (s *Signer) Unlocked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ks == nil {
+		return false
+	}
+	if !s.deadline.IsZero() && s.now().After(s.deadline) {
+		s.lock()
+		return false
+	}
+	return true
+}
 
 // CheckAirgap is called whenever the airgap facts change. It locks the keys
 // at once if the device no longer passes the policy.

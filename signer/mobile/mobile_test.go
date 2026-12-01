@@ -133,6 +133,17 @@ func TestAutoLock(t *testing.T) {
 		t.Fatal("the keystore is still open")
 	}
 
+	// Asking whether keys are open is not activity: polling must not keep
+	// them open.
+	s.Unlock(pass, offline)
+	for range 6 {
+		c.t = c.t.Add(time.Minute)
+		s.Unlocked()
+	}
+	if s.Unlocked() || s.ks != nil {
+		t.Fatal("polling Unlocked kept the keys open")
+	}
+
 	s.Unlock(pass, offline)
 	s.SetAutoLock(0)
 	c.t = c.t.Add(24 * time.Hour)
