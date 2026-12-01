@@ -1,0 +1,405 @@
+package mobile
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/release"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/testutil"
+)
+
+const pass = "correct horse battery"
+
+var fastKDF = keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1}
+
+func facts(f FactsJSON) string {
+	b, _ := json.Marshal(f)
+	return string(b)
+}
+
+var offline = facts(FactsJSON{AirplaneMode: true})
+
+type clock struct{ t time.Time }
+
+func (c *clock) now() time.Time { return c.t }
+
+func newTestSigner(t *testing.T) (*Signer, *clock) {
+	t.Helper()
+	c := &clock{time.Unix(1_700_000_000, 0)}
+	s := NewSigner(t.TempDir(), 0)
+	s.kdf = fastKDF
+	s.now = c.now
+	if err := s.Setup(pass, offline); err != nil {
+		t.Fatal(err)
+	}
+	return s, c
+}
+
+// decode unmarshals a JSON result: decode[T](t)(s.Call(...)).
+func decode[T any](t *testing.T) func(string, error) T {
+	return func(s string, err error) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v T
+		if err := json.Unmarshal([]byte(s), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func restore(t *testing.T, s *Signer, kt keys.Type) AccountJSON {
+	t.Helper()
+	seed := make([]byte, keys.SeedBytes)
+	rand.Read(seed)
+	mn, _ := keys.SeedToMnemonic(seed)
+	return decode[AccountJSON](t)(s.Restore(string(kt), mn, ""))
+}
+
+func TestPolicy(t *testing.T) {
+	cases := []struct {
+		name   string
+		facts  string
+		ok     bool
+		locked bool
+	}{
+		{"offline", offline, true, false},
+		{"airplane off", facts(FactsJSON{}), false, false},
+		{"socket", facts(FactsJSON{AirplaneMode: true, SocketOpened: true}), false, false},
+		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []string{"com.evil/.Tapper"}}), false, false},
+		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true, DebuggingEnabled: true}), true, false},
+		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: RequiredRestrictions}), true, true},
+		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: RequiredRestrictions[1:]}), true, false},
+		{"owner, not pinned", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, Restrictions: RequiredRestrictions}), true, false},
+		{"unreadable", "{", false, false},
+		{"empty", "", false, false},
+	}
+	for _, c := range cases {
+		p := decode[PolicyJSON](t)(Policy(c.facts), nil)
+		if p.OK != c.ok || p.LockedDown != c.locked {
+			t.Errorf("%s: ok %v locked %v, findings %+v", c.name, p.OK, p.LockedDown, p.Findings)
+		}
+		if err := requireAirgap(c.facts); (err == nil) != c.ok {
+			t.Errorf("%s: requireAirgap = %v", c.name, err)
+		}
+	}
+}
+
+func TestUnlock(t *testing.T) {
+	s, _ := newTestSigner(t)
+	s.Lock()
+	if s.Unlocked() {
+		t.Fatal("unlocked after Lock")
+	}
+	if err := s.Unlock("wrong passphrase!", offline); !errors.Is(err, keystore.ErrWrongPassphrase) {
+		t.Fatalf("wrong passphrase: %v", err)
+	}
+	var ae *AirgapError
+	if err := s.Unlock(pass, facts(FactsJSON{})); !errors.As(err, &ae) {
+		t.Fatalf("airplane mode off: %v", err)
+	}
+	if err := s.Unlock(pass, offline); err != nil || !s.Unlocked() {
+		t.Fatalf("unlock: %v", err)
+	}
+}
+
+func TestAutoLock(t *testing.T) {
+	s, c := newTestSigner(t)
+	c.t = c.t.Add(4 * time.Minute)
+	if err := s.Touch(); err != nil {
+		t.Fatal("locked before the auto-lock time")
+	}
+	// Touch moved the deadline on.
+	c.t = c.t.Add(4 * time.Minute)
+	if _, err := s.Accounts(); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(5*time.Minute + time.Second)
+	if _, err := s.Accounts(); !errors.Is(err, ErrLocked) {
+		t.Fatalf("after the auto-lock time: %v", err)
+	}
+	if s.ks != nil {
+		t.Fatal("the keystore is still open")
+	}
+
+	s.Unlock(pass, offline)
+	s.SetAutoLock(0)
+	c.t = c.t.Add(24 * time.Hour)
+	if err := s.Touch(); err != nil {
+		t.Fatal("locked with auto-lock off")
+	}
+	if err := s.SetAutoLock(30); err == nil {
+		t.Fatal("accepted an auto-lock under a minute")
+	}
+}
+
+func TestNewKey(t *testing.T) {
+	s, c := newTestSigner(t)
+	for i := range 40 {
+		s.AddTiming(int64(i) * 1e6)
+	}
+	k := decode[NewKeyJSON](t)(s.NewKey("algo25"))
+	if len(k.Words) != MnemonicWords || len(k.Quiz) != 3 {
+		t.Fatalf("%d words, quiz %v", len(k.Words), k.Quiz)
+	}
+	// Writing the words down may take longer than the auto-lock.
+	c.t = c.t.Add(10 * time.Minute)
+	answer := func(wrong int) string {
+		var a []string
+		for i, q := range k.Quiz {
+			w := k.Words[q-1]
+			if i == wrong {
+				w = "abandon"
+				if k.Words[q-1] == w {
+					w = "ability"
+				}
+			}
+			a = append(a, strings.ToUpper(w))
+		}
+		return strings.Join(a, " ")
+	}
+	if _, err := s.SaveNewKey(answer(1), "Savings"); err == nil {
+		t.Fatal("saved with a wrong word")
+	}
+	acc := decode[AccountJSON](t)(s.SaveNewKey(answer(-1), "Savings"))
+	if acc.Addr != k.Addr || acc.Name != "Savings" || acc.Type != "algo25" {
+		t.Fatalf("saved %+v", acc)
+	}
+	if _, err := s.SaveNewKey(answer(-1), "again"); err == nil {
+		t.Fatal("saved the same key twice")
+	}
+	if _, err := s.NewKey("rsa"); err == nil {
+		t.Fatal("made a key of an unknown type")
+	}
+
+	// Locking throws an unsaved key away.
+	s.NewKey("algo25")
+	s.Lock()
+	s.Unlock(pass, offline)
+	if _, err := s.SaveNewKey("a b c", ""); err == nil {
+		t.Fatal("an unsaved key survived a lock")
+	}
+}
+
+func TestRestore(t *testing.T) {
+	s, _ := newTestSigner(t)
+	seed := make([]byte, keys.SeedBytes)
+	rand.Read(seed)
+	mn, _ := keys.SeedToMnemonic(seed)
+	preview := decode[AccountJSON](t)(s.RestorePreview("algo25", "  "+strings.ToUpper(mn)+" "))
+	got := decode[AccountJSON](t)(s.Restore("algo25", mn, ""))
+	if got.Addr != preview.Addr || got.Name != "Account 1" {
+		t.Fatalf("restored %+v, previewed %+v", got, preview)
+	}
+	var exists *ExistsError
+	if _, err := s.Restore("algo25", mn, ""); !errors.As(err, &exists) {
+		t.Fatalf("restoring twice: %v", err)
+	}
+	words := strings.Fields(mn)
+	words[3], words[4] = words[4], words[3]
+	if _, err := s.RestorePreview("algo25", strings.Join(words, " ")); err == nil && words[3] != words[4] {
+		t.Fatal("accepted words out of order")
+	}
+	if err := s.Delete(got.Addr, "wrong passphrase!"); err == nil {
+		t.Fatal("deleted without the passphrase")
+	}
+	if err := s.Delete(got.Addr, pass); err != nil {
+		t.Fatal(err)
+	}
+	if list := decode[[]AccountJSON](t)(s.Accounts()); len(list) != 0 {
+		t.Fatalf("%d accounts left", len(list))
+	}
+}
+
+func TestReviewAndSign(t *testing.T) {
+	s, _ := newTestSigner(t)
+	ed := restore(t, s, keys.Algo25)
+	fa := restore(t, s, keys.Falcon25)
+	other := testutil.RandomAddress()
+	txns := testutil.Group(
+		testutil.Pay(ed.Addr, other, 1_000_000),
+		testutil.Pay(fa.Addr, other, 2_000_000),
+		testutil.Pay(other, ed.Addr, 5),
+	)
+	req := testutil.Unsigned("k3m9x2pq7h", []testutil.Item{
+		{Txn: txns[0], Signer: ed.Addr}, {Txn: txns[1], Signer: fa.Addr}, {Txn: txns[2]},
+	}, nil)
+
+	rv := decode[ReviewJSON](t)(s.Review(req))
+	if rv.ToSign != 2 || rv.Total != 3 || !rv.CanSign || rv.Request != "k3m9x2pq7h" {
+		t.Fatalf("review %+v", rv)
+	}
+	if rv.Txns[0].Status != "sign" || rv.Txns[2].Status != "context" || rv.Txns[0].Group == nil {
+		t.Fatalf("transactions %+v", rv.Txns)
+	}
+
+	// Signing re-checks the airgap, and failing it locks.
+	var ae *AirgapError
+	if _, err := s.Sign(rv.ID, facts(FactsJSON{})); !errors.As(err, &ae) {
+		t.Fatalf("signed with airplane mode off: %v", err)
+	}
+	if s.Unlocked() {
+		t.Fatal("still unlocked after the airgap failed")
+	}
+	s.Unlock(pass, offline)
+	if _, err := s.Sign(rv.ID, offline); !errors.Is(err, ErrNoReview) {
+		t.Fatalf("a review survived a lock: %v", err)
+	}
+
+	rv = decode[ReviewJSON](t)(s.Review(req))
+	signed, err := s.Sign(rv.ID, offline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := format.ParseRequest(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "k3m9x2pq7h" || len(got.Items) != 3 {
+		t.Fatalf("signed file %+v", got)
+	}
+	var file struct {
+		Txns []struct {
+			Stxn string `json:"stxn"`
+		} `json:"txns"`
+	}
+	json.Unmarshal(signed, &file)
+	if file.Txns[0].Stxn == "" || file.Txns[1].Stxn == "" || file.Txns[2].Stxn != "" {
+		t.Fatal("signatures are not where they belong")
+	}
+	if _, err := s.Sign(rv.ID, offline); !errors.Is(err, ErrNoReview) {
+		t.Fatalf("signed the same review twice: %v", err)
+	}
+	if _, err := s.Sign("made-up", offline); !errors.Is(err, ErrNoReview) {
+		t.Fatalf("signed an unknown review: %v", err)
+	}
+}
+
+func TestWarningsNeedCare(t *testing.T) {
+	s, _ := newTestSigner(t)
+	ed := restore(t, s, keys.Algo25)
+	tx := testutil.Pay(ed.Addr, testutil.RandomAddress(), 1)
+	tx.RekeyTo = testutil.Addr(testutil.RandomAddress())
+	rv := decode[ReviewJSON](t)(s.Review(testutil.Unsigned("rekey1", []testutil.Item{{Txn: tx, Signer: ed.Addr}}, nil)))
+	if !rv.NeedsCare || rv.Flagged == 0 || len(rv.Txns[0].Warnings) == 0 {
+		t.Fatalf("a rekey raised no warning: %+v", rv)
+	}
+}
+
+func TestNothingToSign(t *testing.T) {
+	s, _ := newTestSigner(t)
+	restore(t, s, keys.Algo25)
+	someone := testutil.RandomAddress()
+	rv := decode[ReviewJSON](t)(s.Review(testutil.Unsigned("nokey1", []testutil.Item{
+		{Txn: testutil.Pay(someone, someone, 1), Signer: someone},
+	}, nil)))
+	if rv.CanSign || rv.Txns[0].Status != "noKey" {
+		t.Fatalf("review %+v", rv)
+	}
+	if _, err := s.Sign(rv.ID, offline); err == nil {
+		t.Fatal("signed a request with nothing to sign")
+	}
+}
+
+func TestExportByQR(t *testing.T) {
+	s, _ := newTestSigner(t)
+	restore(t, s, keys.Falcon25)
+	restore(t, s, keys.Algo25)
+	accounts, err := s.ExportAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := NewQREncoder(accounts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := NewQRDecoder()
+	if err := dec.Add("not ours"); !IsNotOurs(err) {
+		t.Fatalf("foreign code: %v", err)
+	}
+	for i := 0; !dec.Done(); i++ {
+		if i > 10*enc.Blocks() {
+			t.Fatal("never finished")
+		}
+		dec.Add(enc.Next())
+	}
+	if !bytes.Equal(dec.Payload(), accounts) || dec.Known() != dec.Blocks() {
+		t.Fatal("payload differs")
+	}
+}
+
+func TestWords(t *testing.T) {
+	var got []string
+	json.Unmarshal([]byte(Suggest("ab", 3)), &got)
+	if len(got) != 3 || got[0] != "abandon" {
+		t.Fatalf("suggest: %v", got)
+	}
+	if Suggest("", 5) != "[]" || Suggest("zzz", 5) != "[]" {
+		t.Fatal("suggested for nothing")
+	}
+	for in, want := range map[string]string{"aband": "abandon", "Zoo ": "zoo", "ab": "", "qqq": "", "": ""} {
+		if got := Complete(in); got != want {
+			t.Errorf("Complete(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func updateTar(t *testing.T, sk release.SecretKey, kind, version, name string, apk []byte) []byte {
+	t.Helper()
+	sig, err := sk.Sign(apk, kind+" "+version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{name, apk}, {name + ".minisig", sig}} {
+		w.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.data)), Typeflag: tar.TypeReg})
+		w.Write(f.data)
+	}
+	w.Close()
+	return buf.Bytes()
+}
+
+func TestCheckUpdate(t *testing.T) {
+	old := Version
+	Version = "1.0.0"
+	t.Cleanup(func() { Version = old })
+	sk, _ := release.GenerateKey()
+	keys := []release.PublicKey{sk.Public()}
+	apk := []byte("PK an apk")
+
+	u, err := checkUpdate(keys, updateTar(t, sk, release.KindAndroid, "1.1.0", "lute-airgap-android-1.1.0.apk", apk))
+	if err != nil || u.Version != "1.1.0" || !bytes.Equal(u.Apk, apk) || u.KeyID != sk.Public().IDString() {
+		t.Fatalf("good update: %+v, %v", u, err)
+	}
+	if _, err := checkUpdate(keys, updateTar(t, sk, release.KindAndroid, "1.0.0", "a.apk", apk)); err == nil {
+		t.Fatal("accepted the version already running")
+	}
+	if _, err := checkUpdate(keys, updateTar(t, sk, release.KindUpdate, "1.1.0", "a.apk", apk)); err == nil {
+		t.Fatal("accepted a stick update as an app update")
+	}
+	other, _ := release.GenerateKey()
+	if _, err := checkUpdate(keys, updateTar(t, other, release.KindAndroid, "1.1.0", "a.apk", apk)); !IsTampered(err) {
+		t.Fatalf("unknown key: %v", err)
+	}
+	if _, err := checkUpdate(nil, updateTar(t, sk, release.KindAndroid, "1.1.0", "a.apk", apk)); err == nil {
+		t.Fatal("accepted an update with no release keys built in")
+	}
+	if _, err := checkUpdate(keys, make([]byte, MaxUpdateBytes+1)); err == nil {
+		t.Fatal("accepted an oversized file")
+	}
+}
