@@ -14,6 +14,9 @@ type FactsJSON struct {
 	// SocketOpened is true if the app managed to open an Internet socket,
 	// which its missing INTERNET permission should make impossible.
 	SocketOpened bool `json:"socketOpened"`
+	// NetworkConnected is true when the phone is connected to any network
+	// (Wi-Fi, mobile data, Ethernet), whether or not this app can use it.
+	NetworkConnected bool `json:"networkConnected"`
 	AirplaneMode bool `json:"airplaneMode"`
 	WifiOn       bool `json:"wifiOn"`
 	BluetoothOn  bool `json:"bluetoothOn"`
@@ -92,7 +95,12 @@ func evaluate(f FactsJSON) PolicyJSON {
 	if f.SocketOpened {
 		add("block", "The app could open a network connection, which should be impossible. This phone or this app has been changed.")
 	} else {
-		add("ok", "The app has no network access.")
+		add("ok", "Lute Airgap itself cannot use a network.")
+	}
+	// Other apps and the phone itself can, so a connected phone is not
+	// offline, whatever this app can do.
+	if f.NetworkConnected {
+		add("block", "This phone is connected to a network. Disconnect it: turn on airplane mode, and leave Wi-Fi off.")
 	}
 	if f.AirplaneMode {
 		add("ok", "Airplane mode is on.")

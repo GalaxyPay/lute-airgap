@@ -333,6 +333,31 @@ func (s *Signer) Accounts() (string, error) {
 	return marshal(out)
 }
 
+// RecoveryPhrase returns an account's 25 recovery words, as a JSON array,
+// once the passphrase has been typed again: as the stick's "Show recovery
+// phrase", for writing down a phrase that was lost.
+func (s *Signer) RecoveryPhrase(addr, passphrase string) (string, error) {
+	ks, err := s.checkPassphrase(passphrase)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stillOpen(ks); err != nil {
+		return "", err
+	}
+	seed, err := ks.Seed(addr)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	mn, err := keys.SeedToMnemonic(seed)
+	if err != nil {
+		return "", err
+	}
+	return marshal(strings.Fields(mn))
+}
+
 // Rename names an account.
 func (s *Signer) Rename(addr, name string) error {
 	s.mu.Lock()

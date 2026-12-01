@@ -77,6 +77,7 @@ func TestPolicy(t *testing.T) {
 		{"offline", offline, true, false},
 		{"airplane off", facts(FactsJSON{}), false, false},
 		{"socket", facts(FactsJSON{AirplaneMode: true, SocketOpened: true}), false, false},
+		{"connected to Wi-Fi in airplane mode", facts(FactsJSON{AirplaneMode: true, WifiOn: true, NetworkConnected: true}), false, false},
 		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []string{"com.evil/.Tapper"}}), false, false},
 		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true, DebuggingEnabled: true}), true, false},
 		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
@@ -562,5 +563,27 @@ func TestBluetoothHeldOffIsNotWarnedAbout(t *testing.T) {
 	}
 	if warns(FactsJSON{AirplaneMode: true, BluetoothOn: true, Restrictions: []string{"no_bluetooth"}}) {
 		t.Error("Bluetooth held off: warned anyway")
+	}
+}
+
+func TestRecoveryPhrase(t *testing.T) {
+	s, _ := newTestSigner(t)
+	seed := make([]byte, keys.SeedBytes)
+	rand.Read(seed)
+	mn, _ := keys.SeedToMnemonic(seed)
+	a := decode[AccountJSON](t)(s.Restore("falcon25", mn, ""))
+	if _, err := s.RecoveryPhrase(a.Addr, "wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
+		t.Fatalf("wrong passphrase: %v", err)
+	}
+	words := decode[[]string](t)(s.RecoveryPhrase(a.Addr, pass))
+	if strings.Join(words, " ") != mn {
+		t.Fatalf("got %v, want %s", words, mn)
+	}
+	if _, err := s.RecoveryPhrase("NOSUCHADDRESS", pass); err == nil {
+		t.Fatal("a phrase for an unknown account")
+	}
+	s.Lock()
+	if _, err := s.RecoveryPhrase(a.Addr, pass); !IsLocked(err) {
+		t.Fatalf("locked: %v", err)
 	}
 }
