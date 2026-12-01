@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/core"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/entropy"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
@@ -737,7 +738,7 @@ func (a *app) signRequest(r request) (res signedResult, done bool, err error) {
 		return res, false, nil
 	}
 	a.ui.Busy("Signing", "Signing with your keys. Falcon keys take a few seconds...")
-	stxns, err := a.sign(req, rv)
+	stxns, err := core.Sign(a.ks, req, rv)
 	if err != nil {
 		return res, false, err
 	}
@@ -910,10 +911,7 @@ func signCode() string {
 func (a *app) reviewScreens(name string, rv review.File) bool {
 	ui := a.ui
 	n := len(rv.Txns)
-	flagged := len(rv.Warnings)
-	for _, t := range rv.Txns {
-		flagged += len(t.Warnings)
-	}
+	flagged := core.Flagged(rv)
 	network := rv.Network.Name
 	if !rv.Network.Known {
 		network = tui.Yellow(network)
@@ -1086,48 +1084,6 @@ func (a *app) txnLines(t review.Txn) []string {
 		lines = append(lines, wrapped...)
 	}
 	return lines
-}
-
-func (a *app) sign(req *format.Request, rv review.File) ([][]byte, error) {
-	derived := map[string]*keys.Key{}
-	defer func() {
-		for _, k := range derived {
-			k.Dispose()
-		}
-	}()
-	out := make([][]byte, len(rv.Txns))
-	for i, t := range rv.Txns {
-		if t.Status != review.Sign {
-			continue
-		}
-		key := derived[t.Signer]
-		if key == nil {
-			meta, ok := a.ks.Get(t.Signer)
-			if !ok {
-				return nil, errors.New("No key for that address on this device")
-			}
-			seed, err := a.ks.Seed(t.Signer)
-			if err != nil {
-				return nil, err
-			}
-			key, err = keys.Derive(meta.Type, seed)
-			wipe(seed)
-			if err != nil {
-				return nil, err
-			}
-			if key.Addr != t.Signer {
-				key.Dispose()
-				return nil, errors.New("A stored key does not match its address. The key storage is damaged.")
-			}
-			derived[t.Signer] = key
-		}
-		blob, err := key.Sign(req.Items[i].Txn)
-		if err != nil {
-			return nil, err
-		}
-		out[i] = blob
-	}
-	return out, nil
 }
 
 func wipe(b []byte) {
