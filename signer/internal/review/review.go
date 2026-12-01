@@ -117,7 +117,7 @@ var networks = map[string]knownNetwork{
 	"wGHE2Pwdvd7S12BL5FaOP20EGYesN73ktiC1qzkkit8=": {"Algorand MainNet", "ALGO", "mainnet-v1.0"},
 	"SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=": {"Algorand TestNet", "ALGO", "testnet-v1.0"},
 	"mFgazF+2uRS1tMiL9dsj01hJGySEmPN28B/TjjvpVW0=": {"Algorand BetaNet", "ALGO", "betanet-v1.0"},
-	"r20fSQI8gWe/kFZziNonSPCXLwcQmH/nxROvnnueWOk=": {"Voi MainNet", "VOI", "voimain-v1.0"},
+	"r20fSQI8gWe/kFZziNonSPCXLwcQmH/nxROvnnueWOk=": {"Voi", "VOI", "voimain-v1.0"},
 }
 
 // localNetworks are development networks, matched by genesis id alone: every
@@ -153,7 +153,9 @@ func NetworkOf(tx types.Transaction) Network {
 	}
 	return Network{
 		Name: fmt.Sprintf("Unrecognized network %q (%s)", Printable(id, 40), hash),
-		Unit: "coin",
+		// Every network but Voi spends ALGO: a new LocalNet or test
+		// network, most likely.
+		Unit: "ALGO",
 	}
 }
 
@@ -594,7 +596,7 @@ func Review(req *format.Request, ctx Context) File {
 	if !out.Network.Known {
 		// The genesis hash ties a transaction to its own network, so one for
 		// an unknown network cannot spend on a known one.
-		out.Warnings = append(out.Warnings, Warning{Severity: Caution, Text: out.Network.Name + ". Amounts are shown in that network's base coin."})
+		out.Warnings = append(out.Warnings, Warning{Severity: Caution, Text: out.Network.Name + ". Amounts are shown in ALGO, its base coin."})
 	}
 	for i, item := range req.Items {
 		out.Txns = append(out.Txns, describe(item, i, ctx))

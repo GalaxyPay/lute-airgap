@@ -223,3 +223,16 @@ func TestRawShowsTheTransaction(t *testing.T) {
 		t.Fatalf("escaped raw does not read back: %v %v", err, parsed["apar"])
 	}
 }
+
+func TestUnknownNetworkSpendsALGO(t *testing.T) {
+	tx := testutil.Pay(me, them, 2_000_000)
+	tx.GenesisHash[0] ^= 0xff
+	tx.GenesisID = "devnet-v1"
+	r := reviewOf(t, nil, testutil.Item{Txn: tx, Signer: me})
+	if r.Network.Known || r.Network.Unit != "ALGO" || !strings.Contains(r.Txns[0].Headline, "Send 2 ALGO") {
+		t.Fatalf("unknown network: %+v, %q", r.Network, r.Txns[0].Headline)
+	}
+	if len(r.Warnings) != 1 || r.Warnings[0].Severity != review.Caution || !strings.Contains(r.Warnings[0].Text, "Unrecognized network") {
+		t.Fatalf("warnings: %+v", r.Warnings)
+	}
+}
