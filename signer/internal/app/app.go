@@ -945,10 +945,12 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 		summary = ui.Para(fmt.Sprintf("This request raised %d %s in yellow. Check %s before you sign.", cautions, plural(cautions, "caution", "cautions"), plural(cautions, "it", "them")), tui.Yellow)
 	}
 	rule := tui.Dim(strings.Repeat("-", ui.Cols()))
+	// Tab shows a transaction raw, as Lute's "View raw" does, and back.
+	raw := map[int]bool{}
 
 	for i := 0; i < n; {
 		last := i+1 == n
-		body := a.txnLines(rv.Txns[i])
+		body := a.txnLines(rv.Txns[i], raw[i])
 		if i == 0 {
 			body = join(overview, []string{"", rule, ""}, body)
 		}
@@ -985,7 +987,12 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			esc = "Reject"
 		}
 		hints = append(hints, tui.Hint{Key: escKey, Action: esc})
-		keys := []tui.KeyName{tui.KeyEnter, tui.KeyLeft, tui.KeyEscape}
+		view := "Show raw"
+		if raw[i] {
+			view = "Show summary"
+		}
+		hints = append(hints, tui.Hint{Key: "Tab", Action: view})
+		keys := []tui.KeyName{tui.KeyEnter, tui.KeyLeft, tui.KeyEscape, tui.KeyTab}
 		if !signHere {
 			// Right moves on like Enter, but never signs.
 			keys = append(keys, tui.KeyRight)
@@ -995,6 +1002,8 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			body,
 			tui.PagerOpts{Hints: hints, Keys: keys, MustReachEnd: true, EnterOnly: true})
 		switch {
+		case key == tui.KeyTab:
+			raw[i] = !raw[i]
 		case key == tui.KeyEscape:
 			return false
 		case key == tui.KeyLeft:
@@ -1067,7 +1076,10 @@ func (a *app) warningLines(ws []review.Warning) []string {
 	return lines
 }
 
-func (a *app) txnLines(t review.Txn) []string {
+// txnLines shows a transaction: its headline, what this device does with
+// it and its warnings, then its fields, or with raw set the transaction
+// itself as JSON. The warnings stay in either view.
+func (a *app) txnLines(t review.Txn, raw bool) []string {
 	ui := a.ui
 	lines := append(ui.Para(t.Headline, tui.Bold), "")
 	switch t.Status {
@@ -1086,6 +1098,9 @@ func (a *app) txnLines(t review.Txn) []string {
 		lines = append(lines, a.warningLines(t.Warnings)...)
 	}
 	lines = append(lines, "")
+	if raw {
+		return append(lines, rawLines(t.Raw, ui.Cols())...)
+	}
 	for _, f := range t.Fields {
 		if f.Address {
 			lines = append(lines, tui.Cyan(f.Label))
@@ -1100,6 +1115,24 @@ func (a *app) txnLines(t review.Txn) []string {
 		lines = append(lines, wrapped...)
 	}
 	return lines
+}
+
+// rawLines fits the raw JSON to cols, keeping its indentation: a line too
+// long is cut, and goes on two spaces further in than it started.
+// review.Raw is printable ASCII, so a byte is a column.
+func rawLines(raw string, cols int) []string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		pad := strings.Repeat(" ", len(line)-len(strings.TrimLeft(line, " "))+2)
+		// Every cut takes more than the pad it adds, so this ends.
+		room := max(cols, len(pad)+8)
+		for len(line) > room {
+			out = append(out, line[:room])
+			line = pad + line[room:]
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func wipe(b []byte) {
