@@ -36,6 +36,10 @@ sealed interface Screen {
     data object Status : Screen
     /** Reached from Unlock too, so it works with the keys locked. */
     data object Release : Screen { override val needsKeys = false }
+    // Updating uses no keys, and the picker takes the app to the
+    // background, which locks them.
+    data object Update : Screen { override val needsKeys = false }
+    class UpdateReady(val update: UpdateInfo) : Screen { override val needsKeys = false }
 }
 
 /** Choices for the auto-lock, in seconds; 0 never locks by time. */
@@ -232,12 +236,43 @@ class App(
         onError = { e -> refused(e) },
     ) {
         device.release()
-        leaveRelease()
+        backToStatus()
         message = "This phone is released: other apps, settings and adb work again, and Lute Airgap can be uninstalled like any app. Your keys are still here."
     }
 
-    /** Back from Release: to Status if the keys are open, else Unlock. */
-    fun leaveRelease() {
+    /**
+     * Checks the update [read] gets from the stick. The stick is given back
+     * (tier 2: unmounted) as soon as the file is read, whatever the result.
+     */
+    fun checkUpdate(read: () -> ByteArray) = run(
+        "Checking the update",
+        {
+            val data = try {
+                read()
+            } finally {
+                device.endReadingStick()
+            }
+            backend.checkUpdate(data)
+        },
+    ) { screen = Screen.UpdateReady(it) }
+
+    /** The picker closed without a file. */
+    fun noUpdateChosen() = device.endReadingStick()
+
+    /**
+     * Installs a checked update. The app closes when the new version
+     * replaces it, and opens again.
+     */
+    fun installUpdate(update: UpdateInfo) = run("Installing version ${update.version}", { device.install(update.apk) }) {
+        message = if (device.owner) {
+            "Installing version ${update.version}. Lute Airgap restarts when it is done, locked; your keys stay."
+        } else {
+            "Confirm the install when Android asks. Lute Airgap restarts when it is done, locked; your keys stay."
+        }
+    }
+
+    /** Back from Release or Update: to Status if the keys are open, else Unlock. */
+    fun backToStatus() {
         if (backend.unlocked()) screen = Screen.Status else lockedOut(null)
     }
 

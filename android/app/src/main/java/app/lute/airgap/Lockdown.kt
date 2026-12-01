@@ -47,6 +47,18 @@ interface Device {
      * settings, so in tier 2 this is the only way to turn it on.
      */
     fun openAirplaneSettings()
+
+    /**
+     * Before [picker] opens to choose an update on a USB stick. In tier 2
+     * this lets the stick mount and the picker run; endReadingStick takes
+     * both back, and so does the next lockDown once reading is over.
+     */
+    fun beginReadingStick(picker: Intent) {}
+
+    fun endReadingStick() {}
+
+    /** Installs a checked update over this app (Update.kt). */
+    fun install(apk: ByteArray) {}
 }
 
 /** A phone where the app is not device owner, and cannot become one. */
@@ -83,9 +95,16 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
 
     override val owner get() = dpm.isDeviceOwnerApp(pkg)
 
+    /** Set while an update is read from a stick; see beginReadingStick. */
+    @Volatile private var picker: String? = null
+
     override fun lockDown() {
         if (!owner) return
-        for (r in required) dpm.addUserRestriction(admin, r)
+        val reading = picker
+        for (r in required) {
+            if (reading != null && r in STICK) continue
+            dpm.addUserRestriction(admin, r)
+        }
         // Never DISALLOW_AIRPLANE_MODE: it forbids airplane mode, and
         // switches it off. Cleared in case an earlier build set it.
         if (Build.VERSION.SDK_INT >= 28) dpm.clearUserRestriction(admin, UserManager.DISALLOW_AIRPLANE_MODE)
@@ -94,7 +113,7 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
         dpm.setPermittedInputMethods(admin, emptyList())
         dpm.setScreenCaptureDisabled(admin, true)
         // Also takes back Settings, if openAirplaneSettings let it in.
-        dpm.setLockTaskPackages(admin, arrayOf(pkg))
+        dpm.setLockTaskPackages(admin, listOfNotNull(pkg, reading).toTypedArray())
         if (Build.VERSION.SDK_INT >= 28) {
             // The power menu, to switch off, and the phone's own screen lock.
             // Quick settings stay hidden in lock-task mode whatever is
@@ -106,6 +125,24 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
         }
         if (!lockTask(activity)) activity.startLockTask()
     }
+
+    override fun beginReadingStick(picker: Intent) {
+        if (!owner) return
+        val app = picker.resolveActivity(activity.packageManager)?.packageName ?: return
+        this.picker = app
+        dpm.setLockTaskPackages(admin, arrayOf(pkg, app))
+        for (r in STICK) dpm.clearUserRestriction(admin, r)
+    }
+
+    override fun endReadingStick() {
+        if (picker == null) return
+        picker = null
+        if (!owner) return
+        for (r in STICK) dpm.addUserRestriction(admin, r)
+        dpm.setLockTaskPackages(admin, arrayOf(pkg))
+    }
+
+    override fun install(apk: ByteArray) = installUpdate(activity, apk, owner, admin)
 
     override fun release() {
         if (!owner) return
@@ -122,6 +159,14 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
     }
 
     companion object {
+        /**
+         * Lifted while an update is read from a stick. Android will not
+         * mount a USB disk while either is set (StorageManagerService
+         * isMountDisallowed; seen on a phone as "Ignoring mount due to
+         * policy").
+         */
+        private val STICK = setOf(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, UserManager.DISALLOW_USB_FILE_TRANSFER)
+
         /** Whether the app is pinned in lock-task mode. */
         fun lockTask(context: Context): Boolean =
             context.getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE

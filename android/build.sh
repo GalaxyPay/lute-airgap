@@ -3,8 +3,12 @@
 #
 #   ./build.sh app            the app, android/app/out/lute-airgap-<version>.apk
 #   ./build.sh app-dev        a dev build for trying the UI: a separate app,
-#                             app.lute.airgap.dev, that takes any passphrase.
+#                             app.lute.airgap.dev, that takes any passphrase
+#                             and trusts the test release key.
 #                             android/app/out/lute-airgap-dev-<version>.apk
+#   VERSION=x.y.z ./build.sh dev-update
+#                             a newer dev build as a signed update file:
+#                             android/app/out/lute-airgap-android-x.y.z.tar
 #   ./build.sh app-test       the app's UI tests, on the JVM with Robolectric
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
 #   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
@@ -17,6 +21,8 @@
 # builds trust only os/test/release-test.pub, whose secret half is in the
 # repository, so their update can be signed here.
 set -euo pipefail
+# Failures inside $(...) stop the script too.
+shopt -s inherit_errexit
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 mode=${1:-aar}
@@ -87,6 +93,18 @@ spike() {
 	cp "$here/spike/build/outputs/apk/debug/spike-debug.apk" "$here/spike/out/lute-airgap-spike-$version.apk"
 }
 
+# appdev VERSION: the dev build at that version. It trusts only the test
+# release key (os/test/release-test.pub), whose secret half is in the
+# repository, so dev-update can sign its updates.
+appdev() {
+	local version=$1
+	aar "$version" "$(keys_from "$repo/os/test/release-test.pub")" dev
+	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug 		-PversionName="$version-dev" -PversionCode="$(versioncode "$version")" -Pdev=true
+	mkdir -p "$here/app/out"
+	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-dev-$version.apk"
+	echo "android/app/out/lute-airgap-dev-$version.apk"
+}
+
 # versioncode 1.2.3 -> 10203: Android needs it to rise with every release.
 versioncode() {
 	local IFS=.
@@ -108,12 +126,19 @@ app)
 	echo "android/app/out/lute-airgap-$version.apk"
 	;;
 app-dev)
-	version=${VERSION:-$(cat "$repo/signer/VERSION")}
-	aar "$version" "" dev
-	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug 		-PversionName="$version-dev" -PversionCode="$(versioncode "$version")" -Pdev=true
-	mkdir -p "$here/app/out"
-	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-dev-$version.apk"
-	echo "android/app/out/lute-airgap-dev-$version.apk"
+	appdev "${VERSION:-$(cat "$repo/signer/VERSION")}"
+	;;
+dev-update)
+	# A newer dev build, signed with the test release key and packed as the
+	# update file the dev app reads from a stick. VERSION must be higher
+	# than the installed one's.
+	version=${VERSION:?set VERSION, higher than the installed dev build}
+	apk=$(appdev "$version" | tail -n 1)
+	out=$here/app/out
+	cp "$repo/$apk" "$out/lute-airgap-android-$version.apk"
+	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key 		-kind lute-airgap-android -version "$version" "android/app/out/lute-airgap-android-$version.apk")
+	"$repo/os/pack-update.sh" "$out/lute-airgap-android-$version.apk" "$out/lute-airgap-android-$version.tar"
+	echo "android/app/out/lute-airgap-android-$version.tar"
 	;;
 app-test)
 	# Rebuilt every time, so the tests compile against the current Go API.
@@ -144,7 +169,7 @@ shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-dev|app-test|aar|spike|spike-update|shell]" >&2
+	echo "usage: $0 [app|app-dev|dev-update|app-test|aar|spike|spike-update|shell]" >&2
 	exit 2
 	;;
 esac

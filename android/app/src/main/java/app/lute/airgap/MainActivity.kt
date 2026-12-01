@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
         device = AndroidDevice(this, backend.policyRestrictions())
         app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings, device)
         setContent { AirgapTheme { AppRoot(app) } }
+        InstallEvents.listener = { text -> runOnUiThread { app.message = text } }
         // Touches are ignored while another app draws over this one, so an
         // overlay cannot trick the user into sliding to sign.
         findViewById<View>(android.R.id.content).filterTouchesWhenObscured = true
@@ -57,6 +58,11 @@ class MainActivity : ComponentActivity() {
             this, radios, IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         app.airgapChanged()
+    }
+
+    override fun onDestroy() {
+        InstallEvents.listener = null
+        super.onDestroy()
     }
 
     override fun onResume() {

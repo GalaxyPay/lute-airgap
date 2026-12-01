@@ -52,6 +52,11 @@ interface Backend {
     fun sign(reviewId: String, facts: String): ByteArray
 
     fun policy(facts: String): Policy
+    /**
+     * Checks an update file (lute-airgap-android-<version>.tar): signed by a
+     * built-in release key, for this app, and newer. Throws otherwise.
+     */
+    fun checkUpdate(data: ByteArray): UpdateInfo
     /** The user restrictions a locked-down phone must keep. */
     fun policyRestrictions(): List<String>
     fun suggest(prefix: String, max: Int): List<String>
@@ -59,6 +64,9 @@ interface Backend {
     fun qrSource(payload: ByteArray): QrSource
     fun qrSink(): QrSink
 }
+
+/** An update whose signature checked out; install [apk] as it is. */
+class UpdateInfo(val version: String, val keyId: String, val apk: ByteArray)
 
 /** An endless loop of QR codes for one payload. */
 interface QrSource {
@@ -120,6 +128,7 @@ class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Back
     override fun sign(reviewId: String, facts: String): ByteArray = signer.sign(reviewId, facts)
 
     override fun policy(facts: String) = Policy.parse(Mobile.policy(facts))
+    override fun checkUpdate(data: ByteArray) = Mobile.checkUpdate(data).let { UpdateInfo(it.version, it.keyID, it.apk) }
     override fun policyRestrictions() = JSONArray(Mobile.policyRestrictions()).let { a ->
         (0 until a.length()).map { a.getString(it) }
     }

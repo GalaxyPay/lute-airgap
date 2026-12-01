@@ -1,5 +1,8 @@
 package app.lute.airgap.ui
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -52,6 +55,8 @@ import app.lute.airgap.Level
 import app.lute.airgap.NewKey
 import app.lute.airgap.Policy
 import app.lute.airgap.Screen
+import app.lute.airgap.UpdateInfo
+import app.lute.airgap.readUpdate
 import kotlinx.coroutines.delay
 import java.security.MessageDigest
 
@@ -102,6 +107,8 @@ fun AppRoot(app: App) {
                 Screen.ChangePassphrase -> ChangePassphrase(app)
                 Screen.Status -> Status(app)
                 Screen.Release -> ReleasePhone(app)
+                Screen.Update -> UpdateScreen(app)
+                is Screen.UpdateReady -> UpdateReady(app, s.update)
             }
             app.busy?.let { Busy(it) }
           }
@@ -129,7 +136,8 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Reviewing -> { a -> a.reject(s.review) }
     Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
-    Screen.Release -> { a -> a.leaveRelease() }
+    Screen.Release -> { a -> a.backToStatus() }
+    Screen.Update, is Screen.UpdateReady -> { a -> a.backToStatus() }
     else -> null
 }
 
@@ -620,6 +628,9 @@ private fun Status(app: App) {
                 )
             }
         }
+        OutlinedButton(onClick = { app.go(Screen.Update) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Update from a USB stick")
+        }
         if (app.device.owner) {
             OutlinedButton(onClick = { app.go(Screen.Release) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Release this phone")
@@ -639,11 +650,43 @@ private fun Status(app: App) {
 }
 
 @Composable
+private fun UpdateScreen(app: App) {
+    val context = LocalContext.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) app.noUpdateChosen() else app.checkUpdate { readUpdate(context, uri) }
+    }
+    Page("Update", { app.backToStatus() }) {
+        Text("Download lute-airgap-android-<version>.tar from the Lute Airgap releases on a computer, and copy it to a USB stick.")
+        Text("Tap Choose the update file, then plug the stick into this phone, and choose the file on it. A stick plugged in before may not show.")
+        Text("Only an update signed with a Lute Airgap release key, and newer than this version (${app.backend.version()}), is accepted.")
+        Button(
+            onClick = {
+                val types = arrayOf("application/x-tar", "application/octet-stream", "*/*")
+                app.device.beginReadingStick(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
+                )
+                pick.launch(types)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Choose the update file") }
+    }
+}
+
+@Composable
+private fun UpdateReady(app: App, update: UpdateInfo) = Page("Install the update?", { app.backToStatus() }) {
+    Text("Version ${update.version}, signed with release key ${update.keyId}.", style = MaterialTheme.typography.titleMedium)
+    Text("It replaces version ${app.backend.version()}. Your keys and settings stay.")
+    Text("Check the key against the one published in the Lute Airgap docs.", style = MaterialTheme.typography.bodySmall)
+    Button(onClick = { app.installUpdate(update) }, modifier = Modifier.fillMaxWidth()) { Text("Install") }
+    OutlinedButton(onClick = { app.backToStatus() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+}
+
+@Composable
 private fun ReleasePhone(app: App) {
     PassphrasePage(
         app, "Release this phone?",
         "This lifts the lockdown: other apps, settings, Wi-Fi and adb work again, and Lute Airgap gives up control of the phone and can be uninstalled. Your keys stay. To set the phone up as a dedicated device again, it must be reset. Type your passphrase to release it.",
-        "Passphrase", null, onBack = { app.leaveRelease() }, doneLabel = "Release",
+        "Passphrase", null, onBack = { app.backToStatus() }, doneLabel = "Release",
         resetKey = app.rejections,
     ) { app.releasePhone(it) }
 }

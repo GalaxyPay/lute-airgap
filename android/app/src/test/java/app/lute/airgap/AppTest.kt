@@ -88,6 +88,10 @@ private class FakeBackend : Backend {
     override fun sign(reviewId: String, facts: String): ByteArray { live(); return "signed".toByteArray() }
     override fun policy(facts: String) = Policy(true, false, emptyList())
     override fun policyRestrictions() = listOf("no_install_apps")
+    override fun checkUpdate(data: ByteArray): UpdateInfo {
+        if (String(data) != "signed update") throw Exception("This update is not signed by a Lute Airgap release key.")
+        return UpdateInfo("9.9.9", "ABCD", byteArrayOf(1, 2, 3))
+    }
     // Works with the keys locked, as the core's does.
     override fun checkPassphrase(passphrase: String) {
         if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
@@ -175,6 +179,48 @@ class AppTest {
         settle()
         assertEquals(1, released)
         assertTrue(owned.screen is Screen.Unlock)
+    }
+
+    private class StickDevice : Device {
+        var reading = 0
+        val installed = mutableListOf<ByteArray>()
+        override val owner = true
+        override fun lockDown() {}
+        override fun release() {}
+        override val airplaneMode = true
+        override fun openAirplaneSettings() {}
+        override fun endReadingStick() { reading-- }
+        override fun install(apk: ByteArray) { installed += apk }
+    }
+
+    @Test fun aSignedUpdateIsShownThenInstalled() {
+        val device = StickDevice()
+        val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
+        backend.open = true
+        owned.go(Screen.Update)
+        owned.checkUpdate { "signed update".toByteArray() }
+        settle()
+        val ready = owned.screen as Screen.UpdateReady
+        assertEquals("9.9.9", ready.update.version)
+        assertEquals("the stick is given back once read", -1, device.reading)
+        owned.installUpdate(ready.update)
+        settle()
+        assertEquals(1, device.installed.size)
+    }
+
+    @Test fun aBadUpdateIsRefusedAndTheStickGivenBack() {
+        val device = StickDevice()
+        val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
+        backend.open = true
+        owned.go(Screen.Update)
+        owned.checkUpdate { "tampered".toByteArray() }
+        settle()
+        assertEquals(Screen.Update, owned.screen)
+        assertTrue(owned.message!!.contains("not signed"))
+        owned.checkUpdate { throw java.io.IOException("unplugged") }
+        settle()
+        assertEquals(-2, device.reading)
+        assertTrue(device.installed.isEmpty())
     }
 
     @Test fun leavingDuringACallKeepsTheReasonForLocking() {
