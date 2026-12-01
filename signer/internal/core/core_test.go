@@ -107,16 +107,23 @@ func TestCheckUpdate(t *testing.T) {
 }
 
 func TestNeedsCare(t *testing.T) {
+	danger := func(s string) review.Warning { return review.Warning{Text: s, Severity: review.Danger} }
+	caution := func(s string) review.Warning { return review.Warning{Text: s, Severity: review.Caution} }
 	quiet := review.File{Txns: []review.Txn{{}, {}}}
 	if NeedsCare(quiet) || Flagged(quiet) != 0 {
 		t.Fatal("a request without warnings needs care")
 	}
-	perTxn := review.File{Txns: []review.Txn{{}, {Warnings: []string{"a", "b"}}}}
-	if !NeedsCare(perTxn) || Flagged(perTxn) != 2 {
+	perTxn := review.File{Txns: []review.Txn{{}, {Warnings: []review.Warning{danger("a"), danger("b")}}}}
+	if !NeedsCare(perTxn) || Flagged(perTxn) != 2 || Dangers(perTxn) != 2 {
 		t.Fatalf("per-transaction warnings: flagged %d", Flagged(perTxn))
 	}
-	whole := review.File{Warnings: []string{"incomplete group"}, Txns: []review.Txn{{Warnings: []string{"rekey"}}}}
+	whole := review.File{Warnings: []review.Warning{danger("incomplete group")}, Txns: []review.Txn{{Warnings: []review.Warning{danger("rekey")}}}}
 	if !NeedsCare(whole) || Flagged(whole) != 2 {
 		t.Fatalf("request warnings: flagged %d", Flagged(whole))
+	}
+	// Cautions are counted, but signing needs nothing more for them.
+	mild := review.File{Warnings: []review.Warning{caution("unknown network")}, Txns: []review.Txn{{Warnings: []review.Warning{caution("app call")}}}}
+	if NeedsCare(mild) || Flagged(mild) != 2 || Dangers(mild) != 0 {
+		t.Fatalf("cautions: needs care %v, flagged %d, dangers %d", NeedsCare(mild), Flagged(mild), Dangers(mild))
 	}
 }

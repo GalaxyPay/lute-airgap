@@ -45,6 +45,35 @@ type Group struct {
 	Position, Size int
 }
 
+// Severity says how much a warning asks of the person signing.
+type Severity int
+
+const (
+	// Caution is worth knowing, but common and usually intended (a smart
+	// contract call, say): it is shown in amber, and signing goes ahead as
+	// usual.
+	Caution Severity = iota
+	// Danger moves funds or control in a way that is easy to miss or
+	// cannot be undone: it is shown in red, and signing takes a deliberate
+	// extra act.
+	Danger
+)
+
+// Warning is one thing the person signing must know about.
+type Warning struct {
+	Text     string
+	Severity Severity
+}
+
+// Texts returns the warnings' texts.
+func Texts(ws []Warning) []string {
+	out := make([]string, len(ws))
+	for i, w := range ws {
+		out[i] = w.Text
+	}
+	return out
+}
+
 // Txn is the review of one transaction.
 type Txn struct {
 	Index int
@@ -53,10 +82,13 @@ type Txn struct {
 	Headline string
 	Fields   []Field
 	// Warnings are things that move funds or control in ways easy to miss.
-	Warnings []string
+	Warnings []Warning
 	Status   Status
 	Signer   string
 	Group    *Group
+	// Raw is the transaction itself as indented JSON, for those who want
+	// to check every field (see raw.go).
+	Raw string
 }
 
 // Network identifies the chain a transaction is for.
@@ -72,7 +104,7 @@ type File struct {
 	ID       string
 	Network  Network
 	Txns     []Txn
-	Warnings []string
+	Warnings []Warning
 	// FeeToSign is the total fee of the transactions this device will sign,
 	// in base units.
 	FeeToSign uint64
@@ -223,7 +255,7 @@ type describer struct {
 	ctx    Context
 	net    Network
 	fields []Field
-	warns  []string
+	warns  []Warning
 }
 
 func (d *describer) who(addr string) string {
@@ -245,8 +277,15 @@ func (d *describer) addr(label string, a types.Address) {
 	d.fields = append(d.fields, Field{Label: label, Value: s, Address: true})
 }
 
-func (d *describer) warn(format string, a ...any) {
-	d.warns = append(d.warns, fmt.Sprintf(format, a...))
+// danger warns of something that moves funds or control in a way that is
+// easy to miss or cannot be undone.
+func (d *describer) danger(format string, a ...any) {
+	d.warns = append(d.warns, Warning{Text: fmt.Sprintf(format, a...), Severity: Danger})
+}
+
+// caution notes something worth knowing that is usually intended.
+func (d *describer) caution(format string, a ...any) {
+	d.warns = append(d.warns, Warning{Text: fmt.Sprintf(format, a...), Severity: Caution})
 }
 
 func (d *describer) coin(amount uint64) string {
@@ -279,7 +318,7 @@ func describe(item format.Item, index int, ctx Context) Txn {
 		d.addr("To", tx.Receiver)
 		if tx.CloseRemainderTo != zeroAddr {
 			d.addr("Close account to", tx.CloseRemainderTo)
-			d.warn("CLOSES THE ACCOUNT: after this payment, the ENTIRE remaining %s balance of %s is sent to %s.",
+			d.danger("CLOSES THE ACCOUNT: after this payment, the ENTIRE remaining %s balance of %s is sent to %s.",
 				d.net.Unit, ShortAddr(sender), d.who(tx.CloseRemainderTo.String()))
 		}
 
@@ -314,11 +353,11 @@ func describe(item format.Item, index int, ctx Context) Txn {
 		d.addr("To", tx.AssetReceiver)
 		if tx.AssetSender != zeroAddr {
 			d.addr("Clawback from", tx.AssetSender)
-			d.warn("CLAWBACK: takes the asset out of %s, not out of the sender's account.", d.who(tx.AssetSender.String()))
+			d.danger("CLAWBACK: takes the asset out of %s, not out of the sender's account.", d.who(tx.AssetSender.String()))
 		}
 		if tx.AssetCloseTo != zeroAddr {
 			d.addr("Close asset to", tx.AssetCloseTo)
-			d.warn("CLOSES THE ASSET HOLDING: ALL remaining units of asset %s are sent to %s and the account opts out.",
+			d.danger("CLOSES THE ASSET HOLDING: ALL remaining units of asset %s are sent to %s and the account opts out.",
 				id, d.who(tx.AssetCloseTo.String()))
 		}
 
@@ -352,12 +391,12 @@ func describe(item format.Item, index int, ctx Context) Txn {
 			kind = "Asset destruction"
 			headline = "Destroy asset " + id
 			d.field("Asset ID", id)
-			d.warn("DESTROYS asset %s, or permanently removes every management address from it. This cannot be undone.", id)
+			d.danger("DESTROYS asset %s, or permanently removes every management address from it. This cannot be undone.", id)
 		default:
 			kind = "Asset reconfiguration"
 			headline = "Change who controls asset " + id
 			d.field("Asset ID", id)
-			d.warn("Changes the management addresses of asset %s. Any role not listed below is removed for good.", id)
+			d.danger("Changes the management addresses of asset %s. Any role not listed below is removed for good.", id)
 		}
 		for _, r := range roles {
 			d.addr(r.label+" address", r.addr)
@@ -379,7 +418,7 @@ func describe(item format.Item, index int, ctx Context) Txn {
 		switch {
 		case tx.Nonparticipation:
 			headline = "Mark the account as permanently non-participating"
-			d.warn("PERMANENT: the account can never take part in consensus again.")
+			d.danger("PERMANENT: the account can never take part in consensus again.")
 		case tx.VotePK != (types.VotePK{}):
 			headline = "Register participation keys (go online)"
 			d.field("Vote key", b64.EncodeToString(tx.VotePK[:]))
@@ -437,30 +476,30 @@ func describe(item format.Item, index int, ctx Context) Txn {
 			d.field("Access list", fmt.Sprintf("%d entries", len(tx.Access)))
 		}
 		if tx.OnCompletion == types.UpdateApplicationOC {
-			d.warn("REPLACES THE CODE of application %s.", id)
+			d.danger("REPLACES THE CODE of application %s.", id)
 		}
 		if tx.OnCompletion == types.DeleteApplicationOC {
-			d.warn("DELETES application %s.", id)
+			d.danger("DELETES application %s.", id)
 		}
 		if tx.ApplicationID != 0 {
-			d.warn("A smart contract call can move funds in ways this screen cannot show. Sign only if you trust the application.")
+			d.caution("A smart contract call can move funds in ways this screen cannot show. Sign only if you trust the application.")
 		}
 
 	default:
-		d.warn("This device does not know how to explain %q transactions. Do not sign unless you know exactly what it is.", Printable(kind, 16))
+		d.danger("This device does not know how to explain %q transactions. Do not sign unless you know exactly what it is.", Printable(kind, 16))
 	}
 
 	fee := uint64(tx.Fee)
 	d.field("Fee", d.coin(fee))
 	if fee >= highFee {
-		d.warn("UNUSUALLY HIGH FEE: %s.", d.coin(fee))
+		d.danger("UNUSUALLY HIGH FEE: %s.", d.coin(fee))
 	}
 	if tx.RekeyTo != zeroAddr {
 		d.addr("Rekey to", tx.RekeyTo)
 		if tx.RekeyTo == tx.Sender {
-			d.warn("REKEY: returns signing authority over %s to its own key.", ShortAddr(sender))
+			d.caution("REKEY: returns signing authority over %s to its own key.", ShortAddr(sender))
 		} else {
-			d.warn("REKEY: hands ALL control of %s to %s. Its current key will no longer be able to sign for it.",
+			d.danger("REKEY: hands ALL control of %s to %s. Its current key will no longer be able to sign for it.",
 				ShortAddr(sender), d.who(tx.RekeyTo.String()))
 		}
 	}
@@ -486,7 +525,7 @@ func describe(item format.Item, index int, ctx Context) Txn {
 	}
 	return Txn{
 		Index: index, Kind: kind, Headline: headline, Fields: d.fields,
-		Warnings: d.warns, Status: status, Signer: item.Signer,
+		Warnings: d.warns, Status: status, Signer: item.Signer, Raw: Raw(tx),
 	}
 }
 
@@ -501,7 +540,7 @@ func joinNumbers[T ~uint64](ids []T) string {
 // checkGroups verifies that every atomic group in the file is whole. A group
 // is all or nothing on chain, so a missing member is a transaction the user
 // would be agreeing to without seeing.
-func checkGroups(items []format.Item, txns []Txn, warnings *[]string) {
+func checkGroups(items []format.Item, txns []Txn, warnings *[]Warning) {
 	groups := map[types.Digest][]int{}
 	var order []types.Digest
 	for i, item := range items {
@@ -530,11 +569,11 @@ func checkGroups(items []format.Item, txns []Txn, warnings *[]string) {
 		for k, i := range idxs {
 			nums[k] = strconv.Itoa(i + 1)
 		}
-		*warnings = append(*warnings, fmt.Sprintf(
+		*warnings = append(*warnings, Warning{Severity: Danger, Text: fmt.Sprintf(
 			"INCOMPLETE GROUP: %s %s %s to an atomic group whose other members are missing from this file or out of order. They would execute together with transactions you cannot see here.",
-			plural(len(idxs), "transaction", "transactions"), strings.Join(nums, ", "), plural(len(idxs), "belongs", "belong")))
+			plural(len(idxs), "transaction", "transactions"), strings.Join(nums, ", "), plural(len(idxs), "belongs", "belong"))})
 		for _, i := range idxs {
-			txns[i].Warnings = append([]string{"Part of an incomplete group: see the summary."}, txns[i].Warnings...)
+			txns[i].Warnings = append([]Warning{{Text: "Part of an incomplete group: see the summary.", Severity: Danger}}, txns[i].Warnings...)
 		}
 	}
 }
@@ -548,12 +587,14 @@ func Review(req *format.Request, ctx Context) File {
 	out := File{ID: req.ID, Network: NetworkOf(first)}
 	for _, item := range req.Items {
 		if item.Txn.GenesisHash != first.GenesisHash || item.Txn.GenesisID != first.GenesisID {
-			out.Warnings = append(out.Warnings, "MIXED NETWORKS: the transactions in this file are not all for the same network.")
+			out.Warnings = append(out.Warnings, Warning{Severity: Danger, Text: "MIXED NETWORKS: the transactions in this file are not all for the same network."})
 			break
 		}
 	}
 	if !out.Network.Known {
-		out.Warnings = append(out.Warnings, out.Network.Name+". Amounts are shown in that network's base coin.")
+		// The genesis hash ties a transaction to its own network, so one for
+		// an unknown network cannot spend on a known one.
+		out.Warnings = append(out.Warnings, Warning{Severity: Caution, Text: out.Network.Name + ". Amounts are shown in that network's base coin."})
 	}
 	for i, item := range req.Items {
 		out.Txns = append(out.Txns, describe(item, i, ctx))
@@ -578,9 +619,9 @@ func Review(req *format.Request, ctx Context) File {
 			addrs = append(addrs, a)
 		}
 		sort.Strings(addrs)
-		out.Warnings = append(out.Warnings, fmt.Sprintf(
+		out.Warnings = append(out.Warnings, Warning{Severity: Caution, Text: fmt.Sprintf(
 			"No key on this device for %s: %d %s will be left unsigned.",
-			strings.Join(addrs, ", "), noKey, plural(noKey, "transaction", "transactions")))
+			strings.Join(addrs, ", "), noKey, plural(noKey, "transaction", "transactions"))})
 	}
 	return out
 }
