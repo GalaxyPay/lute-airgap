@@ -44,8 +44,8 @@ type TxnJSON struct {
 	Kind     string `json:"kind"`
 	Headline string `json:"headline"`
 	// Status is "sign", "noKey" or "context".
-	Status   string      `json:"status"`
-	Signer   string      `json:"signer"`
+	Status   string        `json:"status"`
+	Signer   string        `json:"signer"`
 	Group    *GroupJSON    `json:"group"`
 	Warnings []WarningJSON `json:"warnings"`
 	Fields   []FieldJSON   `json:"fields"`
@@ -73,6 +73,8 @@ type FieldJSON struct {
 	Label   string `json:"label"`
 	Value   string `json:"value"`
 	Address bool   `json:"address"`
+	// Name is the account's name when the address is an account here.
+	Name string `json:"name,omitempty"`
 }
 
 var statusNames = map[review.Status]string{review.Sign: "sign", review.NoKey: "noKey", review.ContextOnly: "context"}
@@ -122,6 +124,7 @@ func reviewJSON(id string, rv review.File) ReviewJSON {
 				Label:   review.Printable(f.Label, 60),
 				Value:   review.Printable(f.Value, 600),
 				Address: f.Address,
+				Name:    review.Printable(f.Name, 40),
 			})
 		}
 		out.Txns = append(out.Txns, tj)
