@@ -35,7 +35,7 @@ fun review(txns: Int, warnings: List<Warning> = emptyList(), fields: Int = 3) = 
         Txn(
             kind = "Payment", headline = "Send $i ALGO", status = TxnStatus.Sign, signer = ADDR,
             group = Group(i, txns), warnings = if (i == txns) warnings else emptyList(),
-            fields = listOf(Field("From", ADDR, true), Field("To", ADDR, true), Field("Amount", "$i ALGO", false)) +
+            fields = listOf(Field("From", ADDR, true, "Savings"), Field("To", ADDR, true), Field("Amount", "$i ALGO", false)) +
                 (4..fields).map { Field("Field $it", "value $it", false) },
             raw = "{\n  \"amt\": ${i}000000,\n  \"type\": \"pay\"\n}",
         )
@@ -86,7 +86,7 @@ class ReviewContentTest {
         show(review(txns = 2))
         next()
         rule.onNodeWithTag("position").assertTextEquals("2 of 2")
-        rule.onNodeWithText("Previous transaction").performClick()
+        rule.onNodeWithTag("previous").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("position").assertTextEquals("1 of 2")
         // A page once read stays read.
@@ -148,6 +148,11 @@ class ReviewContentTest {
         rule.onNodeWithTag("raw-toggle").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Amount").assertExists()
+    }
+
+    @Test fun anOwnAccountIsNamedOnItsAddress() {
+        show(review(txns = 1))
+        rule.onNodeWithTag("own-name", useUnmergedTree = true).assertTextEquals(" · Savings")
     }
 
     @Test fun rejectAlwaysWorks() {

@@ -30,7 +30,8 @@ data class NewKey(val words: List<String>, val addr: String, val typeLabel: Stri
 
 data class Network(val name: String, val known: Boolean, val unit: String)
 
-data class Field(val label: String, val value: String, val address: Boolean)
+/** [name] is set when [value] is the address of an account on this phone. */
+data class Field(val label: String, val value: String, val address: Boolean, val name: String = "")
 
 data class Group(val position: Int, val size: Int)
 
@@ -97,7 +98,7 @@ data class Review(
                         group = t.optJSONObject("group")?.let { Group(it.getInt("position"), it.getInt("size")) },
                         warnings = t.optJSONArray("warnings")?.warnings().orEmpty(),
                         fields = t.getJSONArray("fields").objects().map {
-                            Field(it.getString("label"), it.getString("value"), it.optBoolean("address"))
+                            Field(it.getString("label"), it.getString("value"), it.optBoolean("address"), it.optString("name", ""))
                         },
                         raw = t.optString("raw", ""),
                     )

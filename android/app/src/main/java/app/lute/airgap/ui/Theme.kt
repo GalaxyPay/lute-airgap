@@ -2,9 +2,16 @@ package app.lute.airgap.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -116,6 +123,14 @@ fun AirgapTheme(theme: String = "system", content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalBrand provides if (dark) DarkBrand else LightBrand) {
         MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
     }
+}
+
+/** A button's label led by a left chevron drawn at the text's size: Back, Previous. */
+@Composable
+fun RowScope.ChevronLabel(text: String, fontWeight: FontWeight? = null) {
+    Icon(AppIcons.ChevronLeft, contentDescription = null, modifier = Modifier.size(22.dp))
+    Spacer(Modifier.width(4.dp))
+    Text(text, fontWeight = fontWeight)
 }
 
 /** The main action of a screen, filled with Lute purple as in the wallet. */

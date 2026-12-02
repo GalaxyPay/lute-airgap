@@ -1,7 +1,10 @@
 package app.lute.airgap.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -101,11 +104,13 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         // Reject, where the request is for, and how far along.
         Column(Modifier.padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onReject, modifier = Modifier.testTag("reject")) {
-                    Icon(AppIcons.Close, contentDescription = null, tint = brand.danger, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Reject", color = brand.danger, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (page > 0) {
+                    TextButton(onClick = { page-- }, modifier = Modifier.testTag("previous")) {
+                        ChevronLabel("Previous", FontWeight.SemiBold)
+                    }
+                } else {
+                    Spacer(Modifier.width(12.dp))
                 }
                 Text(
                     "${review.network.name} · fee ${review.fee}",
@@ -183,22 +188,28 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
                 else -> null
             }
             hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = brand.muted, modifier = Modifier.testTag("hint")) }
-            if (last) {
-                SlideToSign(
-                    enabled = canSlide,
-                    label = "Slide to sign ${review.toSign} ${plural(review.toSign, "transaction", "transactions")}",
-                    onSigned = onSign,
-                )
-                if (n > 1) {
-                    TextButton(onClick = { page-- }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Previous transaction") }
+            // Reject is always here, one tap, beside Next or the slide.
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = onReject,
+                    modifier = Modifier.height(56.dp).testTag("reject"),
+                    border = BorderStroke(1.dp, brand.danger),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                ) {
+                    Text("Reject", color = brand.danger, fontWeight = FontWeight.SemiBold)
                 }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { page-- }, enabled = page > 0, modifier = Modifier.height(52.dp)) { Text("Previous") }
+                if (last) {
+                    SlideToSign(
+                        enabled = canSlide,
+                        label = "Slide to sign ${review.toSign}",
+                        onSigned = onSign,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
                     PrimaryButton(
                         onClick = { page++ },
                         enabled = pageDone,
-                        modifier = Modifier.weight(1f).height(52.dp).testTag("next"),
+                        modifier = Modifier.weight(1f).height(56.dp).testTag("next"),
                     ) { Text("Next: transaction ${page + 2}") }
                 }
             }
@@ -325,7 +336,19 @@ private fun FieldRow(f: Field) {
     val brand = LocalBrand.current
     if (f.address || f.value.length > 28) {
         Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(f.label, style = MaterialTheme.typography.labelMedium, color = brand.muted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(f.label, style = MaterialTheme.typography.labelMedium, color = brand.muted)
+                if (f.name.isNotEmpty()) {
+                    // An account on this phone: its name, beside the label.
+                    Text(
+                        " · ${f.name}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("own-name"),
+                    )
+                    Text(" on this phone", style = MaterialTheme.typography.labelMedium, color = brand.muted)
+                }
+            }
             Text(
                 f.value,
                 fontFamily = if (f.address) Mono else null,

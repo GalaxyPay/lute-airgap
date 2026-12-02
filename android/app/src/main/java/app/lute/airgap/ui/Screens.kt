@@ -40,6 +40,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -206,19 +209,61 @@ private fun Busy(label: String) {
     }
 }
 
-/** A scrolling page with a title, and an optional Back. */
+/** A screen's main action, shown beside Back at the bottom. */
+private class PageAction(val label: String, val enabled: Boolean = true, val onClick: () -> Unit)
+
+/**
+ * A scrolling page with a title. Back, and the page's main action if it
+ * has one, sit at the bottom, within reach of a thumb.
+ */
 @Composable
-private fun Page(title: String, onBack: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+private fun Page(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    action: PageAction? = null,
+    /** Icon buttons at the right of the title. */
+    titleActions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) TextButton(onClick = onBack) { Text("‹ Back") }
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(8.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp).heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            titleActions()
         }
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )
+        if (onBack != null || action != null) {
+            HorizontalDivider(color = LocalBrand.current.border)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (onBack != null) {
+                    OutlinedButton(
+                        onClick = onBack,
+                        modifier = (if (action == null) Modifier.weight(1f) else Modifier.width(112.dp)).height(52.dp).testTag("back"),
+                    ) { ChevronLabel("Back") }
+                }
+                if (action != null) {
+                    PrimaryButton(
+                        onClick = action.onClick,
+                        enabled = action.enabled,
+                        modifier = Modifier.weight(1f).height(52.dp).testTag("page-action"),
+                    ) { Text(action.label) }
+                }
+            }
+        }
     }
 }
 
@@ -226,7 +271,7 @@ private fun Page(title: String, onBack: (() -> Unit)? = null, content: @Composab
 @Composable
 private fun KeyboardPage(title: String, onBack: (() -> Unit)?, keyboard: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) { Page(title, onBack, content) }
+        Box(Modifier.weight(1f)) { Page(title, onBack, content = content) }
         keyboard()
     }
 }
@@ -234,7 +279,7 @@ private fun KeyboardPage(title: String, onBack: (() -> Unit)?, keyboard: @Compos
 // ----- first start, unlock ----------------------------------------------
 
 @Composable
-private fun Welcome(app: App) = Page("Welcome to Lute Airgap") {
+private fun Welcome(app: App) = Page("Welcome to Lute Airgap", action = PageAction("Get started") { app.go(Screen.NewPassphrase) }) {
     LuteBanner(app.backend.version())
     Text("This phone becomes an offline signing device for Lute Airgap accounts.")
     Text("It stays offline", fontWeight = FontWeight.Bold)
@@ -247,7 +292,6 @@ private fun Welcome(app: App) = Page("Welcome to Lute Airgap") {
             "Those words are how you get an account back if this phone is lost or broken.",
         color = CautionAmber,
     )
-    PrimaryButton(onClick = { app.go(Screen.NewPassphrase) }, modifier = Modifier.fillMaxWidth()) { Text("Get started") }
 }
 
 /** Typing a passphrase on the in-app keyboard. */
@@ -350,9 +394,6 @@ private fun Home(app: App) {
     TabScreen(app, Tab.Accounts) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Accounts", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            IconButton(onClick = { app.go(Screen.Export) }, enabled = any, modifier = Modifier.testTag("export")) {
-                Icon(AppIcons.QrCode, contentDescription = "Send accounts to Lute")
-            }
             IconButton(onClick = { app.lock() }, modifier = Modifier.testTag("lock")) {
                 Icon(AppIcons.Lock, contentDescription = "Lock")
             }
@@ -365,16 +406,21 @@ private fun Home(app: App) {
                 Text("No accounts yet. Create one, or restore one from its recovery phrase.", color = brand.muted)
             }
             app.accounts.forEach { a -> AccountCard(a) { app.go(Screen.AccountDetail(a)) } }
+            if (any) {
+                // How Lute learns of the accounts: shown where they are.
+                Button(
+                    onClick = { app.go(Screen.Export) },
+                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("export"),
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.accentSoft, contentColor = brand.accent),
+                ) {
+                    Icon(AppIcons.QrCode, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Send accounts to Lute", fontWeight = FontWeight.SemiBold)
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { app.go(Screen.ChooseType(false)) }, modifier = Modifier.weight(1f).height(48.dp)) { Text("New account") }
                 OutlinedButton(onClick = { app.go(Screen.ChooseType(true)) }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Restore") }
-            }
-            if (any) {
-                Text(
-                    "Send accounts to Lute (the code button above) to watch their balances and build requests there.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = brand.muted,
-                )
             }
             // Room for the Sign button, which rises above the tabs.
             Spacer(Modifier.height(16.dp))
@@ -589,7 +635,7 @@ private fun WordGrid(words: List<String>, count: Int, editing: Int? = null, onTa
 }
 
 @Composable
-private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", { app.discardNewKey() }) {
+private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", action = PageAction("I have written them down") { app.go(Screen.Quiz(key)) }) {
     Text(
         "Write these 25 words on paper, in order, with their numbers. Anyone who has them controls the account; if you lose them and this phone, the account is gone.",
         color = CautionAmber,
@@ -598,7 +644,6 @@ private fun ShowWords(app: App, key: NewKey) = Page("Recovery phrase", { app.dis
     WordGrid(key.words, key.words.size)
     Text("Account type: ${key.typeLabel}. Note this next to the words.")
     Text(key.addr, fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
-    PrimaryButton(onClick = { app.go(Screen.Quiz(key)) }, modifier = Modifier.fillMaxWidth()) { Text("I have written them down") }
     TextButton(onClick = { app.discardNewKey() }) { Text("Cancel and throw this key away") }
 }
 
@@ -705,11 +750,10 @@ private fun RestoreConfirm(app: App, type: String, words: List<String>, preview:
         NameEntry(app, "Name the account", "") { app.restore(type, words, it) }
         return
     }
-    Page("Is this the account?", { app.go(Screen.RestoreWords(type)) }) {
+    Page("Is this the account?", { app.go(Screen.RestoreWords(type)) }, PageAction("Yes, save it") { naming = true }) {
         Text("Type: ${preview.typeLabel}")
         Text(preview.addr, fontFamily = Mono)
         Text("If this is not the address you expected, the phrase belongs to the other kind of account. Go back and restore it as that kind.")
-        PrimaryButton(onClick = { naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Yes, save it") }
     }
 }
 
@@ -760,14 +804,13 @@ private fun PhrasePassphrase(app: App, account: Account) {
 
 @Composable
 private fun ShownPhrase(app: App, account: Account, words: List<String>) =
-    Page("Recovery phrase", { app.go(Screen.AccountDetail(account)) }) {
+    Page("Recovery phrase", action = PageAction("Done") { app.go(Screen.AccountDetail(account)) }) {
         Text("\"${account.name}\", ${account.typeLabel}.", style = MaterialTheme.typography.titleMedium)
         Text(
             "Write these 25 words on paper, in order, with their numbers, and the account type. Do not photograph them or type them into an online device.",
             color = CautionAmber,
         )
         WordGrid(words, words.size)
-        PrimaryButton(onClick = { app.go(Screen.AccountDetail(account)) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
     }
 
 @Composable
@@ -800,13 +843,12 @@ private fun Scan(app: App) = Page("Scan the request", { app.go(Screen.Home) }) {
 }
 
 @Composable
-private fun Signed(app: App, bytes: ByteArray, count: Int) = Page("Signed", { app.go(Screen.Home) }) {
+private fun Signed(app: App, bytes: ByteArray, count: Int) = Page("Signed", action = PageAction("Done") { app.go(Screen.Home) }) {
     Text(
         "$count ${if (count == 1) "transaction" else "transactions"} signed. In Lute, click Scan signed code and hold this screen up to the camera.",
         color = MaterialTheme.colorScheme.primary,
     )
     QrLoop(remember(bytes) { app.backend.qrSource(bytes) })
-    PrimaryButton(onClick = { app.go(Screen.Home) }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
 }
 
 // ----- settings, status -----------------------------------------------------
@@ -881,10 +923,11 @@ private fun Status(app: App) {
     LaunchedEffect(Unit) { app.policy { policy = it } }
     val context = LocalContext.current
     val fingerprint = remember { certFingerprint(context) }
-    TabScreen(app, Tab.Device) { Page("Device") {
-        OutlinedButton(onClick = { app.go(Screen.Settings) }, modifier = Modifier.fillMaxWidth().testTag("settings")) {
-            Text("Settings: auto-lock, theme, passphrase")
+    TabScreen(app, Tab.Device) { Page("Device", titleActions = {
+        IconButton(onClick = { app.go(Screen.Settings) }, modifier = Modifier.testTag("settings")) {
+            Icon(AppIcons.Settings, contentDescription = "Settings")
         }
+    }) {
         policy?.let { p ->
             Text(
                 if (!p.ok) "KEYS LOCKED: this phone fails the airgap check" else if (p.lockedDown) "Locked down" else "Not locked down",
@@ -934,30 +977,25 @@ private fun UpdateScreen(app: App) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) app.noUpdateChosen() else app.checkUpdate { readUpdate(context, uri) }
     }
-    Page("Update", { app.backToStatus() }) {
+    val choose = PageAction("Choose the update file") {
+        val types = arrayOf("application/x-tar", "application/octet-stream", "*/*")
+        app.device.beginReadingStick(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
+        )
+        pick.launch(types)
+    }
+    Page("Update", { app.backToStatus() }, choose) {
         Text("Download lute-airgap-android-<version>.tar from the Lute Airgap releases on a computer, and copy it to a USB stick.")
         Text("Tap Choose the update file, then plug the stick into this phone, and choose the file on it. A stick plugged in before may not show.")
         Text("Only an update signed with a Lute Airgap release key, and newer than this version (${app.backend.version()}), is accepted.")
-        PrimaryButton(
-            onClick = {
-                val types = arrayOf("application/x-tar", "application/octet-stream", "*/*")
-                app.device.beginReadingStick(
-                    Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
-                )
-                pick.launch(types)
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Choose the update file") }
     }
 }
 
 @Composable
-private fun UpdateReady(app: App, update: UpdateInfo) = Page("Install the update?", { app.backToStatus() }) {
+private fun UpdateReady(app: App, update: UpdateInfo) = Page("Install the update?", { app.backToStatus() }, PageAction("Install") { app.installUpdate(update) }) {
     Text("Version ${update.version}, signed with release key ${update.keyId}.", style = MaterialTheme.typography.titleMedium)
     Text("It replaces version ${app.backend.version()}. Your keys and settings stay.")
     Text("Check the key against the one published in the Lute Airgap docs.", style = MaterialTheme.typography.bodySmall)
-    PrimaryButton(onClick = { app.installUpdate(update) }, modifier = Modifier.fillMaxWidth()) { Text("Install") }
-    OutlinedButton(onClick = { app.backToStatus() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
 }
 
 @Composable
