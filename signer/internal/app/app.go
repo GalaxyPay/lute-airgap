@@ -1103,7 +1103,11 @@ func (a *app) txnLines(t review.Txn, raw bool) []string {
 	}
 	for _, f := range t.Fields {
 		if f.Address {
-			lines = append(lines, tui.Cyan(f.Label))
+			label := tui.Cyan(f.Label)
+			if f.Name != "" {
+				label += fmt.Sprintf("  %q, an account on this device", f.Name)
+			}
+			lines = append(lines, label)
 			for _, l := range tui.AddressLines(f.Value, ui.Cols()-4) {
 				lines = append(lines, "    "+l)
 			}

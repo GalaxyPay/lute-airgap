@@ -236,3 +236,22 @@ func TestUnknownNetworkSpendsALGO(t *testing.T) {
 		t.Fatalf("warnings: %+v", r.Warnings)
 	}
 }
+
+func TestOwnAccountIsNamedOnItsAddress(t *testing.T) {
+	r := reviewOf(t, nil, testutil.Item{Txn: testutil.Pay(me, them, 1), Signer: me})
+	var from, to *review.Field
+	for i, f := range r.Txns[0].Fields {
+		if strings.HasSuffix(f.Label, " is") {
+			t.Fatalf("a separate name field: %+v", f)
+		}
+		switch f.Label {
+		case "From":
+			from = &r.Txns[0].Fields[i]
+		case "To":
+			to = &r.Txns[0].Fields[i]
+		}
+	}
+	if from == nil || from.Value != me || from.Name != "Savings" || to == nil || to.Name != "" {
+		t.Fatalf("from %+v, to %+v", from, to)
+	}
+}
