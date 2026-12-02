@@ -26,6 +26,9 @@ type Field struct {
 	Value string
 	// Address values are rendered in full, on a line of their own.
 	Address bool
+	// Name is set when the address is an account on this device: its name
+	// there, shown beside the label.
+	Name string
 }
 
 // Status says what this device will do with a transaction.
@@ -273,10 +276,11 @@ func (d *describer) field(label, value string) {
 
 func (d *describer) addr(label string, a types.Address) {
 	s := a.String()
+	f := Field{Label: label, Value: s, Address: true}
 	if name, ok := d.ctx.Own[s]; ok {
-		d.field(label+" is", fmt.Sprintf("%q, an account on this device", Printable(name, 40)))
+		f.Name = Printable(name, 40)
 	}
-	d.fields = append(d.fields, Field{Label: label, Value: s, Address: true})
+	d.fields = append(d.fields, f)
 }
 
 // danger warns of something that moves funds or control in a way that is
