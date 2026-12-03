@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No INTERNET permission, on purpose: without it Android refuses the
+     app every socket. The policy checks that this still holds. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Only to see whether the phone is on a network (Facts.kt); it gives
+         no network use, which needs INTERNET. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Self-update (Update.kt): installs a signed update over this app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="true" />
+
+    <!-- To find Android's network settings (Lockdown.kt). -->
+    <queries>
+        <intent>
+            <action android:name="android.settings.AIRPLANE_MODE_SETTINGS" />
+        </intent>
+        <!-- The file picker, let into lock-task mode to read an update. -->
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:icon="${appIcon}"
+        android:roundIcon="${appIcon}"
+        android:label="${appLabel}"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="stateAlwaysHidden"
+            android:lockTaskMode="if_whitelisted">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Tier 2: inert unless the app is made device owner (Lockdown.kt). -->
+        <receiver
+            android:name=".AdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Self-update (Update.kt). -->
+        <receiver android:name=".InstallReceiver" android:exported="false" />
+        <receiver android:name=".UpdatedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Argon2id runs here and the process ends after each use, so its
+             memory is returned to Android (see Kdf.kt). -->
+        <service
+            android:name=".KdfService"
+            android:exported="false"
+            android:process=":kdf" />
+    </application>
+</manifest>

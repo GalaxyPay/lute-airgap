@@ -50,6 +50,48 @@ func TestStoreReopenAndWrongPassphrase(t *testing.T) {
 	}
 }
 
+// A Derive elsewhere (the Android app's KDF process) is used for every
+// derivation, its errors come back unchanged, and a key of the wrong length
+// is refused.
+func TestDeriveElsewhere(t *testing.T) {
+	dir := t.TempDir()
+	calls := 0
+	counting := func(p string, kdf KDF) ([]byte, error) {
+		calls++
+		return Argon2id(p, kdf)
+	}
+	ks, err := CreateWith(dir, "correct horse", fastKDF, counting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ks.Verify("correct horse") {
+		t.Fatal("Verify failed")
+	}
+	if err := ks.ChangePassphrase("battery staple", fastKDF); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("derive called %d times, want 3", calls)
+	}
+	// Made elsewhere, opened here: the same keys either way.
+	if _, err := Open(dir, "battery staple"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenWith(dir, "battery staple", counting); err != nil || calls != 4 {
+		t.Fatalf("OpenWith: %v, %d calls", err, calls)
+	}
+
+	failed := errors.New("the phone ran low on memory")
+	failing := func(string, KDF) ([]byte, error) { return nil, failed }
+	if _, err := OpenWith(dir, "battery staple", failing); err != failed {
+		t.Fatalf("derive error changed: %v", err)
+	}
+	short := func(string, KDF) ([]byte, error) { return make([]byte, 16), nil }
+	if _, err := OpenWith(dir, "battery staple", short); err == nil || errors.Is(err, ErrWrongPassphrase) {
+		t.Fatalf("short key: %v", err)
+	}
+}
+
 func TestChangePassphrase(t *testing.T) {
 	dir := t.TempDir()
 	ks, _ := Create(dir, "first passphrase", fastKDF)

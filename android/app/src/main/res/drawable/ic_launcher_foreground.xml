@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon's mark: about 44 of 108 dp wide, so it sits well inside the adaptive icon's
+     safe zone (the middle 66 of 108 dp) under every launcher's mask. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/lute_mark"
+    android:insetLeft="29.5%"
+    android:insetRight="29.5%"
+    android:insetTop="31%"
+    android:insetBottom="31%" />

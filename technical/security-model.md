@@ -4,6 +4,13 @@ This page says what Lute Airgap defends against, how, and where it stops.
 It is written to be checked: each claim points at the file that makes it
 true.
 
+Lute Airgap runs on two kinds of device: a bootable USB stick for a PC
+("the stick") and an Android app ("the phone"). They share the code that
+parses, reviews and signs, and the keystore format. Most of this page is
+about the stick, the stronger of the two. [The phone](#the-phone) says
+what is the same there, what is better and what is worse, and
+[Stick and phone compared](#stick-and-phone-compared) sums it up.
+
 ## What is being protected
 
 The private keys of Algorand accounts, and the owner's intent: a signature
@@ -14,15 +21,15 @@ should exist only for a transaction the owner has read and agreed to.
 - Controls the **online computer** completely: malware in the browser, a
   malicious Lute build, a hostile dapp, a compromised network.
 - May control the contents of the **transfer stick**, since it is written by
-  the online computer.
-- May later obtain the **boot stick** (loss or theft), while it is powered
-  off.
+  the online computer, and on the phone, the **QR codes** its camera reads.
+- May later obtain the **boot stick** or the **phone** (loss or theft),
+  while it is locked or powered off.
 
-Not assumed: an attacker who can modify the boot stick or the offline
-computer and then have the owner use it again. See
+Not assumed: an attacker who can modify the boot stick, the offline
+computer or the phone and then have the owner use it again. See
 [Limits](#limits).
 
-## Defences
+## Defenses: the stick
 
 ### No path to a network
 
@@ -94,15 +101,20 @@ transaction bytes in the request.
   addresses are never abbreviated where they must be compared.
 - Names and decimals supplied by the wallet are labeled as the wallet's
   claim, next to the raw amount and asset id.
-- Rekeys, close-outs, clawbacks, asset destruction, application updates and
-  deletions, high fees, unknown networks and transaction types the signer
-  cannot explain each raise a warning.
-- Known networks are Algorand MainNet, TestNet and BetaNet and Voi MainNet,
+- Rekeys to another address, close-outs, clawbacks, asset destruction and
+  reconfiguration, application updates and deletions, high fees, incomplete
+  groups, mixed networks and transaction types the signer cannot explain
+  each raise a red warning, which signing must acknowledge ("yes" on the
+  stick). Smart contract calls, rekeys back to the account's own key,
+  unknown networks and transactions with no key here raise a yellow one,
+  which is shown and needs nothing more.
+- Known networks are Algorand MainNet, TestNet and BetaNet and Voi,
   matched by genesis hash (and genesis id, when present). LocalNet
   (`dockernet-v1`, formerly `sandnet-v1`) is matched by genesis id alone,
   since each LocalNet creates its own genesis hash; a public network's hash
   under a LocalNet id is still treated as unknown. Anything else gets the
-  unknown-network warning.
+  unknown-network warning, and its amounts are shown in ALGO: Voi is the
+  only network with another base coin.
 - The group id of every atomic group is recomputed from the transactions in
   the file. A group with a member missing is flagged, because the missing
   transactions would execute together with the signed ones.
@@ -214,9 +226,266 @@ mounted `noexec,nosuid,nodev`, only for the duration of an operation, and
 unmounted before the user is told to remove it. See
 [file-format.md](file-format.md).
 
+## The phone
+
+The phone app is an Android app (Android 8, API 26, or later) that is
+never published in an app store. It is sideloaded from the project's
+releases. Requests and signatures cross between it and Lute as animated
+QR codes, and nothing crosses by file except updates.
+
+It runs in one of two ways, from the same APK:
+
+- **Tier 1, a plain install.** The app runs beside whatever else is on
+  the phone.
+- **Tier 2, locked down.** On a reset phone with no accounts, the app is
+  made device owner (`dpm set-device-owner`). It then pins itself and
+  restricts the phone ([Tier 2 lockdown](#tier-2-lockdown)).
+
+The guide recommends tier 2, on a Google Pixel running GrapheneOS with no
+SIM card.
+
+### Go decides, Kotlin lays out
+
+The security-relevant code is the stick's own Go, built into the app with
+gomobile: parsing, review, the keystore, signing, entropy, the update
+check and the QR codec. [signer/mobile](../signer/mobile/signer.go) is
+its API to the app.
+
+- Seeds and the master key never leave Go. The app gets accounts,
+  reviews and signed files, as JSON or bytes.
+- A request is signed only as it was reviewed: `Review` keeps the request
+  and returns an id, and `Sign` takes that id, signs those bytes once, and
+  forgets them. Kotlin cannot substitute other bytes.
+- The rules the stick applies are the same code, moved into
+  [internal/core](../signer/internal/core/core.go): signing, the rule for
+  when a review needs extra care, and the update check.
+- Auto-lock and the airgap policy are enforced in Go, on every call that
+  touches keys, so a mistake in the UI cannot keep keys open past their
+  deadline or sign on a phone that fails the check.
+- The package exports no variables, since gomobile would give the app
+  setters for them; the running version, which the update check compares
+  against, is fixed at build time.
+
+What Kotlin does see: the passphrase and recovery words as they are typed
+(on the app's own keyboard), recovery words while they are shown, and the
+key derived from the passphrase as it passes back from the
+[KDF process](#keys-at-rest-on-the-phone).
+
+### Staying offline
+
+The stick cannot reach a network because its kernel has no networking
+code. Android has networking, radios and other apps, and the app cannot
+remove them. It can refuse to use them itself, and refuse to open keys
+when the phone is not offline:
+
+| Layer      | Mechanism                                                                                                                                                                                                                                                    | Where                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| Permission | The manifest has no `INTERNET` permission, so Android refuses the app any socket. `ACCESS_NETWORK_STATE` lets it see networks, not use them.                                                                                                                 | [AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml)              |
+| Check      | Before keys are opened or used, the app tries to open a socket, and reports whether airplane mode is on, whether the phone has any network, and the state of Wi-Fi, Bluetooth, NFC, USB debugging and accessibility services.                                | [Facts.kt](../android/app/src/main/java/app/lute/airgap/Facts.kt)               |
+| Policy     | Keys stay locked if the socket opens, airplane mode is off, the phone is on any network (other apps and the phone itself could use it), or a third-party accessibility service is enabled. Wi-Fi or Bluetooth radios on, NFC and USB debugging are warnings. | [policy.go](../signer/mobile/policy.go)                                         |
+| Live       | A change of airplane mode or network while keys are open locks them at once.                                                                                                                                                                                 | [MainActivity.kt](../android/app/src/main/java/app/lute/airgap/MainActivity.kt) |
+| Tier 2     | Wi-Fi, Bluetooth and mobile networks cannot be configured, Bluetooth is held off, and no other app can be installed or run.                                                                                                                                  | [Lockdown.kt](../android/app/src/main/java/app/lute/airgap/Lockdown.kt)         |
+
+This is a check, not a guarantee. The phone stays offline because its
+owner keeps it so: no SIM, airplane mode on, Wi-Fi off, nothing else
+installed. A phone taken online between uses, and offline again before
+the app is opened, passes the check. What protects the keys then is
+Android's app sandbox, and in tier 2 that no other app runs.
+
+Airplane mode is not enforced in tier 2. Android's `DISALLOW_AIRPLANE_MODE`
+does not hold it on: it forbids it, and switches it off. So the app checks
+it on every use instead, and offers a button to the network settings
+(quick settings are hidden in lock-task mode).
+
+### The app itself
+
+[MainActivity.kt](../android/app/src/main/java/app/lute/airgap/MainActivity.kt),
+[Keyboard.kt](../android/app/src/main/java/app/lute/airgap/ui/Keyboard.kt).
+
+- `FLAG_SECURE`: no screenshots, screen recording or app-switcher
+  thumbnails. `allowBackup` is off.
+- Touches are ignored while another app draws over the window
+  (`filterTouchesWhenObscured`), so an overlay cannot steer a slide.
+- The passphrase and recovery words are typed on an in-app keyboard. No
+  system or third-party keyboard sees them.
+- The keys lock when the app leaves the foreground or the screen turns
+  off, and after 2, 5 (the default) or 10 minutes without a touch; 15
+  minutes at least while a new recovery phrase is being written down. The
+  screen is kept on while keys are open, so the app's deadline, not the
+  phone's screen timeout, decides. Auto-lock cannot be turned off, unlike
+  on the stick.
+- Showing a recovery phrase and deleting an account each take the
+  passphrase again.
+
+### Confirming on the phone
+
+[Review.kt](../android/app/src/main/java/app/lute/airgap/ui/Review.kt),
+[SlideToSign.kt](../android/app/src/main/java/app/lute/airgap/ui/SlideToSign.kt).
+The review is the stick's, from the same Go: the same warnings, the same
+red and yellow levels, addresses in full.
+
+The stick's `yes` and six-digit code exist because a USB device can pose
+as a keyboard and type. A phone has no such channel, so it uses touch:
+
+- Signing is a slide across the full track. Letting go early snaps back
+  and signs nothing, and a tap on the track does nothing.
+- The slide is enabled only once every transaction has been scrolled to
+  its end, and a red warning must be acknowledged on its page first (the
+  stick's `yes`).
+- Reject is one tap, on every page.
+
+What could tap for the user instead are accessibility services, which can
+read the screen and perform gestures. Keys stay locked while any that is
+not part of the system image is enabled; in tier 2, only the system's are
+permitted at all. Overlays are handled by `filterTouchesWhenObscured`
+above.
+
+### Keys at rest on the phone
+
+The keystore is the stick's ([keystore.go](../signer/internal/keystore/keystore.go)):
+the same file format and the same Argon2id cost (512 MiB, 3 passes, 4
+lanes), in the app's private storage. It is not bound to the phone's
+hardware keystore, so an attacker who extracts the file has the same
+offline guessing attack as against a stolen stick, no more and no less.
+
+Argon2id runs in a separate, short-lived process
+([Kdf.kt](../android/app/src/main/java/app/lute/airgap/Kdf.kt), `:kdf` in
+the manifest), because Go on Android does not return freed memory to the
+system until the process ends. The passphrase goes to that process and the
+derived key comes back over Binder, in memory only; the process exits
+after each derivation. It is not exported.
+
+### Entropy on the phone
+
+As on the stick ([entropy.go](../signer/internal/entropy/entropy.go)):
+64 bytes from the kernel's `getrandom`, which Go's `crypto/rand` reads
+directly on Android, mixed with the arrival time of every touch since the
+app started (the time only, never where the finger was), where the stick
+uses key presses.
+
+### The QR channel
+
+[qrstream](../signer/internal/qrstream/qrstream.go); the framing is
+specified in [file-format.md](file-format.md#qr-transfer-la1). The camera
+reads codes that the online computer controls:
+
+- Camera frames are decoded by ZXing (Java), each code's text by
+  `qrstream` (Go), which checks every frame's CRC, then the whole
+  message's CRC, and inflates it within 4 MiB. The result is the same
+  request file the stick reads, parsed by the same Go.
+- All of that is memory-safe code, unlike the stick's kernel FAT and exFAT
+  drivers, which parse a transfer stick the attacker wrote. In normal use
+  the phone reads no attacker-supplied file system at all.
+- Codes travel only one way at a time, and the phone sends only signed
+  files and public account data. The QR layer adds no trust: Lute checks
+  that a signed file matches the request it holds in memory.
+
+### Tier 2 lockdown
+
+[Lockdown.kt](../android/app/src/main/java/app/lute/airgap/Lockdown.kt),
+applied at every resume of the app, so anything lifted comes back:
+
+- Lock-task mode: only the app runs, with the power menu and the phone's
+  own screen lock where one is set.
+- User restrictions, as the policy lists them
+  ([policy.go](../signer/mobile/policy.go)): `no_config_wifi`,
+  `no_config_bluetooth`, `no_bluetooth`, `no_config_mobile_networks`,
+  `no_install_apps`, `no_install_unknown_sources`, `no_add_user`,
+  `no_usb_file_transfer`, `no_physical_media` and
+  `no_debugging_features`. Missing ones show as a warning, and the status
+  says "Locked down" only when all are in force and the app is pinned.
+- Only the system's accessibility services and keyboards are permitted,
+  and screen capture is disabled.
+- The Android lock screen is disabled (`setKeyguardDisabled`), so the
+  phone wakes into the app, whose keys locked when the screen went off;
+  this also hides the notifications shown there, which lock-task mode
+  cannot dismiss. Android allows this only with no PIN, pattern or
+  password set, so the guide has none set. Android's file-based
+  encryption is then not tied to a credential, and the keystore's own
+  encryption under the device passphrase is what protects the keys at
+  rest, as on the stick.
+- Factory reset is never restricted: the owner must always be able to
+  wipe the phone.
+
+"Release this phone" undoes all of it and gives up device ownership. It
+takes the passphrase, but neither open keys nor a passing airgap check, so
+a lockdown that goes wrong can always be undone.
+
+### Updates and the first install
+
+The first install is trusted on first use, as writing the stick is. The
+guide has the user check the APK's minisign signature (trusted comment
+`lute-airgap-android <version>`) on the computer, and then compare the
+APK signing certificate's SHA-256, which the app shows on its Device
+page, with the published one
+([release/lute-airgap-apk.sha256](../release/lute-airgap-apk.sha256)).
+
+Updates come on a USB stick, as `lute-airgap-android-<version>.tar`
+([file-format.md](file-format.md#update-packages)),
+and must pass two independent checks:
+
+1. Go's ([tools.go](../signer/mobile/tools.go), `CheckUpdate`, and
+   [core.go](../signer/internal/core/core.go)): signed by a release key
+   built into the running version, with the kind `lute-airgap-android`
+   (so a stick image or stick update can never pass), and newer than the
+   running version.
+2. Android's: the same APK signing key as the installed app, and a higher
+   version code.
+
+In tier 2 the app lifts only what each step needs, only while it needs
+it ([Update.kt](../android/app/src/main/java/app/lute/airgap/Update.kt)):
+`no_physical_media` and `no_usb_file_transfer` while the file is read
+(Android mounts no USB disk while either is set), then
+`no_install_apps` and `no_install_unknown_sources` while the checked APK
+is installed. Each goes back as soon as its step ends, whatever the
+result, and at every resume. The file is read into memory within a 96 MiB
+cap, and the bytes checked are the bytes installed.
+
+The release APK is reproducible: built unsigned with no build-specific
+data, then signed with APK Signature Scheme v2 and v3 only, which leave
+the zip entries as built. `android/build.sh verify-apk` rebuilds it from
+source and compares every entry, after checking the certificate (README,
+Android app signing). The signing key cannot be replaced: if it were lost,
+no update could install over the app, and uninstalling deletes the keys.
+It is kept like the release key.
+
+### Stick and phone compared
+
+|                                  | Stick                                                            | Phone, tier 1                                                       | Phone, tier 2                                       |
+| -------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------- |
+| Network                          | No networking code in the kernel                                 | The app has no network permission; keys lock if the phone is online | As tier 1, and radios cannot be configured          |
+| Other software beside the signer | None                                                             | Whatever the owner installs                                         | None can run or be installed                        |
+| Attacker-written input           | A FAT/exFAT file system, parsed by the kernel, every transaction | QR codes, parsed by memory-safe code                                | QR codes; a USB file system only for updates        |
+| Keystroke injection              | Possible over USB; detected heuristically, answered with a code  | No such channel; accessibility services lock the keys               | No such channel; only system accessibility services |
+| Code that must be trusted        | Linux, BusyBox, the signer                                       | Android, the phone maker's software, the app                        | The same                                            |
+| Tamper resistance                | None (Secure Boot off)                                           | Android's verified boot, if the bootloader is locked                | The same                                            |
+| Build                            | Not yet reproducible                                             | Reproducible APK                                                    | Reproducible APK                                    |
+
+### Limits of the phone
+
+In addition to the general limits below (the device is trusted, smart
+contract calls cannot be fully explained, memory hygiene is best effort,
+no independent review):
+
+1. **Staying offline is the owner's job.** Nothing in the app can stop
+   Android connecting. The check catches a phone that is online when the
+   keys are used, not one that was online in between.
+2. **A general-purpose OS.** Android, the phone maker's software and its
+   drivers are far more code than the stick runs, and their flaws are the
+   app's. In tier 1, other apps run beside it; Android's sandbox is all
+   that separates them from the keys.
+3. **Radios are present.** Wi-Fi, Bluetooth, NFC and the modem exist and
+   have firmware of their own. Airplane mode and the tier 2 restrictions
+   switch them off through Android, which is trusted to do so.
+4. **The camera and QR decoder are attack surface**, though memory-safe.
+5. **Updates bring back a USB file system** for the moment one is read,
+   parsed by Android, in tier 2 as in tier 1.
+
 ## Limits
 
 These are real, and some of them matter more than the defenses above.
+The phone has further limits of its own, listed in
+[Limits of the phone](#limits-of-the-phone).
 
 1. **The boot stick is not tamper-evident.** The image is not signed for
    UEFI Secure Boot, which must be turned off to start it. Someone with
@@ -230,7 +499,9 @@ These are real, and some of them matter more than the defenses above.
    source, but by compilers that are downloaded as binaries: the official Go
    toolchain image and a Bootlin C toolchain, which also supplies the C
    library BusyBox uses. They are pinned by tag or SHA-256, not rebuilt
-   here. Builds are not yet verified to be bit-for-bit reproducible.
+   here. The stick image is not yet verified to be bit-for-bit
+   reproducible; the phone's APK is (see
+   [Updates and the first install](#updates-and-the-first-install)).
 4. **The first download is checked on the computer that may be
    compromised.** See "Trusting the image" above. Checking the signature on
    a second computer helps; UEFI Secure Boot support, which would let the

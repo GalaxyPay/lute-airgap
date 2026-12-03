@@ -25,6 +25,11 @@ tells the user which state a file is in, but a reader goes by its contents.
 
 Nothing secret is ever written to the transfer stick.
 
+With the phone app, the same files can travel as animated QR codes instead;
+see [QR transfer](#qr-transfer-la1). The only files that go the other way,
+from the online computer to the device, are updates; see
+[Update packages](#update-packages).
+
 ## Transactions: `lute-airgap/txns`
 
 ```json
@@ -121,6 +126,114 @@ the one it sent. It compares with the request it holds itself, not with the
 - `falconPk`: required for `falcon25`. The address is a hash of this key, so
   a wallet must derive the address from it and refuse a mismatch. Lute needs
   the key to shape fee simulations before any signature exists.
+
+## QR transfer: `LA1`
+
+The phone app moves the same two files as animated QR codes instead of on a
+stick: Lute shows the request and scans the signed file and the accounts
+file back; the phone does the reverse. The payload is the file's bytes,
+exactly as it would be written to the stick, and is checked the same way on
+arrival. The QR layer adds no trust; it only carries bytes.
+
+The signer implements it in
+[signer/internal/qrstream](../signer/internal/qrstream/qrstream.go) and Lute
+in `src/utils/qrstream.ts`. Golden vectors
+([testdata/vectors.json](../signer/internal/qrstream/testdata/vectors.json))
+pin the two to the same frames.
+
+**Message.** The payload compressed with raw DEFLATE (RFC 1951, no zlib or
+gzip header). The message is cut into `K = ceil(length / B)` blocks of `B`
+bytes each, the last padded with zeros. `B` is at most 2048 and `K` at
+most 4096. A message shorter than `B` is sent with `B` set to its length.
+
+**Frame.** Each QR code holds the text `LA1:` followed by the base45
+(RFC 9285) encoding of these bytes, all big-endian:
+
+| Bytes | Field  | Meaning                                               |
+| ----- | ------ | ----------------------------------------------------- |
+| 4     | stream | random per transfer; a new one starts the reader over |
+| 4     | seq    | frame number, from 0                                  |
+| 4     | length | message length in bytes                               |
+| 2     | B      | block size                                            |
+| 4     | crc    | CRC-32 (IEEE) of the whole message                    |
+| B     | data   | the frame's block, or XOR of blocks                   |
+| 4     | check  | CRC-32 (IEEE) of all the bytes above                  |
+
+The text uses only the QR alphanumeric set, so QR encoders pick
+alphanumeric mode and every scanner returns it as plain text. Readers
+upper-case it and trim whitespace first.
+
+**Which blocks a frame carries.** Frame `seq < K` carries block `seq`.
+Frame `seq >= K` carries the XOR of a pseudo-random subset, each block in or
+out with even odds: a random linear fountain code, which any `K` independent
+frames solve. The subset is drawn from a 32-bit generator, all arithmetic
+modulo 2^32:
+
+```text
+state = stream XOR (seq * 0x85EBCA6B)
+next():  state = state + 0x9E3779B9
+         z = state
+         z = (z XOR (z >> 16)) * 0x21F0AAAD
+         z = (z XOR (z >> 15)) * 0x735A2D97
+         return z XOR (z >> 15)
+```
+
+For `w = 0, 1, ...` while `32w < K`, draw `x = next()`; block `32w + b` is
+in the subset when bit `b` of `x` (least significant first) is set, for each
+`b < 32` with `32w + b < K`. An empty subset is replaced by block `seq mod K`.
+
+**Sending.** The sender shows frames `0, 1, 2, ...` in a loop that never
+repeats a `seq`, at a few frames a second. Over a clean channel the first `K`
+frames are the message in order. Any frames missed are made up by the
+mixed frames that follow: on average a frame or two beyond `K` in all,
+whichever were missed.
+
+**Receiving.** The reader ignores codes that do not start with `LA1:` or
+fail their check, and frames repeating a `seq` already used. It solves for
+the blocks by Gaussian elimination over GF(2) as frames arrive. With all `K`
+blocks, it cuts the message to `length`, checks its `crc`, and inflates it
+within the size the payload may have (4 MiB). A message that fails either
+check starts the reader over.
+
+## Update packages
+
+An update is one tar file, published with each release and carried to
+the device on a USB stick: the transfer stick for the stick, any stick
+for the phone. The device reads it whole into memory and does not unpack
+it on the stick.
+
+| File                          | For       | Payload                       | Signed as                 |
+| ----------------------------- | --------- | ----------------------------- | ------------------------- |
+| `lute-airgap-update-<v>.tar`  | the stick | `lute-airgap-update-<v>.efi`  | `lute-airgap-update <v>`  |
+| `lute-airgap-android-<v>.tar` | the phone | `lute-airgap-android-<v>.apk` | `lute-airgap-android <v>` |
+
+**Container.** A POSIX ustar archive with fixed owner (0), group (0), mode
+(0644) and time (0), so the same inputs always give the same bytes. It is
+made by [os/pack-update.sh](../os/pack-update.sh).
+
+**Contents.** Exactly two regular files: the payload, and its minisign
+signature under the same name plus `.minisig`. Directory entries are
+skipped and paths are reduced to their base names; any other entry, a
+repeated name, a third file, or a signature over 4 KiB makes the file
+not an update. The payload is recognized by its extension, `.efi` on the
+stick and `.apk` on the phone, so neither device accepts the other's
+package.
+
+**Signature.** The `.minisig` is minisign's (Ed25519 over BLAKE2b-512) by
+a release key built into the running version. Its trusted comment, which
+the signature covers, is the kind and the version, separated by one
+space. A device accepts only its own kind, so a signature made for an
+image, or for the other device, never passes, and only a version newer
+than its own. The checks are in
+[core.go](../signer/internal/core/core.go) (`UnpackUpdate`,
+`CheckUpdate`) and [release.go](../signer/internal/release/release.go).
+
+**Size.** The phone refuses a file over 96 MiB before reading further.
+
+The payload installed is the one held in memory that the signature was
+checked over, not a second read of the file. On the phone, Android then
+also requires the APK to carry the same signing certificate as the
+installed app, and a higher version code.
 
 ## Key derivation
 

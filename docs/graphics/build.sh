@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Redraws the documentation site's graphics in docs/public from the signer:
-# the lock screen picture, the triskelion icons and the link-preview image.
-# Run it after changing the unlock screen or banner.go, then commit the
+# Redraws the documentation site's graphics in docs/public from the signer
+# and the Android app: the two devices' unlock screens, the triskelion icons
+# and the link-preview image. Run it after changing either unlock screen,
+# banner.go, the app's logo drawables or the version, then commit the
 # results.
 #
 # Needs Docker with the lute-airgap-go image (docker build -t lute-airgap-go
@@ -26,7 +27,8 @@ for p in python3 python; do
 done
 [ -n "$python" ] || { echo "Python 3 not found" >&2; exit 1; }
 "$python" "$repo/docs/graphics/draw.py" "$tmp/frame" \
-	"$repo/signer/internal/app/banner.go" "$public" "$tmp/og.html"
+	"$repo/signer/internal/app/banner.go" "$repo/android/app/src/main/res/drawable" \
+	"$(cat "$repo/signer/VERSION")" "$public" "$tmp/og.html"
 
 # The link-preview card, photographed at the size previews expect.
 chrome=${CHROME:-}
@@ -44,4 +46,4 @@ cp "$public/icon.svg" "$tmp/"
 	--window-size=1200,630 --screenshot="$(win "$public/og-image.png")" \
 	"file:///$(win "$tmp/og.html")" 2>/dev/null
 
-echo "Drew lockscreen.svg, icon.svg, logo.svg, favicon.svg and og-image.png in docs/public."
+echo "Drew devices.svg, icon.svg, logo.svg, favicon.svg and og-image.png in docs/public."

@@ -1,9 +1,11 @@
 name: CI
 
-# Tests are run locally during development (see README, Building). The full
-# suite runs in release.yml before anything is released, and can be run here
-# by hand from the Actions tab (workflow_dispatch). A pull request into main
-# only gets the quick version check.
+# Tests are run locally during development (./check.sh; see README,
+# Building). The full suite runs in release.yml before anything is released,
+# and can be run here by hand from the Actions tab (workflow_dispatch). A
+# pull request into main gets the quick checks (./check.sh --quick, without
+# the release APK): the version, the signer and the app tests. The image
+# boot test is too slow to run on every pull request.
 on:
   pull_request:
     branches: [main]
@@ -29,7 +31,6 @@ jobs:
           fi
 
   signer:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +41,19 @@ jobs:
       - run: signer/go.sh vet ./...
       - run: signer/go.sh test ./...
       - run: signer/build.sh
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: App tests
+        run: bash android/build.sh app-test
+      # The slowest step, and mostly covered by the app tests, so only in
+      # the full run; release.yml builds it again before a release.
+      - name: Release APK
+        if: github.event_name == 'workflow_dispatch'
+        run: bash android/build.sh release
 
   image:
     # Builds the test image and boots it in QEMU. Slow.

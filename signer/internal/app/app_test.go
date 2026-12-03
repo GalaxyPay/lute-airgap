@@ -987,3 +987,38 @@ func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewShowsATransactionRaw(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	thief := testutil.RandomAddress()
+	tx := testutil.Pay(addr, thief, 0)
+	tx.RekeyTo = testutil.Addr(thief)
+	os.WriteFile(lutePath(root, "lute-rawreq0001.json"), testutil.Unsigned("rawreq0001", []testutil.Item{{Txn: tx, Signer: addr}}, nil), 0o644)
+
+	steps := []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		// Tab shows the transaction raw, with its warning still above it...
+		{when: "Show raw", keys: typed("\t")},
+		{when: `"rekey": "` + thief + `"`, keys: typed("\t")},
+		// ...and back.
+		{when: "Show raw", keys: typed(esc)},
+		{when: "Main menu", keys: typed(quit)},
+	}
+	term, _ := run(t, root, steps)
+	shown := term.shown()
+	for _, want := range []string{`"snd": "` + addr + `"`, `"type": "pay"`, "Show summary", "REKEY: hands ALL control"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("never shown: %q", want)
+		}
+	}
+}
+
+func TestRawLinesKeepTheIndentation(t *testing.T) {
+	got := rawLines("{\n  \"note\": \"0123456789abcdefghij\"\n}", 20)
+	want := []string{"{", `  "note": "012345678`, `    9abcdefghij"`, "}"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q", got)
+	}
+}

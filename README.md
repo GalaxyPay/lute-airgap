@@ -5,6 +5,11 @@ A USB stick that turns any PC into an offline signing device for
 Falcon-1024 keys that hardware wallets do not yet support, are created and
 kept on a computer with no way to reach a network; only signatures leave it.
 
+The same signer also ships as an Android app for a phone kept offline,
+which trades the stick's kernel-level airgap for convenience: requests and
+signatures cross as animated QR codes. The
+[security model](technical/security-model.md#the-phone) compares the two.
+
 This README is for developers. **If you want to use Lute Airgap, read the
 [user documentation](https://airgap.lute.app)** (source in
 [docs/](docs/)).
@@ -50,6 +55,7 @@ files exchanged with Lute are specified in
 | ------------------------ | --------------------------------------------------------------- |
 | [signer/](signer/)       | The signer (Go).                                                |
 | [os/](os/)               | The bootable image: a Buildroot external tree, built in Docker. |
+| [android/](android/)     | The Android app (Kotlin, Compose), built in Docker.             |
 | [technical/](technical/) | Security model and file format.                                 |
 | [docs/](docs/)           | User documentation, published with GitHub Pages.                |
 
@@ -104,6 +110,10 @@ signer/build.sh             # -> signer/dist/lute-airgap-signer (static, ~7 MB)
 os/build.sh                 # -> os/output/lute-airgap.img
 os/build.sh test            # test image, booted and driven in QEMU
 os/build.sh shell           # a shell in the build container
+
+# Everything release.yml checks before a release, cheapest first:
+./check.sh                  # ends with os/build.sh test (slow)
+./check.sh --quick          # all but the image boot test
 ```
 
 The first image build downloads and compiles a kernel and takes 15 to 30
@@ -135,25 +145,31 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 ## Releasing
 
-Work happens on `dev`. CI does not run on pushes to `dev`, so run the tests
-under [Building](#building) locally before merging. To release, bump
-`signer/VERSION` and merge a pull request from `dev` into `main`; CI on that
-pull request only checks that the version is not already released. The full
-suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from the
-Actions tab. On the merge, [release.yml](.github/workflows/release.yml) runs
-the signer tests and the boot test, and only if they pass builds the release
-image, signs it, tags the commit `v<version>`, and attaches to a draft
+Work happens on `dev`. CI does not run on pushes to `dev`, so run
+`./check.sh` locally before merging: it runs what release.yml checks before
+a release, and fails if `signer/VERSION` is already released. To release,
+bump `signer/VERSION` and merge a pull request from `dev` into `main`; CI on
+that pull request runs the quick checks (the version, the signer and the app
+tests), but not the image boot test. The
+full suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from
+the Actions tab. On the merge, [release.yml](.github/workflows/release.yml)
+runs the signer tests, the app tests and the boot test, and only if they
+pass builds the release image and the app, signs them, tags the commit
+`v<version>`, and attaches everything to a draft
 release for a maintainer to publish:
 
-| File                         | What                                                     |
-| ---------------------------- | -------------------------------------------------------- |
-| `lute-airgap.img`            | The stick image, for a new stick.                        |
-| `lute-airgap.img.minisig`    | Its signature.                                           |
-| `lute-airgap-update-<v>.tar` | The update: the system file and its signature, in a tar. |
+| File                                  | What                                                      |
+| ------------------------------------- | --------------------------------------------------------- |
+| `lute-airgap.img`                     | The stick image, for a new stick.                         |
+| `lute-airgap.img.minisig`             | Its signature.                                            |
+| `lute-airgap-update-<v>.tar`          | The update: the system file and its signature, in a tar.  |
+| `lute-airgap-android-<v>.apk`         | The Android app, to sideload. Never published in a store. |
+| `lute-airgap-android-<v>.apk.minisig` | Its signature.                                            |
+| `lute-airgap-android-<v>.tar`         | The app's update: the APK and its signature, in a tar.    |
 
-The update tar is made by [os/pack-update.sh](os/pack-update.sh) and holds
-exactly `lute-airgap-update-<v>.efi` and `lute-airgap-update-<v>.efi.minisig`.
-The device reads it without unpacking it on the stick.
+The update tars are made by [os/pack-update.sh](os/pack-update.sh) and hold
+exactly the payload and its `.minisig`. The device reads them without
+unpacking them on the stick.
 
 ### Release signatures
 
@@ -197,17 +213,54 @@ installs it then trusts both, and later releases can be signed with the new
 key alone. If the old key leaks, sticks still on older versions trust it,
 so tell users to make new sticks from the new image.
 
+### Android app signing
+
+Android installs an update over the app only if the new APK is signed with
+the same key as the installed one, so this key signs every release for
+good: if it is lost, no update can ever install, and uninstalling deletes
+the keys on the phone. It is separate from the release key above, which
+the app checks before it installs an update at all.
+
+The APK is built unsigned and reproducibly (`android/build.sh release`):
+the same commit gives the same bytes. It is then signed with APK Signature
+Scheme v2 and v3 only, which leave the zip entries as built, so anyone can
+check that a published APK is this source, signed with the release key:
+
+```sh
+android/build.sh verify-apk lute-airgap-android-0.11.0.apk
+```
+
+That rebuilds the APK from the checked-out source (check out the release's
+tag first), and compares every entry, in order, after checking the
+signing certificate against `release/lute-airgap-apk.sha256`.
+
+Setting up the key, once:
+
+```sh
+android/build.sh apk-keygen ../lute-airgap-apk.p12
+```
+
+It asks for a password, and writes the certificate's SHA-256 to
+`release/lute-airgap-apk.sha256`; commit that. Put the base64 of the key
+file (`base64 -w0 ../lute-airgap-apk.p12`) in the secret
+`LUTE_AIRGAP_APK_KEY` and its password in `LUTE_AIRGAP_APK_KEY_PASSWORD`,
+both in the `release` environment, keep an offline backup of the file and
+its password, and delete other copies. The phone's Device status screen
+shows the certificate's SHA-256, for users to compare with the published
+one.
+
 ## Documentation site
 
 `docs/` is a [VitePress](https://vitepress.dev) site. `.github/workflows/docs.yml`
 builds it on every change and publishes it to GitHub Pages from `main`
 (Settings > Pages > Source: GitHub Actions). To preview it locally, run
-`pnpm install` and `pnpm dev` in `docs/`. The lock-screen picture, the
-triskelion icons and the link-preview image in `docs/public/` are drawn
-from the signer's own unlock screen and `banner.go`: after changing
-either, run `docs/graphics/build.sh` and commit what it redraws. It is
+`pnpm install` and `pnpm dev` in `docs/`. The two devices' unlock
+screens, the triskelion icons and the link-preview image in `docs/public/`
+are drawn from the signer's own unlock screen and `banner.go`, and from the
+app's layout and logo drawables: after changing any of them, or the
+version, run `docs/graphics/build.sh` and commit what it redraws. It is
 written for people who will use the
-stick, not build it: keep source links and jargon out of it and put
+stick or the phone, not build them: keep source links and jargon out of it and put
 technical material in `technical/`.
 
 ## Status

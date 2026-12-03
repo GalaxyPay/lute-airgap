@@ -81,8 +81,8 @@ func keygen(args []string) error {
 }
 
 func checkKind(kind string) error {
-	if kind != release.KindImage && kind != release.KindUpdate {
-		return fmt.Errorf("-kind must be %s or %s", release.KindImage, release.KindUpdate)
+	if kind != release.KindImage && kind != release.KindUpdate && kind != release.KindAndroid {
+		return fmt.Errorf("-kind must be %s, %s or %s", release.KindImage, release.KindUpdate, release.KindAndroid)
 	}
 	return nil
 }

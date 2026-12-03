@@ -3,6 +3,10 @@
 This page takes you from two empty USB sticks to the Lute Airgap welcome
 screen. No technical knowledge is needed. Allow about twenty minutes.
 
+To keep your keys on an Android phone instead, see
+[Set up a phone](set-up-the-phone.md). The stick is the stronger of the
+two: [the home page](index.md#the-stick-or-the-phone) compares them.
+
 ## What you need
 
 - **Two USB sticks.** Any size.

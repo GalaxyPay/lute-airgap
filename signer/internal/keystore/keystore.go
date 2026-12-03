@@ -118,18 +118,47 @@ func open(key []byte, s sealed, aad []byte) ([]byte, error) {
 	return aead.Open(nil, iv, ct, aad)
 }
 
-func deriveKEK(passphrase string, kdf KDF) ([]byte, error) {
+// Derive turns a passphrase into the 32-byte key that wraps the master key.
+// Argon2id is the one to use; a Derive may run it somewhere else, such as
+// another process (the Android app does, so the memory is returned after
+// every use).
+type Derive func(passphrase string, kdf KDF) ([]byte, error)
+
+// Check reports whether kdf's parameters can be used.
+func (kdf KDF) Check() error {
 	if kdf.Name != "argon2id" {
-		return nil, fmt.Errorf("unsupported KDF %q", kdf.Name)
+		return fmt.Errorf("unsupported KDF %q", kdf.Name)
 	}
 	salt, err := b64.DecodeString(kdf.Salt)
 	if err != nil || len(salt) < 8 || kdf.M < 8 || kdf.T < 1 || kdf.P < 1 {
-		return nil, errors.New("keystore file is damaged")
+		return errors.New("keystore file is damaged")
 	}
+	return nil
+}
+
+// Argon2id derives the key in this process.
+func Argon2id(passphrase string, kdf KDF) ([]byte, error) {
+	if err := kdf.Check(); err != nil {
+		return nil, err
+	}
+	salt, _ := b64.DecodeString(kdf.Salt)
 	// NFKC, so the same passphrase typed on another keyboard still matches.
 	pass := []byte(norm.NFKC.String(passphrase))
 	defer zero(pass)
 	return argon2.IDKey(pass, salt, kdf.T, kdf.M, kdf.P, 32), nil
+}
+
+// checkedKEK derives with derive and checks what comes back.
+func checkedKEK(derive Derive, passphrase string, kdf KDF) ([]byte, error) {
+	kek, err := derive(passphrase, kdf)
+	if err != nil {
+		return nil, err
+	}
+	if len(kek) != 32 {
+		zero(kek)
+		return nil, errors.New("the key derivation gave a key of the wrong length")
+	}
+	return kek, nil
 }
 
 // PassphraseProblem returns what is wrong with a new passphrase, or "".
@@ -178,9 +207,10 @@ func writeAtomic(dir, name string, content []byte) error {
 
 // Keystore is an unlocked key file.
 type Keystore struct {
-	dir  string
-	data data
-	mk   []byte
+	dir    string
+	data   data
+	mk     []byte
+	derive Derive
 }
 
 // Exists reports whether dir holds a keystore.
@@ -191,13 +221,18 @@ func Exists(dir string) bool {
 
 // Create makes an empty keystore protected by passphrase.
 func Create(dir, passphrase string, kdf KDF) (*Keystore, error) {
+	return CreateWith(dir, passphrase, kdf, Argon2id)
+}
+
+// CreateWith is Create, deriving keys with derive.
+func CreateWith(dir, passphrase string, kdf KDF, derive Derive) (*Keystore, error) {
 	if Exists(dir) {
 		return nil, errors.New("A keystore already exists")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	ks := &Keystore{dir: dir, mk: make([]byte, 32)}
+	ks := &Keystore{dir: dir, mk: make([]byte, 32), derive: derive}
 	if _, err := rand.Read(ks.mk); err != nil {
 		return nil, err
 	}
@@ -208,29 +243,60 @@ func Create(dir, passphrase string, kdf KDF) (*Keystore, error) {
 	return ks, ks.save()
 }
 
-func (ks *Keystore) wrap(passphrase string, kdf KDF) error {
+// NewWrap is the slow half of a passphrase change: the key for the new
+// passphrase, under a fresh salt. It is made without the keystore, so a
+// caller need not hold its own lock while Argon2id runs; Rewrap then uses
+// it. Wipe it afterwards.
+type NewWrap struct {
+	kdf KDF
+	kek []byte
+}
+
+// DeriveNew derives the key for passphrase under kdf with a fresh salt.
+func DeriveNew(passphrase string, kdf KDF, derive Derive) (*NewWrap, error) {
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
-		return err
+		return nil, err
 	}
 	kdf.Salt = b64.EncodeToString(salt)
-	kek, err := deriveKEK(passphrase, kdf)
+	kek, err := checkedKEK(derive, passphrase, kdf)
+	if err != nil {
+		return nil, err
+	}
+	return &NewWrap{kdf: kdf, kek: kek}, nil
+}
+
+// Wipe zeroes the derived key.
+func (w *NewWrap) Wipe() { zero(w.kek) }
+
+func (ks *Keystore) apply(w *NewWrap) error {
+	mk, err := seal(w.kek, ks.mk, []byte(mkAAD))
 	if err != nil {
 		return err
 	}
-	defer zero(kek)
-	mk, err := seal(kek, ks.mk, []byte(mkAAD))
-	if err != nil {
-		return err
-	}
-	ks.data.KDF = kdf
+	ks.data.KDF = w.kdf
 	ks.data.MK = mk
 	return nil
+}
+
+func (ks *Keystore) wrap(passphrase string, kdf KDF) error {
+	w, err := DeriveNew(passphrase, kdf, ks.derive)
+	if err != nil {
+		return err
+	}
+	defer w.Wipe()
+	return ks.apply(w)
 }
 
 // Open unlocks the keystore in dir. It returns ErrWrongPassphrase, or
 // another error for a damaged file.
 func Open(dir, passphrase string) (*Keystore, error) {
+	return OpenWith(dir, passphrase, Argon2id)
+}
+
+// OpenWith is Open, deriving keys with derive. An error from derive is
+// returned as it is.
+func OpenWith(dir, passphrase string, derive Derive) (*Keystore, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, File))
 	if err != nil {
 		return nil, fmt.Errorf("Cannot read the keystore: %v", err)
@@ -239,16 +305,20 @@ func Open(dir, passphrase string) (*Keystore, error) {
 	if err := json.Unmarshal(raw, &d); err != nil || d.Format != Format || d.V != 1 {
 		return nil, errors.New("Cannot read the keystore: it is damaged, or from a newer version")
 	}
-	kek, err := deriveKEK(passphrase, d.KDF)
-	if err != nil {
+	if err := d.KDF.Check(); err != nil {
 		return nil, fmt.Errorf("Cannot read the keystore: %v", err)
 	}
+	ks := &Keystore{dir: dir, data: d, derive: derive}
+	kek, err := checkedKEK(derive, passphrase, d.KDF)
+	if err != nil {
+		return nil, err
+	}
 	defer zero(kek)
-	mk, err := open(kek, d.MK, []byte(mkAAD))
+	ks.mk, err = open(kek, d.MK, []byte(mkAAD))
 	if err != nil {
 		return nil, ErrWrongPassphrase
 	}
-	return &Keystore{dir: dir, data: d, mk: mk}, nil
+	return ks, nil
 }
 
 func (ks *Keystore) save() error {
@@ -343,20 +413,53 @@ func (ks *Keystore) Remove(addr string) error {
 // Verify reports whether passphrase is the current one. It costs a full KDF
 // run.
 func (ks *Keystore) Verify(passphrase string) bool {
-	kek, err := deriveKEK(passphrase, ks.data.KDF)
+	return ks.Checker().Check(passphrase) == nil
+}
+
+// Checker checks passphrases against the keystore's wrapping as it is now.
+// It holds copies, so it can run while the caller's lock is released.
+type Checker struct {
+	kdf    KDF
+	mk     sealed
+	derive Derive
+}
+
+// Checker returns a Checker for the current passphrase.
+func (ks *Keystore) Checker() Checker {
+	return Checker{kdf: ks.data.KDF, mk: ks.data.MK, derive: ks.derive}
+}
+
+// Check returns nil for the current passphrase, ErrWrongPassphrase for
+// another, or the Derive's own error. It costs a full KDF run.
+func (c Checker) Check(passphrase string) error {
+	kek, err := checkedKEK(c.derive, passphrase, c.kdf)
 	if err != nil {
-		return false
+		return err
 	}
 	defer zero(kek)
-	mk, err := open(kek, ks.data.MK, []byte(mkAAD))
+	mk, err := open(kek, c.mk, []byte(mkAAD))
 	zero(mk)
-	return err == nil
+	if err != nil {
+		return ErrWrongPassphrase
+	}
+	return nil
 }
 
 // ChangePassphrase re-wraps the master key. The records are untouched.
 func (ks *Keystore) ChangePassphrase(passphrase string, kdf KDF) error {
+	w, err := DeriveNew(passphrase, kdf, ks.derive)
+	if err != nil {
+		return err
+	}
+	defer w.Wipe()
+	return ks.Rewrap(w)
+}
+
+// Rewrap is ChangePassphrase with the new key already derived (DeriveNew).
+// It is fast.
+func (ks *Keystore) Rewrap(w *NewWrap) error {
 	old := ks.data
-	if err := ks.wrap(passphrase, kdf); err != nil {
+	if err := ks.apply(w); err != nil {
 		return err
 	}
 	if err := ks.save(); err != nil {

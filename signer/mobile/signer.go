@@ -1,0 +1,777 @@
+// Package mobile is the signer's core as the Android app sees it, built
+// into an Android library with gomobile bind.
+//
+// The rule it enforces is that Go decides and Kotlin lays out. Seeds and the
+// master key never leave this package. A request is signed only as it was
+// reviewed, by an id this package hands out. Auto-lock and the airgap policy
+// are checked here on every call that touches keys, so a mistake in the UI
+// cannot keep keys open or sign on a phone that is online.
+//
+// gomobile can only pass strings, byte slices, numbers, booleans, errors and
+// pointers to exported structs, so structured results cross as JSON. The
+// JSON shapes are the exported *JSON types in this package.
+package mobile
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/GalaxyPay/lute-airgap/signer/internal/core"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/entropy"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/release"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
+)
+
+// version is set at build time, with -X …/mobile.version. It is not
+// exported: gomobile would give the app a setter for it, and the update
+// check compares against it.
+var version = "dev"
+
+// Version is the version of this build.
+func Version() string { return version }
+
+// The error values are not exported, so gomobile gives the app no setter
+// for them; IsLocked and IsNoReview tell them apart.
+var (
+	// errLocked is returned by every call that needs keys once the session
+	// has locked, whether by Lock, by the auto-lock, or by the policy.
+	errLocked = errors.New("locked")
+	// errNoReview is returned by Sign for an id that is unknown, already
+	// used, or from before the last lock.
+	errNoReview = errors.New("that request is no longer open; scan it again")
+)
+
+// IsLocked is true for an error saying the keys have locked.
+func IsLocked(err error) bool { return errors.Is(err, errLocked) }
+
+// IsNoReview is true for an error from Sign about a review no longer open.
+func IsNoReview(err error) bool { return errors.Is(err, errNoReview) }
+
+// phraseIdle is the least auto-lock while a new recovery phrase is being
+// written down: 25 words by hand can take longer than the auto-lock, and
+// locking would throw the unsaved key away.
+const phraseIdle = 15 * time.Minute
+
+// maxReviews caps the reviews kept open at once.
+const maxReviews = 4
+
+// Signer is one device's keys. Its methods are safe to call from any
+// thread.
+type Signer struct {
+	mu      sync.Mutex
+	dir     string
+	kdf     keystore.KDF
+	keys    []release.PublicKey
+	now     func() time.Time
+	timings *entropy.KeyTimings
+	derive  keystore.Derive
+
+	ks       *keystore.Keystore
+	idle     time.Duration
+	deadline time.Time
+	reviews  map[string]*pendingReview
+	draft    *draft
+}
+
+type pendingReview struct {
+	req *format.Request
+	rv  review.File
+}
+
+// NewSigner opens the signer whose keystore lives in dataDir, the app's
+// private storage. kdfMiB sets the Argon2id memory for a keystore created or
+// re-encrypted here; 0 keeps the stick's default.
+func NewSigner(dataDir string, kdfMiB int) *Signer {
+	kdf := keystore.DefaultKDF
+	if kdfMiB > 0 {
+		kdf.M = uint32(kdfMiB) * 1024
+	}
+	return &Signer{
+		dir: dataDir, kdf: kdf, keys: release.Keys(), now: time.Now,
+		timings: entropy.NewKeyTimings(), idle: 5 * time.Minute,
+		derive: keystore.Argon2id,
+	}
+}
+
+// KeyDeriver runs Argon2id for a Signer, somewhere else. The app runs it in
+// a short-lived process: the memory Argon2id takes is not returned to
+// Android until the process that used it ends, and 512 MiB held for good is
+// too much for a small phone. kdf is the keystore's KDF as JSON; pass both
+// to DeriveKey in the other process. The error's message is shown to the
+// user.
+type KeyDeriver interface {
+	DeriveKey(passphrase, kdf string) ([]byte, error)
+}
+
+// DeriveKey runs Argon2id in this process: what a KeyDeriver's other
+// process calls. kdf is the JSON it was given.
+func DeriveKey(passphrase, kdf string) ([]byte, error) {
+	var k keystore.KDF
+	if err := json.Unmarshal([]byte(kdf), &k); err != nil {
+		return nil, errors.New("keystore file is damaged")
+	}
+	return keystore.Argon2id(passphrase, k)
+}
+
+// SetKeyDeriver makes every passphrase check, from Setup to Delete, derive
+// through d. Call it once, before any of them. nil derives in this process.
+func (s *Signer) SetKeyDeriver(d KeyDeriver) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d == nil {
+		s.derive = keystore.Argon2id
+		return
+	}
+	s.derive = func(passphrase string, kdf keystore.KDF) ([]byte, error) {
+		j, err := json.Marshal(kdf)
+		if err != nil {
+			return nil, err
+		}
+		return d.DeriveKey(passphrase, string(j))
+	}
+}
+
+// deriver is the current Derive, for calls made without holding mu.
+func (s *Signer) deriver() keystore.Derive {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.derive
+}
+
+// HasKeystore is true once Setup has run on this device.
+func (s *Signer) HasKeystore() bool { return keystore.Exists(s.dir) }
+
+// PassphraseProblem says what is wrong with a new passphrase, or "".
+func PassphraseProblem(passphrase string) string {
+	if dev && passphrase != "" {
+		return ""
+	}
+	return keystore.PassphraseProblem(passphrase)
+}
+
+// DevBuild is true for the dev build, which accepts any passphrase: the app
+// says so on every screen.
+func DevBuild() bool { return dev }
+
+// AddTiming feeds the time of a touch, in nanoseconds from any monotonic
+// clock, into the entropy mixed into new keys.
+func (s *Signer) AddTiming(nanos int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timings.Add(nanos)
+}
+
+// SetAutoLock sets how long the keys stay open without Touch. 0 never locks
+// by time; the app still locks when it goes to the background.
+func (s *Signer) SetAutoLock(seconds int64) error {
+	if seconds != 0 && seconds < 60 {
+		return errors.New("auto-lock must be at least a minute")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.idle = time.Duration(seconds) * time.Second
+	if s.ks != nil {
+		s.touch()
+	}
+	return nil
+}
+
+// Setup creates the keystore and opens it. facts are the current airgap
+// facts; keys are not opened on a device that fails the policy.
+func (s *Signer) Setup(passphrase, facts string) error {
+	if err := requireAirgap(facts); err != nil {
+		return err
+	}
+	if p := PassphraseProblem(passphrase); p != "" {
+		return errors.New(p)
+	}
+	ks, err := keystore.CreateWith(s.dir, passphrase, s.kdf, s.deriver())
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open(ks)
+	return nil
+}
+
+// Unlock opens the keystore. A wrong passphrase gives keystore's "Wrong
+// passphrase" error.
+func (s *Signer) Unlock(passphrase, facts string) error {
+	if err := requireAirgap(facts); err != nil {
+		return err
+	}
+	ks, err := keystore.OpenWith(s.dir, passphrase, s.deriver())
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open(ks)
+	return nil
+}
+
+func (s *Signer) open(ks *keystore.Keystore) {
+	s.lock()
+	s.ks = ks
+	s.reviews = map[string]*pendingReview{}
+	s.touch()
+}
+
+// Lock wipes the keys, open reviews and any unsaved new key from memory.
+func (s *Signer) Lock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lock()
+}
+
+func (s *Signer) lock() {
+	if s.ks != nil {
+		s.ks.Lock()
+	}
+	s.ks = nil
+	s.reviews = nil
+	if s.draft != nil {
+		s.draft.wipe()
+		s.draft = nil
+	}
+}
+
+func (s *Signer) touch() {
+	idle := s.idle
+	if s.draft != nil && idle != 0 && idle < phraseIdle {
+		idle = phraseIdle
+	}
+	if idle == 0 {
+		s.deadline = time.Time{}
+	} else {
+		s.deadline = s.now().Add(idle)
+	}
+}
+
+// live checks the session is open and in time, and counts the call as
+// activity. Callers hold mu.
+func (s *Signer) live() error {
+	if s.ks == nil {
+		return errLocked
+	}
+	if !s.deadline.IsZero() && s.now().After(s.deadline) {
+		s.lock()
+		return errLocked
+	}
+	s.touch()
+	return nil
+}
+
+// Touch records activity, keeping the keys open. It returns an error IsLocked recognizes when
+// they have locked already, so the UI can go to the unlock screen.
+func (s *Signer) Touch() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live()
+}
+
+// Unlocked is true while the keys are open and in time. Unlike Touch it
+// does not count as activity, so the UI can poll it without keeping the
+// keys open; when the time is up it locks them.
+func (s *Signer) Unlocked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ks == nil {
+		return false
+	}
+	if !s.deadline.IsZero() && s.now().After(s.deadline) {
+		s.lock()
+		return false
+	}
+	return true
+}
+
+// CheckAirgap is called whenever the airgap facts change. It locks the keys
+// at once if the device no longer passes the policy.
+func (s *Signer) CheckAirgap(facts string) error {
+	if err := requireAirgap(facts); err != nil {
+		s.Lock()
+		return err
+	}
+	return nil
+}
+
+// ----- accounts ----------------------------------------------------------
+
+// AccountJSON is one account, as Accounts lists it.
+type AccountJSON struct {
+	Addr      string `json:"addr"`
+	Type      string `json:"type"`
+	TypeLabel string `json:"typeLabel"`
+	Name      string `json:"name"`
+}
+
+// Accounts lists the accounts on this device as a JSON array of
+// AccountJSON, in the keystore's order.
+func (s *Signer) Accounts() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	out := []AccountJSON{}
+	for _, m := range s.ks.List() {
+		out = append(out, AccountJSON{m.Addr, string(m.Type), m.Type.Label(), review.Printable(m.Name, 64)})
+	}
+	return marshal(out)
+}
+
+// RecoveryPhrase returns an account's 25 recovery words, as a JSON array,
+// once the passphrase has been typed again: as the stick's "Show recovery
+// phrase", for writing down a phrase that was lost.
+func (s *Signer) RecoveryPhrase(addr, passphrase string) (string, error) {
+	ks, err := s.checkPassphrase(passphrase)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stillOpen(ks); err != nil {
+		return "", err
+	}
+	seed, err := ks.Seed(addr)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	mn, err := keys.SeedToMnemonic(seed)
+	if err != nil {
+		return "", err
+	}
+	return marshal(strings.Fields(mn))
+}
+
+// Rename names an account.
+func (s *Signer) Rename(addr, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return err
+	}
+	return s.ks.Rename(addr, strings.TrimSpace(name))
+}
+
+// Delete removes an account's key from this device. The passphrase must be
+// typed again: without the recovery phrase, this cannot be undone.
+func (s *Signer) Delete(addr, passphrase string) error {
+	ks, err := s.checkPassphrase(passphrase)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stillOpen(ks); err != nil {
+		return err
+	}
+	return ks.Remove(addr)
+}
+
+// CheckPassphrase returns nil if passphrase is the current one, before an
+// action that needs it typed again: releasing a locked-down phone. It works
+// with the keys locked and ignores the airgap policy, since a phone whose
+// lockdown went wrong must still be releasable; the keys are opened only to
+// check, and closed again at once.
+func (s *Signer) CheckPassphrase(passphrase string) error {
+	ks, err := keystore.OpenWith(s.dir, passphrase, s.deriver())
+	if err != nil {
+		return err
+	}
+	ks.Lock()
+	return nil
+}
+
+// checkPassphrase checks the current passphrase without holding mu through
+// the derivation: it can take seconds, and the app's KeyDeriver needs the
+// main thread, which may be waiting on mu (to lock, say). It returns the
+// keystore it checked against; pass that to stillOpen before using it.
+func (s *Signer) checkPassphrase(passphrase string) (*keystore.Keystore, error) {
+	s.mu.Lock()
+	if err := s.live(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	ks, check := s.ks, s.ks.Checker()
+	s.mu.Unlock()
+	if err := check.Check(passphrase); err != nil {
+		return nil, err
+	}
+	return ks, nil
+}
+
+// stillOpen, with mu held, fails if the keys locked, or were locked and
+// opened again, since checkPassphrase.
+func (s *Signer) stillOpen(ks *keystore.Keystore) error {
+	if err := s.live(); err != nil {
+		return err
+	}
+	if s.ks != ks {
+		return errLocked
+	}
+	return nil
+}
+
+// ChangePassphrase re-encrypts the keystore under a new passphrase, once the
+// current one has been typed.
+func (s *Signer) ChangePassphrase(current, next string) error {
+	ks, err := s.checkPassphrase(current)
+	if err != nil {
+		return err
+	}
+	if p := PassphraseProblem(next); p != "" {
+		return errors.New(p)
+	}
+	// Derived without mu held, as in checkPassphrase.
+	w, err := keystore.DeriveNew(next, s.kdf, s.deriver())
+	if err != nil {
+		return err
+	}
+	defer w.Wipe()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stillOpen(ks); err != nil {
+		return err
+	}
+	return ks.Rewrap(w)
+}
+
+// ExportAccounts returns the accounts file for Lute: public keys only.
+func (s *Signer) ExportAccounts() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return nil, err
+	}
+	var accounts []format.Account
+	for _, k := range s.ks.List() {
+		accounts = append(accounts, format.Account{Addr: k.Addr, Type: string(k.Type), Name: k.Name, FalconPK: k.FalconPK})
+	}
+	return format.BuildAccounts(accounts), nil
+}
+
+// ----- new and restored accounts -------------------------------------------
+
+// draft is a new key shown to the user but not yet saved: it is saved only
+// once three of its words have been typed back.
+type draft struct {
+	t     keys.Type
+	seed  []byte
+	addr  string
+	words []string
+	quiz  []int
+}
+
+func (d *draft) wipe() {
+	for i := range d.seed {
+		d.seed[i] = 0
+	}
+	d.words = nil
+}
+
+// NewKeyJSON is a new key to write down, as NewKey returns it.
+type NewKeyJSON struct {
+	Words     []string `json:"words"`
+	Addr      string   `json:"addr"`
+	TypeLabel string   `json:"typeLabel"`
+	// Quiz holds three word numbers, counting from 1, to ask back.
+	Quiz []int `json:"quiz"`
+}
+
+// NewKey makes a key of keyType ("falcon25" or "algo25") from the kernel's
+// randomness and the touch timings, and returns its words to write down. It
+// replaces any earlier unsaved key. Nothing is saved until SaveNewKey.
+func (s *Signer) NewKey(keyType string) (string, error) {
+	t := keys.Type(keyType)
+	if !t.Valid() {
+		return "", fmt.Errorf("unknown account type %q", keyType)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	seed, err := entropy.NewSeed(s.timings, nil)
+	if err != nil {
+		return "", err
+	}
+	mn, err := keys.SeedToMnemonic(seed)
+	if err != nil {
+		return "", err
+	}
+	addr, _, err := keys.PublicInfo(t, seed)
+	if err != nil {
+		return "", err
+	}
+	if s.draft != nil {
+		s.draft.wipe()
+	}
+	d := &draft{t: t, seed: seed, addr: addr, words: strings.Fields(mn), quiz: quiz(keys.MnemonicWords)}
+	s.draft = d
+	s.touch()
+	numbers := make([]int, len(d.quiz))
+	for i, q := range d.quiz {
+		numbers[i] = q + 1
+	}
+	return marshal(NewKeyJSON{Words: d.words, Addr: addr, TypeLabel: t.Label(), Quiz: numbers})
+}
+
+func quiz(n int) []int {
+	picked := map[int]bool{}
+	for len(picked) < 3 {
+		v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+		if err != nil {
+			panic(err) // the kernel generator is gone; nothing is safe
+		}
+		picked[int(v.Int64())] = true
+	}
+	var out []int
+	for i := range picked {
+		out = append(out, i)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// CheckQuiz checks the answers to the new key's quiz without saving it, so
+// the app can ask for a name only once they are right. SaveNewKey checks
+// them again.
+func (s *Signer) CheckQuiz(answers string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return err
+	}
+	_, err := s.checkQuiz(answers)
+	return err
+}
+
+// checkQuiz returns the new key once answers match its quiz. Callers hold
+// mu.
+func (s *Signer) checkQuiz(answers string) (*draft, error) {
+	d := s.draft
+	if d == nil {
+		return nil, errors.New("there is no new key to save")
+	}
+	given := strings.Fields(strings.ToLower(answers))
+	if len(given) != len(d.quiz) {
+		return nil, errors.New("answer every word asked for")
+	}
+	for i, q := range d.quiz {
+		if given[i] != d.words[q] {
+			return nil, fmt.Errorf("that is not word %d; check your paper against the screen", q+1)
+		}
+	}
+	return d, nil
+}
+
+// SaveNewKey saves the key from NewKey under name, once answers (the words
+// asked for by its quiz, in order, separated by spaces) are right. It
+// returns the saved account as AccountJSON. A wrong answer keeps the key
+// unsaved, so the user can check their copy and try again.
+func (s *Signer) SaveNewKey(answers, name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	d, err := s.checkQuiz(answers)
+	if err != nil {
+		return "", err
+	}
+	meta, err := s.ks.Add(d.t, d.seed, s.name(name))
+	if err != nil {
+		return "", err
+	}
+	if meta.Addr != d.addr {
+		return "", errors.New("key derivation was not repeatable")
+	}
+	d.wipe()
+	s.draft = nil
+	s.touch()
+	return marshal(AccountJSON{meta.Addr, string(meta.Type), meta.Type.Label(), meta.Name})
+}
+
+// DiscardNewKey throws away the unsaved key from NewKey.
+func (s *Signer) DiscardNewKey() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draft != nil {
+		s.draft.wipe()
+		s.draft = nil
+		s.touch()
+	}
+}
+
+func (s *Signer) name(name string) string {
+	if name = strings.TrimSpace(name); name != "" {
+		return name
+	}
+	return fmt.Sprintf("Account %d", len(s.ks.List())+1)
+}
+
+// RestorePreview returns the address the words give for keyType, so the
+// user can check it before saving, as AccountJSON with no name. It fails
+// with a message for the user when the words are not a valid phrase, and
+// with ErrExists when the account is already on this device.
+func (s *Signer) RestorePreview(keyType, words string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	t, seed, err := parsePhrase(keyType, words)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	addr, _, err := keys.PublicInfo(t, seed)
+	if err != nil {
+		return "", err
+	}
+	if m, ok := s.ks.Get(addr); ok {
+		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
+	}
+	return marshal(AccountJSON{Addr: addr, Type: string(t), TypeLabel: t.Label()})
+}
+
+// Restore saves the account the words give for keyType, under name, and
+// returns it as AccountJSON.
+func (s *Signer) Restore(keyType, words, name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	t, seed, err := parsePhrase(keyType, words)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	addr, _, err := keys.PublicInfo(t, seed)
+	if err != nil {
+		return "", err
+	}
+	if m, ok := s.ks.Get(addr); ok {
+		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
+	}
+	meta, err := s.ks.Add(t, seed, s.name(name))
+	if err != nil {
+		return "", err
+	}
+	return marshal(AccountJSON{meta.Addr, string(meta.Type), meta.Type.Label(), meta.Name})
+}
+
+// ExistsError is returned when restoring an account already on the device.
+type ExistsError struct{ Name string }
+
+func (e *ExistsError) Error() string {
+	return fmt.Sprintf("that account is already on this device, named %q", e.Name)
+}
+
+func parsePhrase(keyType, words string) (keys.Type, []byte, error) {
+	t := keys.Type(keyType)
+	if !t.Valid() {
+		return "", nil, fmt.Errorf("unknown account type %q", keyType)
+	}
+	seed, err := keys.MnemonicToSeed(words)
+	return t, seed, err
+}
+
+// ----- review and sign -------------------------------------------------------
+
+// Review parses and reviews a request, and keeps it open for Sign. It
+// returns a ReviewJSON.
+func (s *Signer) Review(request []byte) (string, error) {
+	req, err := format.ParseRequest(request)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	own := map[string]string{}
+	for _, k := range s.ks.List() {
+		own[k.Addr] = k.Name
+	}
+	rv := review.Review(req, review.Context{Own: own})
+	id := newID()
+	if len(s.reviews) >= maxReviews {
+		for k := range s.reviews {
+			delete(s.reviews, k)
+			break
+		}
+	}
+	s.reviews[id] = &pendingReview{req: req, rv: rv}
+	return marshal(reviewJSON(id, rv))
+}
+
+// Discard closes a review without signing.
+func (s *Signer) Discard(reviewID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reviews, reviewID)
+}
+
+// Sign signs the request reviewed as reviewID, exactly as it was reviewed,
+// and returns the signed file for Lute. facts are the airgap facts now.
+// Each review can be signed once.
+func (s *Signer) Sign(reviewID, facts string) ([]byte, error) {
+	if err := s.CheckAirgap(facts); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return nil, err
+	}
+	p, ok := s.reviews[reviewID]
+	if !ok {
+		return nil, errNoReview
+	}
+	delete(s.reviews, reviewID)
+	if p.rv.SignCount == 0 {
+		return nil, errors.New("nothing in this request can be signed by this device")
+	}
+	stxns, err := core.Sign(s.ks, p.req, p.rv)
+	if err != nil {
+		return nil, err
+	}
+	return format.BuildSigned(p.req, stxns), nil
+}
+
+func newID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+func marshal(v any) (string, error) {
+	b, err := json.Marshal(v)
+	return string(b), err
+}

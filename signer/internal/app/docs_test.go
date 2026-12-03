@@ -52,7 +52,7 @@ func TestDocsUnlockFrame(t *testing.T) {
 	ui.InitTextSize("Medium")
 	ui.Hotkeys = []tui.Hotkey{{Key: tui.KeyF10, Hint: tui.Hint{Key: "F10", Action: "Power off"}}}
 	// Esc does not redraw, so the last frame shows the typed passphrase.
-	ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: unlockIntro(ui, nil), Esc: "Power off"})
+	ui.Input("Unlock", tui.InputOpts{Label: "Device passphrase", Mask: true, Intro: unlockIntro(ui, nil), Esc: "Power off"})
 	if err := os.WriteFile(*docsFrame, []byte(term.frame), 0o644); err != nil {
 		t.Fatal(err)
 	}

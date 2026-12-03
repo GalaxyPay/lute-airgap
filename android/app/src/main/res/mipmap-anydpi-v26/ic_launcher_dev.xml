@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The dev build (build.sh app-dev): a white triskelion on the red of its
+     "Dev build" banner, so it is never mistaken for the real app. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_dev_background" />
+    <foreground android:drawable="@drawable/ic_launcher_dev_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_dev_foreground" />
+</adaptive-icon>
