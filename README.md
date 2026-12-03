@@ -187,18 +187,31 @@ unpacking them on the stick.
 
 `@galaxypay/lute-airgap` is versioned apart from the signer, in
 [js/package.json](js/package.json). On a merge into `main` whose package
-version is not on npm yet, [npm.yml](.github/workflows/npm.yml) type-checks,
-tests and builds it, publishes it with provenance, and tags the commit
-`js-v<version>`. It uses npm trusted publishing, so no npm token is stored.
-Setting it up, once:
+version has not been released yet, [npm.yml](.github/workflows/npm.yml)
+type-checks, tests and builds it, stages it on npm with provenance, and tags
+the commit `js-v<version>`. A staged version is not installable until a
+maintainer approves it with 2FA, in the package's stage queue on npmjs.com or
+with `npm stage approve <stage-id>` (`npm stage list` gives the id). To
+release:
 
-1. Publish the first version by hand (`cd js && npm publish --access public`):
-   a trusted publisher can only be added to a package that exists.
+1. Bump the version in `js/package.json` and merge into `main`.
+2. When `npm.yml` has passed, approve the staged version.
+
+The tag marks a version as staged, so a later merge does not stage it again.
+If you reject a staged version, delete its tag or bump the version to stage
+another.
+
+It uses npm trusted publishing, so no npm token is stored. Setting it up,
+once:
+
+1. Publish the first version by hand (`cd js && npm publish --access public`)
+   and tag it `js-v<version>`: a trusted publisher can only be added to a
+   package that exists.
 2. On npmjs.com, in the package's settings, add a trusted publisher:
    GitHub Actions, repository `GalaxyPay/lute-airgap`, workflow `npm.yml`,
-   environment `release`.
-3. Optionally, set the package to require two-factor authentication and
-   disallow tokens, so only the workflow can publish.
+   environment `release`. Leave `npm publish` and `npm dist-tag` unchecked,
+   so it can only stage.
+3. Set the package to require two-factor authentication and disallow tokens.
 
 ### Release signatures
 
