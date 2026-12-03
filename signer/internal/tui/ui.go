@@ -639,12 +639,14 @@ func or(s, fallback string) string {
 
 // Input returns the typed text, or ok=false on Esc.
 func (u *UI) Input(title string, opts InputOpts) (string, bool) {
-	value := []rune(opts.Initial)
 	problem := ""
 	max := opts.MaxLength
 	if max == 0 {
 		max = 128
 	}
+	// Room for the longest value, so typing never moves it and leaves a copy
+	// behind; wipe clears the whole array, backspaced runes included.
+	value := append(make([]rune, 0, max+len(opts.Initial)), []rune(opts.Initial)...)
 	for {
 		shown := string(value)
 		if opts.Mask {
@@ -687,6 +689,7 @@ func (u *UI) Input(title string, opts InputOpts) (string, bool) {
 }
 
 func wipe(r []rune) {
+	r = r[:cap(r)]
 	for i := range r {
 		r[i] = 0
 	}

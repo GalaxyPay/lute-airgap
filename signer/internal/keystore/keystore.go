@@ -233,14 +233,20 @@ func CreateWith(dir, passphrase string, kdf KDF, derive Derive) (*Keystore, erro
 		return nil, err
 	}
 	ks := &Keystore{dir: dir, mk: make([]byte, 32), derive: derive}
-	if _, err := rand.Read(ks.mk); err != nil {
-		return nil, err
-	}
 	ks.data = data{Format: Format, V: 1, Keys: []record{}}
-	if err := ks.wrap(passphrase, kdf); err != nil {
+	if _, err := rand.Read(ks.mk); err != nil {
+		ks.Lock()
 		return nil, err
 	}
-	return ks, ks.save()
+	if err := ks.wrap(passphrase, kdf); err != nil {
+		ks.Lock()
+		return nil, err
+	}
+	if err := ks.save(); err != nil {
+		ks.Lock()
+		return nil, err
+	}
+	return ks, nil
 }
 
 // NewWrap is the slow half of a passphrase change: the key for the new

@@ -512,10 +512,12 @@ func (s *Signer) NewKey(keyType string) (string, error) {
 	}
 	mn, err := keys.SeedToMnemonic(seed)
 	if err != nil {
+		wipe(seed)
 		return "", err
 	}
 	addr, _, err := keys.PublicInfo(t, seed)
 	if err != nil {
+		wipe(seed)
 		return "", err
 	}
 	if s.draft != nil {
