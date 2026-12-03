@@ -1,0 +1,134 @@
+{
+  "name": "@galaxypay/lute-airgap",
+  "version": "0.1.0",
+  "description": "Sign Algorand transactions with keys kept on a Lute Airgap device: the file format, animated QR transfer, signing sessions and a keystore adapter",
+  "author": "Andrew Funk",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GalaxyPay/lute-airgap.git",
+    "directory": "js"
+  },
+  "bugs": {
+    "url": "https://github.com/GalaxyPay/lute-airgap/issues"
+  },
+  "homepage": "https://github.com/GalaxyPay/lute-airgap/tree/main/js#readme",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./format": {
+      "import": {
+        "types": "./dist/format.d.ts",
+        "default": "./dist/format.js"
+      },
+      "require": {
+        "types": "./dist/format.d.cts",
+        "default": "./dist/format.cjs"
+      }
+    },
+    "./qr": {
+      "import": {
+        "types": "./dist/qr.d.ts",
+        "default": "./dist/qr.js"
+      },
+      "require": {
+        "types": "./dist/qr.d.cts",
+        "default": "./dist/qr.cjs"
+      }
+    },
+    "./session": {
+      "import": {
+        "types": "./dist/session.d.ts",
+        "default": "./dist/session.js"
+      },
+      "require": {
+        "types": "./dist/session.d.cts",
+        "default": "./dist/session.cjs"
+      }
+    },
+    "./web": {
+      "import": {
+        "types": "./dist/web.d.ts",
+        "default": "./dist/web.js"
+      },
+      "require": {
+        "types": "./dist/web.d.cts",
+        "default": "./dist/web.cjs"
+      }
+    },
+    "./qr-dom": {
+      "import": {
+        "types": "./dist/qr-dom.d.ts",
+        "default": "./dist/qr-dom.js"
+      },
+      "require": {
+        "types": "./dist/qr-dom.d.cts",
+        "default": "./dist/qr-dom.cjs"
+      }
+    },
+    "./keystore": {
+      "import": {
+        "types": "./dist/keystore.d.ts",
+        "default": "./dist/keystore.js"
+      },
+      "require": {
+        "types": "./dist/keystore.d.cts",
+        "default": "./dist/keystore.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "make-request": "node scripts/make-request.ts",
+    "prepublishOnly": "tsc && vitest run && tsdown"
+  },
+  "packageManager": "pnpm@12.3.4",
+  "keywords": [
+    "algorand",
+    "airgap",
+    "offline",
+    "falcon",
+    "wallet",
+    "qr"
+  ],
+  "peerDependencies": {
+    "algosdk": "^3.9.0",
+    "qr": "^0.7.2"
+  },
+  "peerDependenciesMeta": {
+    "qr": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@algorandfoundation/keystore-core": "1.0.0-canary.5",
+    "@tanstack/store": "^0.9.0",
+    "@types/node": "^24.0.0",
+    "algosdk": "^3.9.0",
+    "falcon-1024": "^0.2.0",
+    "fflate": "^0.8.3",
+    "qr": "^0.7.2",
+    "tsdown": "0.23.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.2"
+  }
+}

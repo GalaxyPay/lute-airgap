@@ -43,10 +43,15 @@ This README is for developers. **If you want to use Lute Airgap, read the
 - **Lute** adds an "Airgap" account type that holds only an address,
   saves a request file to the transfer stick and reads it back once the
   device has signed it.
+- **The npm package** [`@galaxypay/lute-airgap`](js/) is the wallet side of
+  that exchange, for Lute and any other wallet: the file format, the
+  animated QR transfer, a signing session, browser transports, and an
+  adapter that lets the Algorand Foundation keystore sign with an airgapped
+  key through `key.store.sign`.
 
 The threat model, each defense with the file that implements it, and the
 known limits are in the [security model](technical/security-model.md). The
-files exchanged with Lute are specified in
+files exchanged with a wallet are specified in
 [file-format.md](technical/file-format.md).
 
 ## Repository layout
@@ -56,6 +61,7 @@ files exchanged with Lute are specified in
 | [signer/](signer/)       | The signer (Go).                                                |
 | [os/](os/)               | The bootable image: a Buildroot external tree, built in Docker. |
 | [android/](android/)     | The Android app (Kotlin, Compose), built in Docker.             |
+| [js/](js/)               | The npm package for wallets (TypeScript), tested in Docker.     |
 | [technical/](technical/) | Security model and file format.                                 |
 | [docs/](docs/)           | User documentation, published with GitHub Pages.                |
 
@@ -72,7 +78,7 @@ Inside `signer/internal/`:
 | `review`   | Turns a request into what the user reads, with warnings.               |
 | `format`   | The request, signed and accounts files.                                |
 | `release`  | Release signatures (minisign format) and update checks.                |
-| `interop`  | Golden files shared with Lute's test suite.                            |
+| `interop`  | Golden files shared with the npm package's tests.                      |
 
 ## Supported keys
 
@@ -84,15 +90,15 @@ Inside `signer/internal/`:
 The signer uses the official
 [Algorand Go SDK](https://github.com/algorand/go-algorand-sdk), which links
 the reference Falcon implementation,
-[algorand/falcon](https://github.com/algorand/falcon). Lute uses the
-JavaScript SDK and a WebAssembly build of the same Falcon code. Two tests
-hold the two together:
+[algorand/falcon](https://github.com/algorand/falcon). Lute and the npm
+package use the JavaScript SDK and a WebAssembly build of the same Falcon
+code. Two tests hold the two together:
 
 - fixed vectors: one seed must give the same recovery phrase, Falcon address
   and Ed25519 address on both sides
   ([keys_test.go](signer/internal/keys/keys_test.go));
-- a round trip: a request written by Lute is signed by the signer, and
-  Lute's test suite verifies the signatures it wrote
+- a round trip: a request written by the npm package is signed by the
+  signer, and the package's tests verify the signatures it wrote
   ([interop_test.go](signer/internal/interop/interop_test.go)). Its header
   says how to regenerate the fixtures when the format changes.
 
@@ -105,6 +111,9 @@ Requires only Docker. On Windows, run the scripts from Git Bash or WSL.
 signer/go.sh vet ./...
 signer/go.sh test ./...
 signer/build.sh             # -> signer/dist/lute-airgap-signer (static, ~7 MB)
+
+# Type-check, test and build the npm package (Node runs inside a container):
+js/test.sh                  # -> js/dist
 
 # The bootable image:
 os/build.sh                 # -> os/output/lute-airgap.img
@@ -147,10 +156,13 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 Work happens on `dev`. CI does not run on pushes to `dev`, so run
 `./check.sh` locally before merging: it runs what release.yml checks before
-a release, and fails if `signer/VERSION` is already released. To release,
+a release, and fails if `signer/VERSION` is already released. A pull request
+that touches only the npm package (`js/`) or documentation (`docs/`, any
+Markdown file) needs no new version and releases no image or app
+([version-exempt.sh](.github/version-exempt.sh)). To release,
 bump `signer/VERSION` and merge a pull request from `dev` into `main`; CI on
-that pull request runs the quick checks (the version, the signer and the app
-tests), but not the image boot test. The
+that pull request runs the quick checks (the version, the signer, the npm
+package and the app tests), but not the image boot test. The
 full suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from
 the Actions tab. On the merge, [release.yml](.github/workflows/release.yml)
 runs the signer tests, the app tests and the boot test, and only if they
@@ -170,6 +182,23 @@ release for a maintainer to publish:
 The update tars are made by [os/pack-update.sh](os/pack-update.sh) and hold
 exactly the payload and its `.minisig`. The device reads them without
 unpacking them on the stick.
+
+### The npm package
+
+`@galaxypay/lute-airgap` is versioned apart from the signer, in
+[js/package.json](js/package.json). On a merge into `main` whose package
+version is not on npm yet, [npm.yml](.github/workflows/npm.yml) type-checks,
+tests and builds it, publishes it with provenance, and tags the commit
+`js-v<version>`. It uses npm trusted publishing, so no npm token is stored.
+Setting it up, once:
+
+1. Publish the first version by hand (`cd js && npm publish --access public`):
+   a trusted publisher can only be added to a package that exists.
+2. On npmjs.com, in the package's settings, add a trusted publisher:
+   GitHub Actions, repository `GalaxyPay/lute-airgap`, workflow `npm.yml`,
+   environment `release`.
+3. Optionally, set the package to require two-factor authentication and
+   disallow tokens, so only the workflow can publish.
 
 ### Release signatures
 
@@ -273,4 +302,5 @@ hardware. Known gaps are listed in the
 
 ## License
 
-[AGPL-3.0](LICENSE.md), the same as Lute.
+[AGPL-3.0](LICENSE.md), the same as Lute, except the npm package in
+[js/](js/), which is [MIT](js/LICENSE) so that any wallet can use it.

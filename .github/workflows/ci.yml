@@ -4,7 +4,8 @@ name: CI
 # Building). The full suite runs in release.yml before anything is released,
 # and can be run here by hand from the Actions tab (workflow_dispatch). A
 # pull request into main gets the quick checks (./check.sh --quick, without
-# the release APK): the version, the signer and the app tests. The image
+# the release APK): the version, the signer, the npm package and the app
+# tests. The image
 # boot test is too slow to run on every pull request.
 on:
   pull_request:
@@ -17,13 +18,23 @@ permissions:
 jobs:
   version:
     # Merging to main releases signer/VERSION (release.yml), so a pull
-    # request into main must name a version that is not released yet.
+    # request into main must name a version that is not released yet,
+    # unless it only touches the npm package or documentation
+    # (.github/version-exempt.sh).
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: signer/VERSION is not released yet
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          if git diff --name-only "$BASE...HEAD" | bash .github/version-exempt.sh; then
+            echo "::notice::Only the npm package or documentation changed; no new signer/VERSION needed."
+            exit 0
+          fi
           v=$(cat signer/VERSION)
           if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
             echo "::error file=signer/VERSION::v$v is already released; bump signer/VERSION."
@@ -41,6 +52,13 @@ jobs:
       - run: signer/go.sh vet ./...
       - run: signer/go.sh test ./...
       - run: signer/build.sh
+
+  js:
+    # The npm package. Its tests read the signer's golden files.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash js/test.sh
 
   android:
     runs-on: ubuntu-latest

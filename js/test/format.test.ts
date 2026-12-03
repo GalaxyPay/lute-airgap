@@ -1,0 +1,172 @@
+// The contract with the Go signer. request.unsigned.json is written by this
+// package (scripts/make-request.ts); request.signed.json and accounts.json
+// are what the signer wrote for it, checked by its interop test. Here they
+// are read the way a wallet would read them from the transfer stick.
+import {
+  addressFromPQKey,
+  decodeSignedTransaction,
+  FALCON_1024_SCHEME,
+} from "algosdk";
+import { verifyCompressed } from "falcon-1024";
+import { describe, expect, it } from "vitest";
+import {
+  buildAccountsFile,
+  FormatError,
+  matchSignedToRequest,
+  parseAccountsFile,
+  parseTxnsFile,
+  serialize,
+  serializeBytes,
+} from "../src/format.ts";
+import { ED25519, FALCON, signerFile } from "./helpers.ts";
+
+const fixture = (name: string) => signerFile(`interop/testdata/${name}`);
+
+describe("files written by the Go signer", () => {
+  const request = parseTxnsFile(fixture("request.unsigned.json"));
+  const signed = parseTxnsFile(fixture("request.signed.json"));
+
+  it("answer the request that was made", () => {
+    const blobs = matchSignedToRequest(request.file, signed);
+    expect(blobs.map((b) => !!b)).toEqual([true, true, true, false]);
+  });
+
+  it("keep the whole request, so it can be signed again", () => {
+    const { txns, ...rest } = signed.file;
+    const { txns: sent, ...header } = request.file;
+    expect(rest).toEqual(header);
+    expect(txns.map(({ txn, signer }) => ({ txn, signer }))).toEqual(sent);
+  });
+
+  it("carry valid Falcon signatures, with sgnr for a rekeyed sender", () => {
+    for (const i of [0, 2]) {
+      const stxn = decodeSignedTransaction(signed.items[i]!.signed!.blob);
+      const pq = stxn.pqsig!;
+      expect(
+        addressFromPQKey(FALCON_1024_SCHEME, pq.pk).address.toString()
+      ).toBe(FALCON);
+      expect(
+        verifyCompressed(pq.pk, pq.sig, request.items[i]!.txn.bytesToSign())
+      ).toBe(true);
+      expect(stxn.sgnr?.toString()).toBe(i === 2 ? FALCON : undefined);
+    }
+  });
+
+  it("carry a valid ed25519 signature", async () => {
+    const stxn = decodeSignedTransaction(signed.items[1]!.signed!.blob);
+    const key = await crypto.subtle.importKey(
+      "raw",
+      stxn.txn.sender.publicKey as BufferSource,
+      { name: "Ed25519" },
+      false,
+      ["verify"]
+    );
+    expect(stxn.txn.sender.toString()).toBe(ED25519);
+    expect(
+      await crypto.subtle.verify(
+        { name: "Ed25519" },
+        key,
+        stxn.sig! as BufferSource,
+        request.items[1]!.txn.bytesToSign() as BufferSource
+      )
+    ).toBe(true);
+    expect(stxn.sgnr).toBeUndefined();
+  });
+
+  it("list the device's accounts", () => {
+    const { accounts } = parseAccountsFile(fixture("accounts.json"));
+    expect(accounts.map((a) => [a.addr, a.type])).toEqual([
+      [FALCON, "falcon25"],
+      [ED25519, "algo25"],
+    ]);
+    expect(accounts[0]!.falconPk).toBeTruthy();
+  });
+
+  it("read the same as bytes as they do as text", () => {
+    const text = fixture("request.signed.json");
+    expect(parseTxnsFile(new TextEncoder().encode(text))).toEqual(
+      parseTxnsFile(text)
+    );
+  });
+});
+
+describe("checks", () => {
+  const request = parseTxnsFile(fixture("request.unsigned.json"));
+  const signed = parseTxnsFile(fixture("request.signed.json"));
+
+  it("refuse a signed file for another request", () => {
+    const other = parseTxnsFile(
+      serialize({ ...signed.file, id: "someotherid" })
+    );
+    expect(() => matchSignedToRequest(request.file, other)).toThrow(
+      /different request/
+    );
+  });
+
+  it("refuse a request that has not been signed", () => {
+    expect(() => matchSignedToRequest(request.file, request)).toThrow(
+      /not been signed/
+    );
+  });
+
+  it("refuse a signature over a different transaction", () => {
+    // The device signed item 0 and the file claims it for item 1.
+    const swapped = parseTxnsFile(
+      serialize({
+        ...signed.file,
+        txns: signed.file.txns.map((t, i) =>
+          i === 1 ? { ...t, stxn: signed.file.txns[0]!.stxn } : t
+        ),
+      })
+    );
+    expect(() => matchSignedToRequest(request.file, swapped)).toThrow(
+      /not the transaction that was requested/
+    );
+  });
+
+  it("compare with the request held, not the file's own transactions", () => {
+    // A stick that rewrites both the transaction and its signature.
+    const forged = parseTxnsFile(
+      serialize({
+        ...signed.file,
+        txns: signed.file.txns.map((t, i) =>
+          i === 1 ? { ...signed.file.txns[0]!, signer: t.signer } : t
+        ),
+      })
+    );
+    expect(() => matchSignedToRequest(request.file, forged)).toThrow(
+      FormatError
+    );
+  });
+
+  it("refuse a Falcon account whose key is not its address", () => {
+    const { accounts } = parseAccountsFile(fixture("accounts.json"));
+    const bad = serialize(
+      buildAccountsFile([{ ...accounts[0]!, addr: ED25519 }])
+    );
+    expect(() => parseAccountsFile(bad)).toThrow(
+      /does not match its public key/
+    );
+  });
+
+  it("refuse unknown formats and versions", () => {
+    const text = fixture("request.unsigned.json");
+    expect(() => parseTxnsFile(text.replace('"v": 1', '"v": 2'))).toThrow(
+      /version 2/
+    );
+    expect(() => parseAccountsFile(text)).toThrow(/Not a Lute Airgap accounts/);
+    expect(() => parseTxnsFile(new Uint8Array([0xff, 0xfe]))).toThrow(
+      /not UTF-8/
+    );
+  });
+
+  it("write files as the device expects them", () => {
+    const text = fixture("request.unsigned.json");
+    expect(JSON.parse(serialize(request.file))).toEqual(JSON.parse(text));
+    // Indented by two spaces and ending in a newline, as the Go side writes.
+    expect(serialize(request.file)).toMatch(/^\{\n {2}"format"[^]*\n\}\n$/);
+    expect(new TextDecoder().decode(serializeBytes(request.file))).toBe(
+      serialize(request.file)
+    );
+  });
+});

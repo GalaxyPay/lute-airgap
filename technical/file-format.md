@@ -5,10 +5,12 @@ Each is UTF-8 JSON with a `format` name and a version `v`. A reader must
 refuse a file whose `format` or `v` it does not know.
 
 The signer reads and writes these in
-[signer/internal/format](../signer/internal/format/format.go). Lute does so in
-`src/utils/airgapFormat.ts`. The two are written in different languages and
-held together by a shared fixture: a request written by Lute, which the
-signer must accept and sign, and whose signed form Lute must accept in turn
+[signer/internal/format](../signer/internal/format/format.go). Wallets do so
+with the npm package `@galaxypay/lute-airgap`
+([js/src/format.ts](../js/src/format.ts)). The two are written in different
+languages and held together by a shared fixture: a request written by the
+package, which the signer must accept and sign, and whose signed form the
+package must accept in turn
 ([signer/internal/interop](../signer/internal/interop/interop_test.go)).
 
 | File                    | Written by | Read by | Contains                       |
@@ -136,8 +138,8 @@ exactly as it would be written to the stick, and is checked the same way on
 arrival. The QR layer adds no trust; it only carries bytes.
 
 The signer implements it in
-[signer/internal/qrstream](../signer/internal/qrstream/qrstream.go) and Lute
-in `src/utils/qrstream.ts`. Golden vectors
+[signer/internal/qrstream](../signer/internal/qrstream/qrstream.go) and the
+npm package in [js/src/qr.ts](../js/src/qr.ts). Golden vectors
 ([testdata/vectors.json](../signer/internal/qrstream/testdata/vectors.json))
 pin the two to the same frames.
 

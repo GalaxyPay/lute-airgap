@@ -1,17 +1,18 @@
-// Package interop pins the contract with Lute.
+// Package interop pins the contract with wallets, which use the npm package
+// in js/.
 //
-// testdata/request.unsigned.json is written by Lute's own code (see
-// tests/fixtures/airgap/make-request.ts in the Lute repository). This test
-// signs it and compares the result with golden files, which Lute's test
-// suite in turn reads and checks against the request. Both signature schemes
-// are deterministic, so the output is byte-for-byte stable.
+// testdata/request.unsigned.json is written by the package's own code
+// (js/scripts/make-request.ts, run with js/test.sh pnpm make-request). This
+// test signs it and compares the result with golden files, which the
+// package's tests in turn read and check against the request. Both
+// signature schemes are deterministic, so the output is byte-for-byte
+// stable.
 //
 // To regenerate the golden files after an intended change:
 //
 //	./go.sh test ./internal/interop/ -update
 //
-// then copy request.signed.json and accounts.json to Lute's
-// tests/fixtures/airgap/.
+// then run js/test.sh, which reads them from here.
 package interop
 
 import (
@@ -44,7 +45,7 @@ func golden(t *testing.T, name string, got []byte) {
 		t.Fatalf("%v (run with -update to create it)", err)
 	}
 	if !bytes.Equal(got, want) {
-		t.Fatalf("%s differs from the golden file; if intended, run with -update and refresh Lute's fixtures", name)
+		t.Fatalf("%s differs from the golden file; if intended, run with -update and then js/test.sh", name)
 	}
 }
 

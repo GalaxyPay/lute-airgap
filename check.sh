@@ -27,16 +27,23 @@ step() { printf '\n>> %s\n' "$*"; }
 
 step "signer/VERSION is not released yet"
 v=$(tr -d ' \r\n' <signer/VERSION)
-if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
-	echo "check.sh: v$v is already released; bump signer/VERSION." >&2
-	exit 1
+# A change to only the npm package or documentation releases no image or
+# app, so it needs no new version (.github/version-exempt.sh).
+git fetch -q origin main
+if git diff --name-only origin/main...HEAD | bash .github/version-exempt.sh >/dev/null; then
+	echo "v$v (no new version needed: only the npm package or documentation changed)"
+else
+	if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
+		echo "check.sh: v$v is already released; bump signer/VERSION." >&2
+		exit 1
+	fi
+	# A draft release has no tag yet.
+	if command -v gh >/dev/null && gh release view "v$v" >/dev/null 2>&1; then
+		echo "check.sh: v$v already has a (draft) release; bump signer/VERSION." >&2
+		exit 1
+	fi
+	echo "v$v"
 fi
-# A draft release has no tag yet.
-if command -v gh >/dev/null && gh release view "v$v" >/dev/null 2>&1; then
-	echo "check.sh: v$v already has a (draft) release; bump signer/VERSION." >&2
-	exit 1
-fi
-echo "v$v"
 
 step "Building the Go container"
 docker build -q -t lute-airgap-go signer >/dev/null
@@ -54,6 +61,9 @@ bash signer/go.sh vet ./...
 
 step "Signer tests"
 bash signer/go.sh test ./...
+
+step "npm package: types, tests, build"
+bash js/test.sh
 
 step "App tests"
 bash android/build.sh app-test

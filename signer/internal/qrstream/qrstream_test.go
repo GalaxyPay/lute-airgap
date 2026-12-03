@@ -289,8 +289,8 @@ func makeVector(t *testing.T, old map[string]vector, name string, stream uint32,
 }
 
 // TestGoldenVectors pins the wire format. To regenerate after an intended
-// change: ./go.sh test ./internal/qrstream/ -update, then copy
-// testdata/vectors.json to Lute's tests/fixtures/airgap/qrstream-vectors.json.
+// change: ./go.sh test ./internal/qrstream/ -update. The npm package's tests
+// (js/test.sh) read the result from here.
 func TestGoldenVectors(t *testing.T) {
 	signed, err := os.ReadFile(filepath.Join("..", "interop", "testdata", "request.signed.json"))
 	if err != nil {
