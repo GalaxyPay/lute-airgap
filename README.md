@@ -149,7 +149,8 @@ Work happens on `dev`. CI does not run on pushes to `dev`, so run
 `./check.sh` locally before merging: it runs what release.yml checks before
 a release, and fails if `signer/VERSION` is already released. To release,
 bump `signer/VERSION` and merge a pull request from `dev` into `main`; CI on
-that pull request only checks that the version is not already released. The
+that pull request runs the quick checks (the version, the signer and the app
+tests), but not the image boot test. The
 full suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from
 the Actions tab. On the merge, [release.yml](.github/workflows/release.yml)
 runs the signer tests, the app tests and the boot test, and only if they
