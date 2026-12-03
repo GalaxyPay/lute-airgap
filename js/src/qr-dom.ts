@@ -1,8 +1,8 @@
 // Animated QR codes in a browser: drawing a request as a loop of codes on a
-// canvas, and reading the device's loop from a camera. Needs the optional
-// peer dependency qr (paulmillr/qr). What a scan delivers is only bytes;
-// pass it to SigningRequest.submit or parseAccountsFile, which check it as
-// a file read from the stick would be.
+// canvas, and reading the device's loop from a camera, with qr
+// (paulmillr/qr). Only this entry point loads it. What a scan delivers is
+// only bytes; pass it to SigningRequest.submit or parseAccountsFile, which
+// check it as a file read from the stick would be.
 import encodeQR from "qr";
 import { decodeQR } from "qr/decode.js";
 import { MAX_FILE_BYTES } from "./format.ts";

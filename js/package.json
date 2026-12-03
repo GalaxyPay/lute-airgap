@@ -110,14 +110,11 @@
     "wallet",
     "qr"
   ],
-  "peerDependencies": {
-    "algosdk": "^3.9.0",
+  "dependencies": {
     "qr": "^0.7.2"
   },
-  "peerDependenciesMeta": {
-    "qr": {
-      "optional": true
-    }
+  "peerDependencies": {
+    "algosdk": "^3.9.0"
   },
   "devDependencies": {
     "@algorandfoundation/keystore-core": "1.0.0-canary.5",
@@ -126,7 +123,6 @@
     "algosdk": "^3.9.0",
     "falcon-1024": "^0.2.0",
     "fflate": "^0.8.3",
-    "qr": "^0.7.2",
     "tsdown": "0.23.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.2"

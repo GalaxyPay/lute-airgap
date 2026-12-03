@@ -108,6 +108,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      qr:
+        specifier: ^0.7.2
+        version: 0.7.2
     devDependencies:
       '@algorandfoundation/keystore-core':
         specifier: 1.0.0-canary.5
@@ -127,9 +131,6 @@ importers:
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
-      qr:
-        specifier: ^0.7.2
-        version: 0.7.2
       tsdown:
         specifier: 0.23.0
         version: 0.23.0(typescript@5.9.3)

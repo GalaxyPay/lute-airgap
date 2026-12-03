@@ -13,22 +13,21 @@ specified in
 
 ```sh
 npm install @galaxypay/lute-airgap algosdk
-npm install qr   # only for @galaxypay/lute-airgap/qr-dom
 ```
 
 `algosdk` 3.9 or later is a peer dependency.
 
 ## Entry points
 
-| Import                            | What                                                                  | Runs in       |
-| --------------------------------- | --------------------------------------------------------------------- | ------------- |
-| `@galaxypay/lute-airgap`          | `format`, `qr` and `session` together                                 | anywhere      |
-| `@galaxypay/lute-airgap/format`   | Read and write request, signed and accounts files; check signed files | anywhere      |
-| `@galaxypay/lute-airgap/qr`       | The animated QR codes as text: `QrEncoder`, `QrDecoder`               | anywhere\*    |
-| `@galaxypay/lute-airgap/session`  | A signing request: build it, present it, accept the device's answer   | anywhere      |
-| `@galaxypay/lute-airgap/web`      | Save to and read from the transfer stick, download, file picker       | browser       |
-| `@galaxypay/lute-airgap/qr-dom`   | Draw the QR loop on a canvas; scan the device's loop with a camera    | browser, `qr` |
-| `@galaxypay/lute-airgap/keystore` | Airgap keys in the Algorand Foundation keystore, via `key.store.sign` | anywhere      |
+| Import                            | What                                                                  | Runs in    |
+| --------------------------------- | --------------------------------------------------------------------- | ---------- |
+| `@galaxypay/lute-airgap`          | `format`, `qr` and `session` together                                 | anywhere   |
+| `@galaxypay/lute-airgap/format`   | Read and write request, signed and accounts files; check signed files | anywhere   |
+| `@galaxypay/lute-airgap/qr`       | The animated QR codes as text: `QrEncoder`, `QrDecoder`               | anywhere\* |
+| `@galaxypay/lute-airgap/session`  | A signing request: build it, present it, accept the device's answer   | anywhere   |
+| `@galaxypay/lute-airgap/web`      | Save to and read from the transfer stick, download, file picker       | browser    |
+| `@galaxypay/lute-airgap/qr-dom`   | Draw the QR loop on a canvas; scan the device's loop with a camera    | browser    |
+| `@galaxypay/lute-airgap/keystore` | Airgap keys in the Algorand Foundation keystore, via `key.store.sign` | anywhere   |
 
 \* The QR codes are compressed with `CompressionStream` by default. Where
 that is missing, as on React Native, pass a `Codec` (see below).
