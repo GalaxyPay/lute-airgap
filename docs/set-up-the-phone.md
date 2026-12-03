@@ -100,8 +100,10 @@ data**).
 Then, on the phone:
 
 1. Go through Android's setup, and **skip everything** you can: no Wi-Fi,
-   no Google account, no other account, no backup. Android does not allow
-   an app to own the phone once any account has been added to it.
+   no Google account, no other account, no backup, and no screen lock
+   (PIN, pattern or password). Android does not allow an app to own the
+   phone once any account has been added to it. Lute Airgap's own Unlock
+   screen takes the place of the screen lock.
 2. Turn on **airplane mode**, and check that Wi-Fi and Bluetooth are off.
 3. Turn on USB debugging: open **Settings** > **About phone** and tap
    **Build number** seven times. Then open **Settings** > **System** >
@@ -139,6 +141,10 @@ Open **Lute Airgap** on the phone. It locks the phone down straight away:
 - USB debugging is off, so `adb` no longer reaches the phone.
 - Screenshots and screen recording are blocked, and only Android's own
   keyboard and accessibility services can run.
+- Android's lock screen, with its notifications, is gone: the phone wakes
+  straight into Lute Airgap's Unlock screen, and the keys need your device
+  passphrase. If the phone has a screen lock after all, Android keeps it,
+  and you unlock twice.
 
 Two things stay as they were, on purpose. **Airplane mode** is left to
 you, because Android cannot hold it on, only forbid it: the app checks

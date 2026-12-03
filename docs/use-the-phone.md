@@ -170,8 +170,8 @@ keys on the phone.
 
 To give the phone back its normal use, open **Device** and tap **Release
 this phone** (the Unlock screen offers it too), then type your
-passphrase. The lockdown is lifted: other apps, settings, Wi-Fi and USB
-debugging work again, and Lute Airgap can be uninstalled like any app.
+passphrase. The lockdown is lifted: other apps, settings, Wi-Fi, USB
+debugging and Android's lock screen work again, and Lute Airgap can be uninstalled like any app.
 Your keys stay on the phone until you uninstall it.
 
 To make it a locked-down phone again, it must be reset and set up from

@@ -20,8 +20,9 @@ import android.content.Intent
  *
  * As device owner the app locks the phone down at every start: the user
  * restrictions the Go policy names, lock-task mode so only this app runs,
- * no third-party accessibility services or keyboards, and no screen
- * capture. Factory reset stays allowed. "Release this phone" undoes all of
+ * no third-party accessibility services or keyboards, no screen capture,
+ * and no Android lock screen, so the phone wakes into the app's own Unlock
+ * screen. Factory reset stays allowed. "Release this phone" undoes all of
  * it and gives up device ownership, after which the app uninstalls normally.
  */
 
@@ -120,10 +121,17 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
         dpm.setPermittedAccessibilityServices(admin, emptyList())
         dpm.setPermittedInputMethods(admin, emptyList())
         dpm.setScreenCaptureDisabled(admin, true)
+        // No Android lock screen, and with it none of the notifications
+        // shown there, which lock-task mode cannot dismiss: the phone wakes
+        // into this app, whose keys lock whenever the screen goes off.
+        // Android refuses this while a PIN, pattern or password is set,
+        // and then its own lock screen stays.
+        dpm.setKeyguardDisabled(admin, true)
         // Also takes back Settings, if openNetworkSettings let it in.
         dpm.setLockTaskPackages(admin, listOfNotNull(pkg, reading).toTypedArray())
         if (Build.VERSION.SDK_INT >= 28) {
-            // The power menu, to switch off, and the phone's own screen lock.
+            // The power menu, to switch off, and the phone's own screen
+            // lock, where it has one (see setKeyguardDisabled above).
             // Quick settings stay hidden in lock-task mode whatever is
             // allowed here (tried on a phone), hence openNetworkSettings.
             dpm.setLockTaskFeatures(
@@ -163,6 +171,7 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
         dpm.setPermittedAccessibilityServices(admin, null)
         dpm.setPermittedInputMethods(admin, null)
         dpm.setScreenCaptureDisabled(admin, false)
+        dpm.setKeyguardDisabled(admin, false)
         dpm.clearDeviceOwnerApp(pkg)
     }
 

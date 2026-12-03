@@ -386,7 +386,7 @@ reads codes that the online computer controls:
 applied at every resume of the app, so anything lifted comes back:
 
 - Lock-task mode: only the app runs, with the power menu and the phone's
-  own screen lock.
+  own screen lock where one is set.
 - User restrictions, as the policy lists them
   ([policy.go](../signer/mobile/policy.go)): `no_config_wifi`,
   `no_config_bluetooth`, `no_bluetooth`, `no_config_mobile_networks`,
@@ -396,6 +396,14 @@ applied at every resume of the app, so anything lifted comes back:
   says "Locked down" only when all are in force and the app is pinned.
 - Only the system's accessibility services and keyboards are permitted,
   and screen capture is disabled.
+- The Android lock screen is disabled (`setKeyguardDisabled`), so the
+  phone wakes into the app, whose keys locked when the screen went off;
+  this also hides the notifications shown there, which lock-task mode
+  cannot dismiss. Android allows this only with no PIN, pattern or
+  password set, so the guide has none set. Android's file-based
+  encryption is then not tied to a credential, and the keystore's own
+  encryption under the device passphrase is what protects the keys at
+  rest, as on the stick.
 - Factory reset is never restricted: the owner must always be able to
   wipe the phone.
 
