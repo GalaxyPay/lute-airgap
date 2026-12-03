@@ -17,10 +17,10 @@ type FactsJSON struct {
 	// NetworkConnected is true when the phone is connected to any network
 	// (Wi-Fi, mobile data, Ethernet), whether or not this app can use it.
 	NetworkConnected bool `json:"networkConnected"`
-	AirplaneMode bool `json:"airplaneMode"`
-	WifiOn       bool `json:"wifiOn"`
-	BluetoothOn  bool `json:"bluetoothOn"`
-	NFCOn        bool `json:"nfcOn"`
+	AirplaneMode     bool `json:"airplaneMode"`
+	WifiOn           bool `json:"wifiOn"`
+	BluetoothOn      bool `json:"bluetoothOn"`
+	NFCOn            bool `json:"nfcOn"`
 	// AccessibilityServices are the enabled services not part of Android
 	// itself. Any of them could read the screen and tap Sign.
 	AccessibilityServices []string `json:"accessibilityServices"`

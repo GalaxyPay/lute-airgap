@@ -110,6 +110,10 @@ signer/build.sh             # -> signer/dist/lute-airgap-signer (static, ~7 MB)
 os/build.sh                 # -> os/output/lute-airgap.img
 os/build.sh test            # test image, booted and driven in QEMU
 os/build.sh shell           # a shell in the build container
+
+# Everything release.yml checks before a release, cheapest first:
+./check.sh                  # ends with os/build.sh test (slow)
+./check.sh --quick          # all but the image boot test
 ```
 
 The first image build downloads and compiles a kernel and takes 15 to 30
@@ -141,14 +145,16 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 ## Releasing
 
-Work happens on `dev`. CI does not run on pushes to `dev`, so run the tests
-under [Building](#building) locally before merging. To release, bump
-`signer/VERSION` and merge a pull request from `dev` into `main`; CI on that
-pull request only checks that the version is not already released. The full
-suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from the
-Actions tab. On the merge, [release.yml](.github/workflows/release.yml) runs
-the signer tests and the boot test, and only if they pass builds the release
-image, signs it, tags the commit `v<version>`, and attaches to a draft
+Work happens on `dev`. CI does not run on pushes to `dev`, so run
+`./check.sh` locally before merging: it runs what release.yml checks before
+a release, and fails if `signer/VERSION` is already released. To release,
+bump `signer/VERSION` and merge a pull request from `dev` into `main`; CI on
+that pull request only checks that the version is not already released. The
+full suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from
+the Actions tab. On the merge, [release.yml](.github/workflows/release.yml)
+runs the signer tests, the app tests and the boot test, and only if they
+pass builds the release image and the app, signs them, tags the commit
+`v<version>`, and attaches everything to a draft
 release for a maintainer to publish:
 
 | File                                  | What                                                      |

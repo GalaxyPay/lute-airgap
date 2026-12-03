@@ -41,6 +41,18 @@ jobs:
       - run: signer/go.sh test ./...
       - run: signer/build.sh
 
+  android:
+    if: github.event_name == 'workflow_dispatch'
+    needs: signer
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: App tests
+        run: bash android/build.sh app-test
+      - name: Release APK
+        run: bash android/build.sh release
+
   image:
     # Builds the test image and boots it in QEMU. Slow.
     if: github.event_name == 'workflow_dispatch'
