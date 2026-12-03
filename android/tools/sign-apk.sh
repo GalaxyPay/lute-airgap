@@ -7,8 +7,10 @@
 set -eu
 in=$1 out=$2 want=${3:-}
 apksigner=/opt/android-sdk/build-tools/36.1.0/apksigner
-umask 077
-key=$(mktemp)
+# Only the key file is private. The signed APK must stay readable: the
+# container runs as root, and the steps after this one (packing the update)
+# run on the host as another user.
+key=$(umask 077 && mktemp)
 trap 'rm -f "$key"' EXIT
 printf %s "$LUTE_AIRGAP_APK_KEY" | base64 -d >"$key"
 "$apksigner" sign --ks "$key" --ks-pass env:LUTE_AIRGAP_APK_KEY_PASSWORD \
