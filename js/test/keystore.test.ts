@@ -180,6 +180,25 @@ describe("airgap keys in the keystore", () => {
     ).toBe(true);
   });
 
+  it("sign a group in one trip through concurrent sign calls", async () => {
+    // As the README shows it.
+    const { keystore, present, ids } = await setup();
+    const g = group(pay(falconAddr, 1), pay(other, 2), pay(falconAddr, 3));
+    const batch = new AirgapBatch(g, [falconAddr, null, falconAddr]);
+    const ctx = { airgap: { batch } };
+    const sigs = await Promise.all([
+      keystore.sign(ids[0]!, g[0]!.bytesToSign(), undefined, ctx),
+      keystore.sign(ids[0]!, g[2]!.bytesToSign(), undefined, ctx),
+    ]);
+    expect(present).toHaveBeenCalledTimes(1);
+    expect(
+      verifyCompressed(falcon.publicKey, sigs[0], g[0]!.bytesToSign())
+    ).toBe(true);
+    expect(
+      verifyCompressed(falcon.publicKey, sigs[1], g[2]!.bytesToSign())
+    ).toBe(true);
+  });
+
   it("take the presenter from the context over the driver's", async () => {
     const { keystore, present, ids } = await setup();
     const own = device();

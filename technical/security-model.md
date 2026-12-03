@@ -377,8 +377,10 @@ reads codes that the online computer controls:
   drivers, which parse a transfer stick the attacker wrote. In normal use
   the phone reads no attacker-supplied file system at all.
 - Codes travel only one way at a time, and the phone sends only signed
-  files and public account data. The QR layer adds no trust: Lute checks
-  that a signed file matches the request it holds in memory.
+  files and public account data. The QR layer adds no trust: the wallet
+  checks that a signed file matches the request it holds in memory
+  (`matchSignedToRequest` in the npm package,
+  [js/src/format.ts](../js/src/format.ts)).
 
 ### Tier 2 lockdown
 

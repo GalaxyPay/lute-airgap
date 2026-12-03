@@ -15,9 +15,9 @@ package must accept in turn
 
 | File                    | Written by | Read by | Contains                       |
 | ----------------------- | ---------- | ------- | ------------------------------ |
-| `accounts.json`         | signer     | Lute    | public addresses               |
-| `lute-<id>.json`        | Lute       | signer  | transactions to sign           |
-| `lute-<id>.signed.json` | signer     | Lute    | the same file, with signatures |
+| `accounts.json`         | signer     | wallet  | public addresses               |
+| `lute-<id>.json`        | wallet     | signer  | transactions to sign           |
+| `lute-<id>.signed.json` | signer     | wallet  | the same file, with signatures |
 
 There is one file per request. The signer adds its signatures to the
 request, writes it as `lute-<id>.signed.json`, and then deletes
@@ -102,7 +102,8 @@ A wallet accepting this file must check that the `id` and length match its
 request, and that the transaction inside each `stxn` is byte-identical to
 the one it sent. It compares with the request it holds itself, not with the
 `txn` fields of the returned file, which a compromised stick could change.
-`matchSignedToRequest` does this.
+`matchSignedToRequest` in the npm package ([js/src/format.ts](../js/src/format.ts))
+does this, and `SigningRequest.submit` calls it.
 
 ## Accounts: `lute-airgap/accounts`
 
@@ -126,14 +127,15 @@ the one it sent. It compares with the request it holds itself, not with the
   Both come from a 25-word Algorand mnemonic; the same words give a
   different address for each type.
 - `falconPk`: required for `falcon25`. The address is a hash of this key, so
-  a wallet must derive the address from it and refuse a mismatch. Lute needs
-  the key to shape fee simulations before any signature exists.
+  a wallet must derive the address from it and refuse a mismatch, as the npm
+  package's `parseAccountsFile` does. A wallet needs the key to shape fee
+  simulations before any signature exists.
 
 ## QR transfer: `LA1`
 
 The phone app moves the same two files as animated QR codes instead of on a
-stick: Lute shows the request and scans the signed file and the accounts
-file back; the phone does the reverse. The payload is the file's bytes,
+stick: the wallet shows the request and scans the signed file and the
+accounts file back; the phone does the reverse. The payload is the file's bytes,
 exactly as it would be written to the stick, and is checked the same way on
 arrival. The QR layer adds no trust; it only carries bytes.
 

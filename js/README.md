@@ -161,13 +161,14 @@ const keystore = createKeyStore({
 const [keyId] = await addAirgapKeys(driver, store, accounts);
 
 // Sign a group in one trip to the device: every call that carries the same
-// batch in its context is answered from one request.
+// batch in its context is answered from one request. (keystore.batchSign
+// with the same context does the same.)
 const batch = new AirgapBatch(group, [airgapAddr, null, airgapAddr]);
-const sigs = await keystore.batchSign(
-  [keyId, keyId],
-  [group[0].bytesToSign(), group[2].bytesToSign()],
-  { airgap: { batch } }
-);
+const ctx = { airgap: { batch } };
+const sigs = await Promise.all([
+  keystore.sign(keyId, group[0].bytesToSign(), undefined, ctx),
+  keystore.sign(keyId, group[2].bytesToSign(), undefined, ctx),
+]);
 // sigs are bare signatures (64-byte ed25519, or Falcon's compressed signature).
 // Or take the device's SignedTransactions whole:
 const blobs = await batch.signedTransactions();
