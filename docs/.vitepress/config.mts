@@ -5,7 +5,7 @@ import { defineConfig } from "vitepress";
 const BASE = "/";
 const SITE_URL = "https://airgap.lute.app";
 const DESCRIPTION =
-  "Keep the keys to your Algorand accounts on a computer that cannot go online.";
+  "Keep the keys to your Algorand accounts offline, on a computer started from a USB stick or on a phone kept for nothing else.";
 
 export default defineConfig({
   title: "Lute Airgap",
@@ -58,8 +58,8 @@ export default defineConfig({
   themeConfig: {
     logo: "/logo.svg",
     nav: [
-      { text: "Make the stick", link: "/make-the-stick" },
-      { text: "Use it", link: "/user-guide" },
+      { text: "The stick", link: "/make-the-stick" },
+      { text: "The phone", link: "/set-up-the-phone" },
       {
         text: "Releases",
         link: "https://github.com/GalaxyPay/lute-airgap/releases",
@@ -68,10 +68,20 @@ export default defineConfig({
     sidebar: [
       {
         text: "Start Here",
+        items: [{ text: "Introduction", link: "/" }],
+      },
+      {
+        text: "The Stick",
         items: [
-          { text: "Introduction", link: "/" },
           { text: "Make the stick", link: "/make-the-stick" },
-          { text: "Use it", link: "/user-guide" },
+          { text: "Use the stick", link: "/user-guide" },
+        ],
+      },
+      {
+        text: "The Phone",
+        items: [
+          { text: "Set up a phone", link: "/set-up-the-phone" },
+          { text: "Use the phone", link: "/use-the-phone" },
         ],
       },
       {

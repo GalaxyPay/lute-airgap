@@ -50,12 +50,9 @@
   }
 }
 
-/* The lock screen shot, framed like a monitor. */
-.vp-doc img[src$="lockscreen.svg"] {
+/* The two devices' unlock screens; the picture draws its own frames. */
+.vp-doc img[src$="devices.svg"] {
   width: 100%;
-  border-radius: 14px;
-  box-shadow:
-    0 0 0 10px #1b1b1f,
-    0 18px 40px rgba(0, 0, 0, 0.35);
+  filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.3));
   margin: 24px 0 40px;
 }

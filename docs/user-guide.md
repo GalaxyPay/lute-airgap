@@ -1,15 +1,17 @@
-# Use it
+# Use the stick
 
 This page starts at the Lute Airgap welcome screen. If you are not there
 yet, [make the stick](make-the-stick.md) first.
 
 ## 1. Choose a passphrase
 
-The first time, you are asked for a passphrase. It locks the keys on the
-stick, and you will type it at every start.
+The first time, you are asked for a **device passphrase**. It locks the
+keys on the stick, and you will type it at every start.
 
 - Use several unrelated words, such as four or five picked at random. Long
   and typeable beats short and clever.
+- Make it new. It is not your 25-word recovery phrase, and should not be a
+  password you use anywhere else.
 - It protects you if the stick is lost or stolen.
 - It is **not** your backup. If you forget it, you recover each account from
   its recovery phrase (next step).
@@ -25,7 +27,7 @@ Choose **Create a new account**.
    can take the funds; if you lose both it and the stick, the funds are
    gone.
    - Do not photograph it.
-   - Do not type it into a phone or an online computer.
+   - Do not type it into a phone or computer that goes online.
    - Keep it somewhere safe from fire, water and other people.
 3. **Check your copy.** You are asked for three of the words.
 4. **Name the account**, for example _Savings_.
@@ -91,7 +93,7 @@ it is not already running):
      do not ask for this.
    - **To sign, type this code**: Lute Airgap cannot be sure the typing
      comes from you, and asks for the six digits shown on the screen.
-     [Staying safe](safety.md#the-code) explains when and why.
+     [Staying safe](safety.md#on-the-stick-the-code) explains when and why.
 
    Esc always rejects, and nothing is signed. The Right arrow moves on to
    the next transaction like Enter, but never signs.
@@ -145,7 +147,8 @@ If the key stick is lost, damaged or you forget the passphrase, make a new
 key stick, then choose **Restore an account** and type the 25 words. Pick
 the same kind of key the account was created with: the same words give a
 different address for each kind, and the screen shows the address so you
-can check.
+can check. The same words also restore the account in the
+[phone app](use-the-phone.md#restoring-an-account).
 
 A recovery phrase also works in Lute itself (Add account, then _Falcon25
 account_ or _Algo25 account_, Import). Doing that puts the key on an online

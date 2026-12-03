@@ -26,7 +26,9 @@ tells the user which state a file is in, but a reader goes by its contents.
 Nothing secret is ever written to the transfer stick.
 
 With the phone app, the same files can travel as animated QR codes instead;
-see [QR transfer](#qr-transfer-la1).
+see [QR transfer](#qr-transfer-la1). The only files that go the other way,
+from the online computer to the device, are updates; see
+[Update packages](#update-packages).
 
 ## Transactions: `lute-airgap/txns`
 
@@ -141,21 +143,21 @@ pin the two to the same frames.
 
 **Message.** The payload compressed with raw DEFLATE (RFC 1951, no zlib or
 gzip header). The message is cut into `K = ceil(length / B)` blocks of `B`
-bytes each, the last padded with zeros. `B` is at most 2048 and `K` at most
-4096. A message shorter than `B` is sent with `B` set to its length.
+bytes each, the last padded with zeros. `B` is at most 2048 and `K` at
+most 4096. A message shorter than `B` is sent with `B` set to its length.
 
 **Frame.** Each QR code holds the text `LA1:` followed by the base45
 (RFC 9285) encoding of these bytes, all big-endian:
 
-| Bytes | Field  | Meaning                                                 |
-| ----- | ------ | ------------------------------------------------------- |
-| 4     | stream | random per transfer; a new one starts the reader over   |
-| 4     | seq    | frame number, from 0                                    |
-| 4     | length | message length in bytes                                 |
-| 2     | B      | block size                                              |
-| 4     | crc    | CRC-32 (IEEE) of the whole message                      |
-| B     | data   | the frame's block, or XOR of blocks                     |
-| 4     | check  | CRC-32 (IEEE) of all the bytes above                    |
+| Bytes | Field  | Meaning                                               |
+| ----- | ------ | ----------------------------------------------------- |
+| 4     | stream | random per transfer; a new one starts the reader over |
+| 4     | seq    | frame number, from 0                                  |
+| 4     | length | message length in bytes                               |
+| 2     | B      | block size                                            |
+| 4     | crc    | CRC-32 (IEEE) of the whole message                    |
+| B     | data   | the frame's block, or XOR of blocks                   |
+| 4     | check  | CRC-32 (IEEE) of all the bytes above                  |
 
 The text uses only the QR alphanumeric set, so QR encoders pick
 alphanumeric mode and every scanner returns it as plain text. Readers
@@ -192,6 +194,46 @@ the blocks by Gaussian elimination over GF(2) as frames arrive. With all `K`
 blocks, it cuts the message to `length`, checks its `crc`, and inflates it
 within the size the payload may have (4 MiB). A message that fails either
 check starts the reader over.
+
+## Update packages
+
+An update is one tar file, published with each release and carried to
+the device on a USB stick: the transfer stick for the stick, any stick
+for the phone. The device reads it whole into memory and does not unpack
+it on the stick.
+
+| File                          | For       | Payload                       | Signed as                 |
+| ----------------------------- | --------- | ----------------------------- | ------------------------- |
+| `lute-airgap-update-<v>.tar`  | the stick | `lute-airgap-update-<v>.efi`  | `lute-airgap-update <v>`  |
+| `lute-airgap-android-<v>.tar` | the phone | `lute-airgap-android-<v>.apk` | `lute-airgap-android <v>` |
+
+**Container.** A POSIX ustar archive with fixed owner (0), group (0), mode
+(0644) and time (0), so the same inputs always give the same bytes. It is
+made by [os/pack-update.sh](../os/pack-update.sh).
+
+**Contents.** Exactly two regular files: the payload, and its minisign
+signature under the same name plus `.minisig`. Directory entries are
+skipped and paths are reduced to their base names; any other entry, a
+repeated name, a third file, or a signature over 4 KiB makes the file
+not an update. The payload is recognized by its extension, `.efi` on the
+stick and `.apk` on the phone, so neither device accepts the other's
+package.
+
+**Signature.** The `.minisig` is minisign's (Ed25519 over BLAKE2b-512) by
+a release key built into the running version. Its trusted comment, which
+the signature covers, is the kind and the version, separated by one
+space. A device accepts only its own kind, so a signature made for an
+image, or for the other device, never passes, and only a version newer
+than its own. The checks are in
+[core.go](../signer/internal/core/core.go) (`UnpackUpdate`,
+`CheckUpdate`) and [release.go](../signer/internal/release/release.go).
+
+**Size.** The phone refuses a file over 96 MiB before reading further.
+
+The payload installed is the one held in memory that the signature was
+checked over, not a second read of the file. On the phone, Android then
+also requires the APK to carry the same signing certificate as the
+installed app, and a higher version code.
 
 ## Key derivation
 

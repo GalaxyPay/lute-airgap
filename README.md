@@ -5,6 +5,11 @@ A USB stick that turns any PC into an offline signing device for
 Falcon-1024 keys that hardware wallets do not yet support, are created and
 kept on a computer with no way to reach a network; only signatures leave it.
 
+The same signer also ships as an Android app for a phone kept offline,
+which trades the stick's kernel-level airgap for convenience: requests and
+signatures cross as animated QR codes. The
+[security model](technical/security-model.md#the-phone) compares the two.
+
 This README is for developers. **If you want to use Lute Airgap, read the
 [user documentation](https://airgap.lute.app)** (source in
 [docs/](docs/)).
@@ -50,6 +55,7 @@ files exchanged with Lute are specified in
 | ------------------------ | --------------------------------------------------------------- |
 | [signer/](signer/)       | The signer (Go).                                                |
 | [os/](os/)               | The bootable image: a Buildroot external tree, built in Docker. |
+| [android/](android/)     | The Android app (Kotlin, Compose), built in Docker.             |
 | [technical/](technical/) | Security model and file format.                                 |
 | [docs/](docs/)           | User documentation, published with GitHub Pages.                |
 
@@ -241,12 +247,13 @@ one.
 `docs/` is a [VitePress](https://vitepress.dev) site. `.github/workflows/docs.yml`
 builds it on every change and publishes it to GitHub Pages from `main`
 (Settings > Pages > Source: GitHub Actions). To preview it locally, run
-`pnpm install` and `pnpm dev` in `docs/`. The lock-screen picture, the
-triskelion icons and the link-preview image in `docs/public/` are drawn
-from the signer's own unlock screen and `banner.go`: after changing
-either, run `docs/graphics/build.sh` and commit what it redraws. It is
+`pnpm install` and `pnpm dev` in `docs/`. The two devices' unlock
+screens, the triskelion icons and the link-preview image in `docs/public/`
+are drawn from the signer's own unlock screen and `banner.go`, and from the
+app's layout and logo drawables: after changing any of them, or the
+version, run `docs/graphics/build.sh` and commit what it redraws. It is
 written for people who will use the
-stick, not build it: keep source links and jargon out of it and put
+stick or the phone, not build them: keep source links and jargon out of it and put
 technical material in `technical/`.
 
 ## Status
