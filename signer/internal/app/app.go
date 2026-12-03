@@ -275,8 +275,8 @@ func (a *app) welcome() {
 			[]string{tui.Bold("It stays offline")},
 			ui.Para("This computer has no way to reach a network, and Lute Airgap never touches the computer's internal drives.", nil),
 			blank,
-			[]string{tui.Bold("Your passphrase")},
-			ui.Para("Your keys are kept on this USB stick, encrypted with a passphrase you choose next and type at every start. It protects them if the stick is lost or stolen.", nil),
+			[]string{tui.Bold("Your device passphrase")},
+			ui.Para("Your keys are kept on this USB stick, encrypted with a device passphrase you choose next and type at every start. It protects them if the stick is lost or stolen.", nil),
 			blank,
 			[]string{tui.Bold("Your recovery phrases")},
 			ui.Para("The passphrase is NOT a backup. Each account has its own 25-word recovery phrase, which you will write on paper. Those words are how you get an account back if this stick is lost or broken.", nil),
@@ -297,9 +297,9 @@ func (a *app) newPassphrase(title string) (string, bool) {
 	ui := a.ui
 	for {
 		first, ok := ui.Input(title, tui.InputOpts{
-			Label:    "Passphrase",
+			Label:    "Device passphrase",
 			Mask:     true,
-			Intro:    ui.Para("Several unrelated words make a good passphrase: long, and easy to type. If you forget it, the keys on this stick can only be recovered from their 25-word recovery phrases.", nil),
+			Intro:    ui.Para("Several unrelated words make a good passphrase: long, and easy to type. It is not your 25-word recovery phrase: choose something new. If you forget it, the keys on this stick can only be recovered from their 25-word recovery phrases.", nil),
 			Validate: keystore.PassphraseProblem,
 		})
 		if !ok {
@@ -317,9 +317,10 @@ func (a *app) newPassphrase(title string) (string, bool) {
 }
 
 // unlockIntro is the text above the unlock screen's passphrase input: the
-// banner, where it fits, then the prompt and note.
+// banner, where it fits, then the note, if any. The input's own label says
+// what to type.
 func unlockIntro(ui *tui.UI, note []string) []string {
-	body := join(ui.Para("Type the passphrase for the keys on this stick.", nil), note)
+	body := note
 	// The input below the text takes four lines, and the art a blank.
 	if art := banner(ui.Cols(), ui.BodyRows()-len(body)-6); art != nil {
 		body = join(art, blank, body)
@@ -331,7 +332,7 @@ func (a *app) unlock(dir string) bool {
 	ui := a.ui
 	var note []string
 	for {
-		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Passphrase", Mask: true, Intro: unlockIntro(ui, note), Esc: a.offLabel()})
+		pass, ok := ui.Input("Unlock", tui.InputOpts{Label: "Device passphrase", Mask: true, Intro: unlockIntro(ui, note), Esc: a.offLabel()})
 		if !ok {
 			return false
 		}
@@ -1264,7 +1265,7 @@ func (a *app) accountFlow(addr string) error {
 // reauth asks for the passphrase again before showing secrets.
 func (a *app) reauth(title string) bool {
 	ui := a.ui
-	pass, ok := ui.Input(title, tui.InputOpts{Label: "Passphrase", Mask: true, Intro: ui.Para("Type your passphrase again to continue.", nil)})
+	pass, ok := ui.Input(title, tui.InputOpts{Label: "Device passphrase", Mask: true, Intro: ui.Para("Type your passphrase again to continue.", nil)})
 	if !ok {
 		return false
 	}

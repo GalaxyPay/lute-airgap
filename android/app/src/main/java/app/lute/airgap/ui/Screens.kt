@@ -284,8 +284,8 @@ private fun Welcome(app: App) = Page("Welcome to Lute Airgap", action = PageActi
     Text("This phone becomes an offline signing device for Lute Airgap accounts.")
     Text("It stays offline", fontWeight = FontWeight.Bold)
     Text("Keep it in airplane mode. Requests come from Lute, and signatures go back, as QR codes on the screens; the keys never leave this phone.")
-    Text("Your passphrase", fontWeight = FontWeight.Bold)
-    Text("Your keys are encrypted with a passphrase you choose next and type every time you open the app. It protects them if the phone is lost or stolen.")
+    Text("Your device passphrase", fontWeight = FontWeight.Bold)
+    Text("Your keys are encrypted with a device passphrase you choose next and type every time you open the app. It protects them if the phone is lost or stolen.")
     Text("Your recovery phrases", fontWeight = FontWeight.Bold)
     Text(
         "The passphrase is NOT a backup. Each account has its own 25-word recovery phrase, which you will write on paper. " +
@@ -340,9 +340,9 @@ private fun NewPassphrase(app: App) {
     if (first == null) {
         PassphrasePage(
             app, "Choose a passphrase",
-            "Several unrelated words make a good passphrase: long, and easy to type. If you forget it, " +
+            "Several unrelated words make a good passphrase: long, and easy to type. It is not your 25-word recovery phrase: choose something new. If you forget it, " +
                 "the keys on this phone can only be recovered from their 25-word recovery phrases.",
-            "Passphrase", error, onBack = { app.go(Screen.Welcome) },
+            "Device passphrase", error, onBack = { app.go(Screen.Welcome) },
         ) {
             val problem = app.backend.passphraseProblem(it)
             if (problem.isEmpty()) {
@@ -365,7 +365,7 @@ private fun NewPassphrase(app: App) {
 @Composable
 private fun Unlock(app: App, note: String?) {
     PassphrasePage(
-        app, "Unlock", "Type the passphrase for the keys on this phone.", "Passphrase", note,
+        app, "Unlock", null, "Device passphrase", note,
         onBack = null, doneLabel = "Unlock", resetKey = app.rejections,
         header = { LuteBanner(app.backend.version()) },
         // Offered here as well as on the status screen: a phone whose
@@ -797,7 +797,7 @@ private fun PhrasePassphrase(app: App, account: Account) {
     PassphrasePage(
         app, "Show recovery phrase",
         "Anyone who sees these words controls \"${account.name}\". Make sure no one is watching, then type your passphrase.",
-        "Passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Show",
+        "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Show",
         resetKey = app.rejections,
     ) { app.showPhrase(account, it) }
 }
@@ -818,7 +818,7 @@ private fun DeleteAccount(app: App, account: Account) {
     PassphrasePage(
         app, "Delete \"${account.name}\"?",
         "This deletes the key from this phone. Without its 25-word recovery phrase, the account and its funds are gone for good. Type your passphrase to delete it.",
-        "Passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Delete",
+        "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Delete",
         resetKey = app.rejections,
     ) { app.delete(account, it) }
 }
@@ -1003,7 +1003,7 @@ private fun ReleasePhone(app: App) {
     PassphrasePage(
         app, "Release this phone?",
         "This lifts the lockdown: other apps, settings, Wi-Fi and adb work again, and Lute Airgap gives up control of the phone and can be uninstalled. Your keys stay. To set the phone up as a dedicated device again, it must be reset. Type your passphrase to release it.",
-        "Passphrase", null, onBack = { app.backToStatus() }, doneLabel = "Release",
+        "Device passphrase", null, onBack = { app.backToStatus() }, doneLabel = "Release",
         resetKey = app.rejections,
     ) { app.releasePhone(it) }
 }
