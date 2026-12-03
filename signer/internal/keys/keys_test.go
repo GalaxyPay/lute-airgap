@@ -3,11 +3,13 @@ package keys
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
 	"strings"
 	"testing"
 
 	"github.com/algorand/go-algorand-sdk/v2/crypto"
 	"github.com/algorand/go-algorand-sdk/v2/encoding/msgpack"
+	"github.com/algorand/go-algorand-sdk/v2/mnemonic"
 	"github.com/algorand/go-algorand-sdk/v2/types"
 )
 
@@ -59,6 +61,53 @@ func TestMnemonicRoundTrip(t *testing.T) {
 	}
 	if _, err := MnemonicToSeed("abandon ability"); err == nil || !strings.Contains(err.Error(), "25 words") {
 		t.Fatalf("short phrase accepted: %v", err)
+	}
+}
+
+// falconSeed must stay what the SDK derives through the words.
+func TestFalconSeedMatchesSDK(t *testing.T) {
+	for i := 0; i < 32; i++ {
+		seed := make([]byte, SeedBytes)
+		if _, err := rand.Read(seed); err != nil {
+			t.Fatal(err)
+		}
+		mn, err := SeedToMnemonic(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := mnemonic.ToPQSeed(mn, types.PQSchemeFalcon1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := falconSeed(seed); !bytes.Equal(got[:], want) {
+			t.Fatalf("seed %x: falconSeed %x, SDK %x", seed, got, want)
+		}
+	}
+}
+
+// Dispose zeroes the private key a signature was made with, not a copy.
+func TestDisposeZeroes(t *testing.T) {
+	for _, kt := range []Type{Falcon25, Algo25} {
+		key, err := Derive(kt, vectorSeed())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := key.Sign(payment(t, key.Addr)); err != nil {
+			t.Fatal(err)
+		}
+		var private []byte
+		if kt == Falcon25 {
+			private = key.falcon.PrivateKey[:]
+		} else {
+			private = key.ed
+		}
+		if bytes.Count(private, []byte{0}) == len(private) {
+			t.Fatalf("%s: private key is zero before Dispose", kt)
+		}
+		key.Dispose()
+		if bytes.Count(private, []byte{0}) != len(private) {
+			t.Fatalf("%s: private key not zeroed by Dispose", kt)
+		}
 	}
 }
 

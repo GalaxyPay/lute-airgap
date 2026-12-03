@@ -8,10 +8,12 @@ package keys
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/algorand/falcon"
 	"github.com/algorand/go-algorand-sdk/v2/crypto"
 	"github.com/algorand/go-algorand-sdk/v2/encoding/msgpack"
 	"github.com/algorand/go-algorand-sdk/v2/mnemonic"
@@ -90,9 +92,8 @@ type Key struct {
 // Derive builds the key for a seed. Falcon key generation takes a noticeable
 // moment, so a key is derived once per signing session and reused.
 func Derive(t Type, seed []byte) (*Key, error) {
-	mn, err := SeedToMnemonic(seed)
-	if err != nil {
-		return nil, err
+	if len(seed) != SeedBytes {
+		return nil, errors.New("bad seed length")
 	}
 	switch t {
 	case Algo25:
@@ -101,17 +102,15 @@ func Derive(t Type, seed []byte) (*Key, error) {
 		copy(addr[:], sk.Public().(ed25519.PublicKey))
 		return &Key{Type: t, Addr: addr.String(), address: addr, ed: sk}, nil
 	case Falcon25:
-		pqSeed, err := mnemonic.ToPQSeed(mn, types.PQSchemeFalcon1024)
-		if err != nil {
-			return nil, err
-		}
-		acct, err := crypto.Falcon1024AccountFromPQSeed(pqSeed)
-		zero(pqSeed)
+		pqSeed := falconSeed(seed)
+		acct, err := crypto.Falcon1024AccountFromPQSeed(pqSeed[:])
+		zero(pqSeed[:])
 		if err != nil {
 			return nil, err
 		}
 		addr, err := acct.Address()
 		if err != nil {
+			zero(acct.PrivateKey[:])
 			return nil, err
 		}
 		return &Key{
@@ -124,6 +123,33 @@ func Derive(t Type, seed []byte) (*Key, error) {
 	}
 	return nil, fmt.Errorf("unknown key type %q", t)
 }
+
+// falconSeed is the SDK's mnemonic.ToPQSeed for Falcon-1024,
+// SHA-512/256("PQK" || scheme || seed), taken from the seed itself. The SDK
+// takes the 25 words, and making them would leave the recovery phrase in
+// strings that cannot be wiped.
+func falconSeed(seed []byte) [32]byte {
+	in := make([]byte, 0, 3+len(types.PQSchemeFalcon1024)+len(seed))
+	in = append(in, "PQK"...)
+	in = append(in, types.PQSchemeFalcon1024[:]...)
+	in = append(in, seed...)
+	out := sha512.Sum512_256(in)
+	zero(in)
+	return out
+}
+
+// falconSigner signs with the private key where it lies. The SDK's AsSigner
+// copies the whole account into a new signer on every call, and its PQSign
+// copies the private key again: copies Dispose could never reach.
+type falconSigner struct{ acct *crypto.Falcon1024Account }
+
+func (s falconSigner) PQSign(msg []byte) ([]byte, error) {
+	return (*falcon.PrivateKey)(&s.acct.PrivateKey).SignCompressed(msg)
+}
+
+func (s falconSigner) PQPublicKey() []byte { return s.acct.PublicKey[:] }
+
+func (s falconSigner) PQScheme() types.PQScheme { return types.PQSchemeFalcon1024 }
 
 // Sign returns the msgpack SignedTxn for tx. When the key is not the
 // sender's own (a rekeyed account), the signer address is recorded in sgnr.
@@ -149,7 +175,7 @@ func (k *Key) Sign(tx types.Transaction) ([]byte, error) {
 		if k.falcon == nil {
 			return nil, errors.New("key has been disposed")
 		}
-		signer := transaction.PQAccountTransactionSigner{Signer: k.falcon.AsSigner()}
+		signer := transaction.PQAccountTransactionSigner{Signer: falconSigner{k.falcon}}
 		blobs, err := signer.SignTransactions([]types.Transaction{tx}, []int{0})
 		if err != nil {
 			return nil, err

@@ -521,8 +521,11 @@ The phone has further limits of its own, listed in
 8. **Memory hygiene is best effort.** Seeds and private keys are held in
    byte arrays that are zeroed after use, memory is locked and core dumps
    are off. The passphrase and recovery phrases still pass through strings,
-   which the Go runtime does not let a program erase. Power the machine off
-   when you are done.
+   which the Go runtime does not let a program erase, and the cryptographic
+   libraries leave working copies of their own that are not wiped: Argon2id's
+   memory, hash states, and the Falcon key generator's buffers. On the phone
+   the passphrase and the words also pass through Java strings, and the key
+   Argon2id derives crosses Binder. Power the machine off when you are done.
 9. **No independent review.** None of this has been audited.
 
 ## Reporting a problem
