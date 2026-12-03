@@ -3,8 +3,8 @@
 // frames rebuilds the payload, whichever ones were missed.
 //
 // The scheme is specified in technical/file-format.md and implemented again
-// in Lute (src/utils/qrstream.ts); golden vectors in testdata/ keep the two in
-// step. In outline:
+// in the npm package (js/src/qr.ts), whose tests read the golden vectors in
+// testdata/ to keep the two in step. In outline:
 //
 //   - The payload is compressed with raw DEFLATE into the message.
 //   - The message is cut into K blocks of B bytes, the last zero-padded.

@@ -68,8 +68,9 @@ type Item struct {
 	Signer string
 }
 
-// Unsigned serializes a request file the way Lute does. extra is merged into
-// the top-level object, and can override any field.
+// Unsigned serializes a request file the way a wallet does
+// (js/src/format.ts). extra is merged into the top-level object, and can
+// override any field.
 func Unsigned(id string, items []Item, extra map[string]any) []byte {
 	txns := make([]map[string]any, len(items))
 	for i, it := range items {

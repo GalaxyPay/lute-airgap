@@ -1,6 +1,6 @@
 // Package format reads and writes the files that cross the airgap.
-// See technical/file-format.md. Lute carries the wallet side of the same format in
-// src/utils/airgapFormat.ts; the two change together.
+// See technical/file-format.md. The npm package in js/ carries the wallet side
+// of the same format (js/src/format.ts); the two change together.
 package format
 
 import (

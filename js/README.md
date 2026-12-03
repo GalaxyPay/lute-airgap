@@ -1,0 +1,235 @@
+# @galaxypay/lute-airgap
+
+Sign Algorand transactions with keys kept on a
+[Lute Airgap](https://airgap.lute.app) device: a USB stick that boots a PC
+with no networking, or an Android phone kept offline. Ed25519 and
+Falcon-1024 keys are supported. The wallet holds only addresses. Requests and
+signatures cross the airgap as files on a USB stick or as animated QR codes.
+
+This package is the wallet side of that exchange. The device is in the
+[same repository](https://github.com/GalaxyPay/lute-airgap), and the files are
+specified in
+[technical/file-format.md](https://github.com/GalaxyPay/lute-airgap/blob/main/technical/file-format.md).
+
+```sh
+npm install @galaxypay/lute-airgap algosdk
+```
+
+`algosdk` 3.9 or later is a peer dependency.
+
+## Entry points
+
+| Import                            | What                                                                  | Runs in    |
+| --------------------------------- | --------------------------------------------------------------------- | ---------- |
+| `@galaxypay/lute-airgap`          | `format`, `qr` and `session` together                                 | anywhere   |
+| `@galaxypay/lute-airgap/format`   | Read and write request, signed and accounts files; check signed files | anywhere   |
+| `@galaxypay/lute-airgap/qr`       | The animated QR codes as text: `QrEncoder`, `QrDecoder`               | anywhere\* |
+| `@galaxypay/lute-airgap/session`  | A signing request: build it, present it, accept the device's answer   | anywhere   |
+| `@galaxypay/lute-airgap/web`      | Save to and read from the transfer stick, download, file picker       | browser    |
+| `@galaxypay/lute-airgap/qr-dom`   | Draw the QR loop on a canvas; scan the device's loop with a camera    | browser    |
+| `@galaxypay/lute-airgap/keystore` | Airgap keys in the Algorand Foundation keystore, via `key.store.sign` | anywhere   |
+
+\* The QR codes are compressed with `CompressionStream` by default. Where
+that is missing, as on React Native, pass a `Codec` (see below).
+
+## Signing a group
+
+Put **every** transaction of the atomic group in the request, in order, and
+name the address whose key signs each one (`null` for context only). The
+device reviews the whole group and warns when part of it is missing. For a
+rekeyed account, name the auth address: that is the key the device holds.
+
+```ts
+import { createSigningRequest } from "@galaxypay/lute-airgap/session";
+
+const request = createSigningRequest(group, [airgapAddr, null, airgapAddr], {
+  origin: "My Wallet 1.4.0",
+  assets: { "31566704": { name: "USDC", unit: "USDC", decimals: 6 } },
+});
+
+// Show your dialog. It carries request.text (or request.bytes) to the device
+// and passes back what the device returned:
+request.submit(signedFileText); // throws FormatError and stays open if it does not match
+// or the user gives up:
+request.cancel(); // result rejects with RejectedError (code 4001)
+
+const signed = await request.result; // SignedTransaction bytes by group index; null for context
+```
+
+`submit` compares every returned transaction byte for byte with the request
+the wallet holds, never with the transactions written in the returned file.
+It does not verify signatures: the network does, and a bad signature can only
+be rejected, never accepted for a different transaction.
+
+`requestSignatures(group, signers, present, options)` does the same in one
+call, given a `Presenter`: a function that opens your dialog for a request
+and settles it. `assetHints(group, lookup)` builds the `assets` hints from
+your own asset lookup. The device shows them only as "Wallet says", beside the
+raw amounts it can vouch for.
+
+### Over a USB stick, in a browser
+
+```ts
+import {
+  canSaveToFolder,
+  download,
+  loadFromFolder,
+  pickFile,
+  saveToFolder,
+} from "@galaxypay/lute-airgap/web";
+
+// On a click: write the request into the stick's lute-airgap folder, or
+// download it where folders are not available.
+let folder: FileSystemDirectoryHandle | undefined;
+if (canSaveToFolder()) folder = await saveToFolder(request);
+else download(request);
+
+// Later, on another click: read the signed file back from the same folder,
+// which also deletes the request's files from the stick ...
+const done = folder && (await loadFromFolder(request, folder));
+// ... or let the user pick it (null: fall back to an <input type="file">).
+if (!done) {
+  const text = await pickFile();
+  if (text) request.submit(text);
+}
+```
+
+The folder functions need the File System Access API (Chrome and Edge on the
+desktop). `braveWithoutFolders()` tells you when the user can turn it on in
+Brave (`BRAVE_FLAG`).
+
+### Over QR codes, in a browser
+
+```ts
+import { scanQrLoop, showQrLoop } from "@galaxypay/lute-airgap/qr-dom";
+
+const loop = await showQrLoop(canvas, request.bytes, { speed: 12 });
+// The user scans it with the phone, signs, and the phone shows its own loop.
+loop.stop();
+
+const scan = scanQrLoop(video, {
+  onProgress: ({ known, blocks }) => render(`${known} of ${blocks} read`),
+});
+request.submit(await scan.result); // rejects with CameraError if there is no camera
+```
+
+## Adding the device's accounts
+
+The device exports an accounts file (`accounts.json`, or a QR loop):
+
+```ts
+import { parseAccountsFile } from "@galaxypay/lute-airgap/format";
+
+const { accounts } = parseAccountsFile(textOrBytes);
+// [{ addr, type: "falcon25" | "algo25", name?, falconPk? }]
+```
+
+A Falcon account must carry the public key its address is a hash of, and a
+mismatched pair is refused. Keep `falconPk`: you need it to simulate
+transactions before any signature exists.
+
+## With the Algorand Foundation keystore
+
+[`@algorandfoundation/keystore`](https://github.com/algorandfoundation/wallet-provider-extensions/tree/main/keystore)
+signs by key id through `key.store.sign`. This package plugs airgap keys into
+it without changing it. Wrap the platform's storage driver with `withAirgap`,
+and add `airgapShim` to the keystore's shims. Every other key works as before.
+
+```ts
+import {
+  createKeyStore,
+  createDefaultShims,
+} from "@algorandfoundation/keystore-core";
+import {
+  addAirgapKeys,
+  AirgapBatch,
+  airgapShim,
+  withAirgap,
+} from "@galaxypay/lute-airgap/keystore";
+
+const driver = withAirgap(platformDriver, {
+  present: openAirgapDialog, // your Presenter
+  request: { origin: "My Wallet 1.4.0" },
+});
+const keystore = createKeyStore({
+  driver,
+  store,
+  shims: async () => [...(await createDefaultShims()), airgapShim],
+});
+
+// Record the device's accounts. Nothing secret is stored.
+const [keyId] = await addAirgapKeys(driver, store, accounts);
+
+// Sign a group in one trip to the device: every call that carries the same
+// batch in its context is answered from one request. (keystore.batchSign
+// with the same context does the same.)
+const batch = new AirgapBatch(group, [airgapAddr, null, airgapAddr]);
+const ctx = { airgap: { batch } };
+const sigs = await Promise.all([
+  keystore.sign(keyId, group[0].bytesToSign(), undefined, ctx),
+  keystore.sign(keyId, group[2].bytesToSign(), undefined, ctx),
+]);
+// sigs are bare signatures (64-byte ed25519, or Falcon's compressed signature).
+// Or take the device's SignedTransactions whole:
+const blobs = await batch.signedTransactions();
+```
+
+Keys sign only transactions, given as `bytesToSign()` ("TX" and the
+transaction). Without a batch, each `sign` call becomes its own request for
+one transaction, and the device warns that the rest of its group is missing.
+The context can also carry a `present` of its own, which overrides the
+driver's, and a `signal` to cancel. `keystore.verify` checks ed25519
+signatures. Falcon signatures are left to the network.
+
+How it works: for an airgap key, the wrapped driver's `use()` gives the
+engine a key handle instead of key material, and that handle carries the
+call's context. The shim adds the `Lute-Airgap` algorithm, whose `sign()`
+recognizes the handle and runs the exchange. The engine's `import()` takes
+only keys with secret material, so `addAirgapKeys` writes the records through
+the driver and the reactive store, as the engine itself does.
+
+## React Native
+
+`format`, `session`, `qr` and `keystore` have no DOM dependencies. Draw and
+scan the QR codes with your own camera and QR components: `QrEncoder.next()`
+gives the text of each code to show, and `QrDecoder.add(text)` takes each
+code scanned. Hermes has no `CompressionStream`, so pass a `Codec` doing raw
+DEFLATE, for example with [fflate](https://github.com/101arrowz/fflate).
+`inflate` must stop once the output passes `max`: the codes come from outside
+the wallet, and a small message can inflate to gigabytes.
+
+```ts
+import { deflateSync, Inflate } from "fflate";
+import { QrDecoder, QrEncoder, type Codec } from "@galaxypay/lute-airgap/qr";
+
+const codec: Codec = {
+  deflate: async (p) => deflateSync(p),
+  inflate: async (m, max) => {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const inflater = new Inflate((chunk) => {
+      size += chunk.length;
+      if (size <= max) chunks.push(chunk);
+    });
+    try {
+      // In small pieces, so a bomb is caught early.
+      for (let i = 0; i < m.length && size <= max; i += 1024)
+        inflater.push(m.subarray(i, i + 1024), i + 1024 >= m.length);
+    } catch {
+      return undefined;
+    }
+    if (size > max) return undefined;
+    const out = new Uint8Array(size);
+    let o = 0;
+    for (const c of chunks) (out.set(c, o), (o += c.length));
+    return out;
+  },
+};
+const encoder = await QrEncoder.create(request.bytes, { codec });
+const decoder = new QrDecoder(undefined, codec);
+```
+
+## License
+
+[MIT](LICENSE). The rest of the repository, including the device's signer,
+is AGPL-3.0.

@@ -1,0 +1,240 @@
+// One trip to the airgapped device: the wallet builds a request, carries it
+// over by whatever means it offers (a file on a stick, QR codes), and hands
+// back what the device returned. Nothing here knows how the request
+// travels: see web for files in a browser and qr-dom for QR codes.
+import type { Transaction } from "algosdk";
+import {
+  buildTxnsFile,
+  FormatError,
+  matchSignedToRequest,
+  newRequestId,
+  parseTxnsFile,
+  serialize,
+  signedFileName,
+  type AssetHint,
+  type FileContents,
+  type TxnsFile,
+  unsignedFileName,
+} from "./format.ts";
+
+/**
+ * The user turned the request down. Carries ARC-1's code 4001, as `code`
+ * and as `cause`, so a wallet can pass it on to a dApp unchanged.
+ */
+export class RejectedError extends Error {
+  readonly code = 4001;
+  constructor(message = "User Rejected Request") {
+    super(message, { cause: 4001 });
+    this.name = "RejectedError";
+  }
+}
+
+export interface RequestOptions {
+  /** Defaults to a fresh random id. */
+  id?: string;
+  /** Who built the request, e.g. "Lute 2.2.0". For troubleshooting only. */
+  origin?: string;
+  /** Defaults to now; false leaves it out. */
+  created?: string | false;
+  /** What the wallet knows about the assets moved, keyed by asset id. */
+  assets?: Record<string, AssetHint>;
+}
+
+/**
+ * Which address must sign each transaction of the group: an array by index,
+ * null or undefined for context only, or a map from index to address.
+ */
+export type Signers =
+  ReadonlyArray<string | null | undefined> | ReadonlyMap<number, string>;
+
+function signerAt(signers: Signers, i: number) {
+  if (Array.isArray(signers)) return signers[i] ?? null;
+  return (signers as ReadonlyMap<number, string>).get(i) ?? null;
+}
+
+/** The earliest last valid round in the group: the request's deadline. */
+export function lastValidOf(group: readonly Transaction[]): bigint {
+  return group.reduce(
+    (min, t) => (t.lastValid < min ? t.lastValid : min),
+    group[0]!.lastValid
+  );
+}
+
+/**
+ * A request that is out for signing. The wallet shows it to the user,
+ * carries `text` or `bytes` to the device, and passes what comes back to
+ * submit(); `result` then resolves with the signed transactions.
+ */
+export class SigningRequest {
+  readonly file: TxnsFile;
+  /** The file's text, exactly as written to the stick. */
+  readonly text: string;
+  /** The earliest last valid round of the group. Past it, nothing can be sent. */
+  readonly lastValid: bigint;
+  /**
+   * Resolves with the signed transactions by group index, as canonical
+   * msgpack SignedTransactions, null where the device was not asked to
+   * sign. Rejects with RejectedError when cancelled.
+   */
+  readonly result: Promise<(Uint8Array | null)[]>;
+  private resolve!: (blobs: (Uint8Array | null)[]) => void;
+  private reject!: (err: Error) => void;
+  private done = false;
+
+  constructor(
+    readonly group: readonly Transaction[],
+    signers: Signers,
+    options: RequestOptions = {}
+  ) {
+    const items = group.map((txn, i) => ({
+      txn,
+      signer: signerAt(signers, i),
+    }));
+    if (!items.some((i) => i.signer))
+      throw new FormatError(
+        "Nothing in this request is for the device to sign"
+      );
+    const created =
+      options.created === false
+        ? undefined
+        : (options.created ?? new Date().toISOString());
+    this.file = buildTxnsFile(options.id ?? newRequestId(), items, {
+      ...(options.origin ? { origin: options.origin } : {}),
+      ...(created ? { created } : {}),
+      ...(options.assets && Object.keys(options.assets).length
+        ? { assets: options.assets }
+        : {}),
+    });
+    this.text = serialize(this.file);
+    this.lastValid = lastValidOf(group);
+    this.result = new Promise((resolve, reject) => {
+      this.resolve = resolve;
+      this.reject = reject;
+    });
+    // A wallet that only awaits result through a presenter must not see an
+    // unhandled rejection when the request is cancelled before it does.
+    this.result.catch(() => {});
+  }
+
+  get id() {
+    return this.file.id;
+  }
+
+  /** The file's bytes, exactly as written to the stick or sent as QR codes. */
+  get bytes() {
+    return new TextEncoder().encode(this.text);
+  }
+
+  /** The name to save the request under. */
+  get fileName() {
+    return unsignedFileName(this.id);
+  }
+
+  /** The name the device gives the file once it has signed it. */
+  get signedFileName() {
+    return signedFileName(this.id);
+  }
+
+  /** Whether the request has been answered or cancelled. */
+  get settled() {
+    return this.done;
+  }
+
+  /**
+   * Checks a file from the device against this request and, if it answers
+   * it, completes the request with its signatures. Throws FormatError,
+   * leaving the request open, if it does not: the user can try another.
+   */
+  submit(contents: FileContents): (Uint8Array | null)[] {
+    if (this.done) throw new FormatError("This request is already closed");
+    const blobs = matchSignedToRequest(this.file, parseTxnsFile(contents));
+    this.done = true;
+    this.resolve(blobs);
+    return blobs;
+  }
+
+  /** Gives up on the request. Does nothing once it is settled. */
+  cancel(reason: Error = new RejectedError()) {
+    if (this.done) return;
+    this.done = true;
+    this.reject(reason);
+  }
+}
+
+/**
+ * Builds a request for a whole atomic group. Put every transaction of the
+ * group in it, in order, including those the device does not sign: it
+ * reviews the group as a whole and warns when part of it is missing.
+ */
+export function createSigningRequest(
+  group: readonly Transaction[],
+  signers: Signers,
+  options?: RequestOptions
+) {
+  return new SigningRequest(group, signers, options);
+}
+
+/**
+ * Shows a request to the user and carries it to the device: the wallet's
+ * own dialog. It settles the request by calling submit() or cancel(); it may
+ * return as soon as the dialog is open.
+ */
+export type Presenter = (request: SigningRequest) => void | Promise<void>;
+
+/**
+ * Builds a request, presents it, and waits for the device's answer.
+ * Resolves with the signed transactions by group index.
+ */
+export async function requestSignatures(
+  group: readonly Transaction[],
+  signers: Signers,
+  present: Presenter,
+  options?: RequestOptions & { signal?: AbortSignal }
+): Promise<(Uint8Array | null)[]> {
+  const request = createSigningRequest(group, signers, options);
+  const signal = options?.signal;
+  if (signal) {
+    if (signal.aborted) request.cancel(abortReason(signal));
+    else
+      signal.addEventListener("abort", () =>
+        request.cancel(abortReason(signal))
+      );
+  }
+  if (!request.settled) {
+    try {
+      await present(request);
+    } catch (err) {
+      request.cancel(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+  return request.result;
+}
+
+function abortReason(signal: AbortSignal) {
+  return signal.reason instanceof Error ? signal.reason : new RejectedError();
+}
+
+/**
+ * The asset hints for a group, from the wallet's own lookup. A lookup that
+ * fails or finds nothing leaves that asset without a hint, instead of
+ * failing the request: the device shows hints only beside the raw values.
+ */
+export async function assetHints(
+  group: readonly Transaction[],
+  lookup: (assetId: bigint) => Promise<AssetHint | undefined>
+): Promise<Record<string, AssetHint> | undefined> {
+  const ids = new Set(
+    group.flatMap((t) => (t.assetTransfer ? [t.assetTransfer.assetIndex] : []))
+  );
+  const hints: Record<string, AssetHint> = {};
+  for (const id of ids) {
+    const hint = await lookup(id).catch(() => undefined);
+    if (!hint) continue;
+    hints[id.toString()] = {
+      decimals: hint.decimals,
+      ...(hint.name !== undefined ? { name: hint.name.slice(0, 64) } : {}),
+      ...(hint.unit !== undefined ? { unit: hint.unit.slice(0, 16) } : {}),
+    };
+  }
+  return Object.keys(hints).length ? hints : undefined;
+}

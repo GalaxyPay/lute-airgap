@@ -1,0 +1,83 @@
+name: npm
+
+# A push to main (a merged pull request) whose js/package.json version has
+# not been released yet tests, builds and stages @galaxypay/lute-airgap on
+# npm, with provenance, and tags the commit js-v<version>. A staged version
+# is not installable until a maintainer approves it, with 2FA, on npmjs.com
+# or with `npm stage approve`. A push that keeps a released version stages
+# nothing. The package is versioned apart from the signer: bump
+# js/package.json to release it.
+#
+# Stages with npm trusted publishing: no token is stored. On npmjs.com, the
+# package's settings must name this repository and this workflow file
+# (npm.yml) as a trusted publisher, allowed to stage only. See README,
+# Releasing.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "js/**"
+      - "signer/internal/interop/testdata/**"
+      - "signer/internal/qrstream/testdata/**"
+      - ".github/workflows/npm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: npm
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    environment: release
+    defaults:
+      run:
+        working-directory: js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # A staged version does not show in npm view, and npm refuses to stage
+      # a version twice, so the tag marks a version staged (or published by
+      # hand and tagged). To stage it again after rejecting it, delete the
+      # tag, or bump the version.
+      - id: v
+        name: Version not released yet
+        run: |
+          name=$(node -p "require('./package.json').name")
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/js-v$v")" ]; then
+            echo "::notice::js-v$v is tagged: $name@$v was staged already; approve it on npmjs.com, or bump js/package.json."
+            echo "new=false" >>"$GITHUB_OUTPUT"
+          elif npm view "$name@$v" version >/dev/null 2>&1; then
+            echo "::notice::$name@$v is already on npm; bump js/package.json to release."
+            echo "new=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "new=true" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.v.outputs.new == 'true'
+        name: Install
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      # Staged publishing needs npm 11.15.0 or later.
+      - if: steps.v.outputs.new == 'true'
+        run: npm install -g npm@latest
+      # Staging runs prepublishOnly as npm publish does: it type-checks, runs
+      # the tests against the signer's golden files, and builds, so nothing
+      # is staged unless they pass.
+      - if: steps.v.outputs.new == 'true'
+        name: Stage
+        run: npm stage publish --provenance --access public
+      - if: steps.v.outputs.new == 'true'
+        name: Tag
+        run: |
+          git tag "js-v${{ steps.v.outputs.version }}" "$GITHUB_SHA"
+          git push origin "js-v${{ steps.v.outputs.version }}"
