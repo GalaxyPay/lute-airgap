@@ -194,7 +194,10 @@ function keyInfo(key: KeystoreKey) {
     typeof address !== "string" ||
     (keyType !== "falcon25" && keyType !== "algo25" && keyType !== "xhd")
   )
-    throw new FormatError(`Key ${key.id} is not a well-formed airgap key`);
+    throw new FormatError(
+      `Key ${key.id} is not a well-formed airgap key`,
+      "malformed"
+    );
   return { address, keyType: keyType as AirgapKeyType };
 }
 

@@ -92,7 +92,8 @@ export class SigningRequest {
     }));
     if (!items.some((i) => i.signer))
       throw new FormatError(
-        "Nothing in this request is for the device to sign"
+        "Nothing in this request is for the device to sign",
+        "nothing-to-sign"
       );
     const created =
       options.created === false
@@ -146,7 +147,8 @@ export class SigningRequest {
    * leaving the request open, if it does not: the user can try another.
    */
   submit(contents: FileContents): (Uint8Array | null)[] {
-    if (this.done) throw new FormatError("This request is already closed");
+    if (this.done)
+      throw new FormatError("This request is already closed", "closed");
     const blobs = matchSignedToRequest(this.file, parseTxnsFile(contents));
     this.done = true;
     this.resolve(blobs);

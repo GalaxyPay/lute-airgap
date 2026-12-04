@@ -99,11 +99,52 @@ export interface AccountsFile {
   accounts: AirgapAccount[];
 }
 
-/** A file that is not what it should be. The message is meant for the user. */
+/**
+ * Why a FormatError was thrown, for a wallet that words its own message:
+ * the default messages speak of files, which reads wrongly when the file
+ * came over QR codes.
+ *
+ * - `too-big`: larger than MAX_FILE_BYTES.
+ * - `unreadable`: not UTF-8 text, not JSON, or not a JSON object.
+ * - `wrong-format`: another kind of file, such as an accounts file where a
+ *   transaction file was expected.
+ * - `unsupported-version`: a format version this package does not read.
+ * - `malformed`: the right kind of file, but something in it is invalid.
+ * - `wrong-request`: a signed file for a different request, such as one
+ *   already answered.
+ * - `unsigned`: the request itself, not yet signed by the device.
+ * - `missing-signature`: a transaction the device was asked to sign came
+ *   back without a signature, as when it does not hold the key.
+ * - `mismatch`: what came back is not what was requested: a different
+ *   number of transactions, or a signature over another transaction.
+ * - `key-mismatch`: a Falcon account whose address is not its public key's.
+ * - `nothing-to-sign`: a request built with no transaction to sign.
+ * - `closed`: a file submitted to a request already answered or cancelled.
+ */
+export type FormatErrorCode =
+  | "too-big"
+  | "unreadable"
+  | "wrong-format"
+  | "unsupported-version"
+  | "malformed"
+  | "wrong-request"
+  | "unsigned"
+  | "missing-signature"
+  | "mismatch"
+  | "key-mismatch"
+  | "nothing-to-sign"
+  | "closed";
+
+/**
+ * A file that is not what it should be. The message is meant for the user;
+ * `code` says what went wrong, for a wallet that words its own.
+ */
 export class FormatError extends Error {
-  constructor(message: string) {
+  readonly code: FormatErrorCode;
+  constructor(message: string, code: FormatErrorCode = "malformed") {
     super(message);
     this.name = "FormatError";
+    this.code = code;
   }
 }
 
@@ -141,24 +182,26 @@ export type FileContents = string | Uint8Array;
 function asText(contents: FileContents, what: string) {
   if (typeof contents === "string") return contents;
   if (contents.length > MAX_FILE_BYTES)
-    throw new FormatError(`${what} is too big`);
+    throw new FormatError(`${what} is too big`, "too-big");
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(contents);
   } catch {
-    throw new FormatError(`${what} is not UTF-8 text`);
+    throw new FormatError(`${what} is not UTF-8 text`, "unreadable");
   }
 }
 
 function parseJson(contents: FileContents, what: string) {
   const text = asText(contents, what);
-  if (text.length > MAX_FILE_BYTES) throw new FormatError(`${what} is too big`);
+  if (text.length > MAX_FILE_BYTES)
+    throw new FormatError(`${what} is too big`, "too-big");
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
-    throw new FormatError(`${what} is not valid JSON`);
+    throw new FormatError(`${what} is not valid JSON`, "unreadable");
   }
-  if (!isObject(data)) throw new FormatError(`${what} is not a JSON object`);
+  if (!isObject(data))
+    throw new FormatError(`${what} is not a JSON object`, "unreadable");
   return data;
 }
 
@@ -168,33 +211,37 @@ function checkHeader(
   what: string
 ) {
   if (data.format !== format)
-    throw new FormatError(`Not ${what} (format is ${String(data.format)})`);
+    throw new FormatError(
+      `Not ${what} (format is ${String(data.format)})`,
+      "wrong-format"
+    );
   if (data.v !== FORMAT_VERSION)
     throw new FormatError(
-      `Unsupported ${what} version ${String(data.v)}; this software reads version ${FORMAT_VERSION}`
+      `Unsupported ${what} version ${String(data.v)}; this software reads version ${FORMAT_VERSION}`,
+      "unsupported-version"
     );
 }
 
 function checkId(id: unknown): string {
   if (typeof id !== "string" || !ID_RE.test(id))
-    throw new FormatError("Missing or malformed request id");
+    throw new FormatError("Missing or malformed request id", "malformed");
   return id;
 }
 
 function optionalString(v: unknown, field: string, max: number) {
   if (v === undefined) return undefined;
   if (typeof v !== "string" || v.length > max)
-    throw new FormatError(`Malformed ${field}`);
+    throw new FormatError(`Malformed ${field}`, "malformed");
   return v;
 }
 
 function b64(v: unknown, field: string): Uint8Array {
   if (typeof v !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(v))
-    throw new FormatError(`${field} is not base64`);
+    throw new FormatError(`${field} is not base64`, "malformed");
   try {
     return base64ToBytes(v);
   } catch {
-    throw new FormatError(`${field} is not base64`);
+    throw new FormatError(`${field} is not base64`, "malformed");
   }
 }
 
@@ -221,33 +268,45 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
   checkHeader(data, TXNS_FORMAT, "a Lute Airgap transaction file");
   const id = checkId(data.id);
   if (!Array.isArray(data.txns) || data.txns.length === 0)
-    throw new FormatError("Request has no transactions");
+    throw new FormatError("Request has no transactions", "malformed");
   if (data.txns.length > MAX_TXNS)
-    throw new FormatError(`Request has more than ${MAX_TXNS} transactions`);
+    throw new FormatError(
+      `Request has more than ${MAX_TXNS} transactions`,
+      "malformed"
+    );
 
   const txns: TxnItem[] = [];
   const items: DecodedItem[] = [];
   data.txns.forEach((raw: unknown, i: number) => {
     const n = i + 1;
-    if (!isObject(raw)) throw new FormatError(`Transaction ${n} is malformed`);
+    if (!isObject(raw))
+      throw new FormatError(`Transaction ${n} is malformed`, "malformed");
     const bytes = b64(raw.txn, `Transaction ${n}`);
     let txn: Transaction;
     try {
       txn = decodeUnsignedTransaction(bytes);
     } catch (err) {
       throw new FormatError(
-        `Transaction ${n} cannot be decoded: ${(err as Error).message}`
+        `Transaction ${n} cannot be decoded: ${(err as Error).message}`,
+        "malformed"
       );
     }
     // A non-canonical encoding would be signed as its canonical form, and
     // the wallet's byte comparison would then reject the result.
     if (!sameBytes(txn.toByte(), bytes))
-      throw new FormatError(`Transaction ${n} is not canonically encoded`);
+      throw new FormatError(
+        `Transaction ${n} is not canonically encoded`,
+        "malformed"
+      );
     let signer: string | null;
     if (raw.signer === null || raw.signer === undefined) signer = null;
     else if (typeof raw.signer === "string" && isValidAddress(raw.signer))
       signer = raw.signer;
-    else throw new FormatError(`Transaction ${n} has an invalid signer`);
+    else
+      throw new FormatError(
+        `Transaction ${n} has an invalid signer`,
+        "malformed"
+      );
     const entry: TxnItem = { txn: raw.txn as string, signer };
     const item: DecodedItem = { txn, bytes, signer };
     if (raw.stxn !== undefined && raw.stxn !== null) {
@@ -256,7 +315,8 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
         item.signed = { blob, stxn: decodeSignedTransaction(blob) };
       } catch (err) {
         throw new FormatError(
-          `Signed transaction ${n} cannot be decoded: ${(err as Error).message}`
+          `Signed transaction ${n} cannot be decoded: ${(err as Error).message}`,
+          "malformed"
         );
       }
       entry.stxn = raw.stxn as string;
@@ -267,11 +327,12 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
 
   let assets: Record<string, AssetHint> | undefined;
   if (data.assets !== undefined) {
-    if (!isObject(data.assets)) throw new FormatError("Malformed asset hints");
+    if (!isObject(data.assets))
+      throw new FormatError("Malformed asset hints", "malformed");
     assets = {};
     for (const [key, raw] of Object.entries(data.assets)) {
       if (!/^\d{1,20}$/.test(key) || !isObject(raw))
-        throw new FormatError("Malformed asset hints");
+        throw new FormatError("Malformed asset hints", "malformed");
       const decimals = raw.decimals;
       if (
         typeof decimals !== "number" ||
@@ -279,7 +340,7 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
         decimals < 0 ||
         decimals > 19
       )
-        throw new FormatError(`Asset ${key} has invalid decimals`);
+        throw new FormatError(`Asset ${key} has invalid decimals`, "malformed");
       assets[key] = {
         decimals,
         name: optionalString(raw.name, "asset name", 64),
@@ -305,9 +366,13 @@ export function buildTxnsFile(
   items: { txn: Transaction; signer: string | null }[],
   extra: Pick<TxnsFile, "origin" | "assets" | "created"> = {}
 ): TxnsFile {
-  if (items.length === 0) throw new FormatError("Request has no transactions");
+  if (items.length === 0)
+    throw new FormatError("Request has no transactions", "malformed");
   if (items.length > MAX_TXNS)
-    throw new FormatError(`Request has more than ${MAX_TXNS} transactions`);
+    throw new FormatError(
+      `Request has more than ${MAX_TXNS} transactions`,
+      "malformed"
+    );
   return {
     format: TXNS_FORMAT,
     v: FORMAT_VERSION,
@@ -356,28 +421,35 @@ export function matchSignedToRequest(
 ): (Uint8Array | null)[] {
   if (signed.file.id !== request.id)
     throw new FormatError(
-      "This file is for a different request. Pick the file whose name matches the one you saved."
+      "This file is for a different request. Pick the file whose name matches the one you saved.",
+      "wrong-request"
     );
   if (signed.items.length !== request.txns.length)
-    throw new FormatError("Signed file does not match the request");
+    throw new FormatError("Signed file does not match the request", "mismatch");
   if (signed.items.every((item) => !item.signed))
     throw new FormatError(
-      "This request has not been signed yet. Take it to the airgapped device and sign it there first."
+      "This request has not been signed yet. Take it to the airgapped device and sign it there first.",
+      "unsigned"
     );
   return request.txns.map((item, i) => {
     const entry = signed.items[i]!.signed;
     if (!item.signer) return null;
     if (!entry)
       throw new FormatError(
-        `Transaction ${i + 1} was not signed. The airgapped device may not hold the key for ${item.signer}.`
+        `Transaction ${i + 1} was not signed. The airgapped device may not hold the key for ${item.signer}.`,
+        "missing-signature"
       );
     if (!sameBytes(entry.stxn.txn.toByte(), base64ToBytes(item.txn)))
       throw new FormatError(
-        `Signed transaction ${i + 1} is not the transaction that was requested`
+        `Signed transaction ${i + 1} is not the transaction that was requested`,
+        "mismatch"
       );
     const { sig, pqsig, msig, lsig } = entry.stxn;
     if (!sig && !pqsig && !msig && !lsig)
-      throw new FormatError(`Transaction ${i + 1} carries no signature`);
+      throw new FormatError(
+        `Transaction ${i + 1} carries no signature`,
+        "missing-signature"
+      );
     return entry.blob;
   });
 }
@@ -395,14 +467,18 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
   const data = parseJson(contents, "Accounts file");
   checkHeader(data, ACCOUNTS_FORMAT, "a Lute Airgap accounts file");
   if (!Array.isArray(data.accounts) || data.accounts.length > 1024)
-    throw new FormatError("Accounts file has no account list");
+    throw new FormatError("Accounts file has no account list", "malformed");
   const accounts = data.accounts.map((raw: unknown, i: number) => {
     const n = i + 1;
-    if (!isObject(raw)) throw new FormatError(`Account ${n} is malformed`);
+    if (!isObject(raw))
+      throw new FormatError(`Account ${n} is malformed`, "malformed");
     if (typeof raw.addr !== "string" || !isValidAddress(raw.addr))
-      throw new FormatError(`Account ${n} has an invalid address`);
+      throw new FormatError(`Account ${n} has an invalid address`, "malformed");
     if (raw.type !== "falcon25" && raw.type !== "algo25" && raw.type !== "xhd")
-      throw new FormatError(`Account ${n} has an unknown key type`);
+      throw new FormatError(
+        `Account ${n} has an unknown key type`,
+        "malformed"
+      );
     const acct: AirgapAccount = { addr: raw.addr, type: raw.type };
     const name = optionalString(raw.name, "account name", 64);
     if (name) acct.name = name;
@@ -412,11 +488,15 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
       try {
         derived = addressFromPQKey(FALCON_1024_SCHEME, pk).address.toString();
       } catch {
-        throw new FormatError(`Account ${n} has an invalid public key`);
+        throw new FormatError(
+          `Account ${n} has an invalid public key`,
+          "malformed"
+        );
       }
       if (derived !== raw.addr)
         throw new FormatError(
-          `Account ${raw.addr} does not match its public key. Export the accounts from the device again.`
+          `Account ${raw.addr} does not match its public key. Export the accounts from the device again.`,
+          "key-mismatch"
         );
       acct.falconPk = raw.falconPk as string;
     }
@@ -432,7 +512,7 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
 /** A non-hardened BIP-44 level: an integer from 0 to 2^31 - 1. */
 function pathLevel(v: unknown, what: string): number {
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v >= 2 ** 31)
-    throw new FormatError(`${what} is missing or invalid`);
+    throw new FormatError(`${what} is missing or invalid`, "malformed");
   return v;
 }
 
