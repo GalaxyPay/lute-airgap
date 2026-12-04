@@ -1,0 +1,5 @@
+# 1.0.3 was tested with libsodium 0.7.15 (its yarn.lock), and the ESM build
+# of libsodium-wrappers-sumo 0.7.16 cannot be loaded.
+overrides:
+  libsodium-wrappers-sumo: 0.7.15
+  libsodium-sumo: 0.7.15
