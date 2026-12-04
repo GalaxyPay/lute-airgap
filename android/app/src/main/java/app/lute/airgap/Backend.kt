@@ -55,7 +55,7 @@ interface Backend {
 
     fun policy(facts: String): Policy
     /**
-     * Checks an update file (lute-airgap-android-<version>.tar): signed by a
+     * Checks an update file (lute-airgap-android-update-<version>.tar): signed by a
      * built-in release key, for this app, and newer. Throws otherwise.
      */
     fun checkUpdate(data: ByteArray): UpdateInfo

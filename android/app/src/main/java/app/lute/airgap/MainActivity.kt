@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
         device = AndroidDevice(this, backend.policyRestrictions())
         app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings, device)
         setContent { AirgapTheme(app.theme) { AppRoot(app) } }
-        InstallEvents.listener = { text -> runOnUiThread { app.message = text } }
+        InstallEvents.listener = { text -> runOnUiThread { app.installFailed(text) } }
         // Touches are ignored while another app draws over this one, so an
         // overlay cannot trick the user into sliding to sign.
         findViewById<View>(android.R.id.content).filterTouchesWhenObscured = true

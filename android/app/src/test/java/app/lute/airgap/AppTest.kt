@@ -178,8 +178,9 @@ class AppTest {
             override fun openNetworkSettings() {}
         }
         val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
-        // From Unlock, keys locked: a lockdown gone wrong must not trap the phone.
+        // From Unlock's help, keys locked: a lockdown gone wrong must not trap the phone.
         assertTrue(owned.screen is Screen.Unlock)
+        owned.go(Screen.LockHelp)
         owned.go(Screen.Release)
         owned.releasePhone("wrong passphrase")
         settle()
@@ -217,6 +218,13 @@ class AppTest {
         owned.installUpdate(ready.update)
         settle()
         assertEquals(1, device.installed.size)
+        assertEquals(Screen.Installing("9.9.9"), owned.screen)
+        owned.installUpdate(ready.update)
+        settle()
+        assertEquals("a second tap installs nothing more", 1, device.installed.size)
+        owned.installFailed("The update was not installed.")
+        assertEquals(Screen.Status, owned.screen)
+        assertEquals("The update was not installed.", owned.message)
     }
 
     @Test fun aBadUpdateIsRefusedAndTheStickGivenBack() {

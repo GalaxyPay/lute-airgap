@@ -61,12 +61,12 @@ test)
 	# packs it.
 	update=$here/output/test-update
 	rm -rf "$update" && mkdir -p "$update"
-	cp "$here/output/lute-airgap-test.efi" "$update/lute-airgap-update-99.0.0.efi"
-	printf 'lute-airgap boot test update\n' >>"$update/lute-airgap-update-99.0.0.efi"
+	cp "$here/output/lute-airgap-test.efi" "$update/lute-airgap-stick-update-99.0.0.efi"
+	printf 'lute-airgap boot test update\n' >>"$update/lute-airgap-stick-update-99.0.0.efi"
 	(cd "$repo" && bash signer/release-tool.sh sign -key-file os/test/release-test.key \
-		-kind lute-airgap-update -version 99.0.0 os/output/test-update/lute-airgap-update-99.0.0.efi)
-	bash "$here/pack-update.sh" "$update/lute-airgap-update-99.0.0.efi" "$update/lute-airgap-update-99.0.0.tar"
-	"${run[@]}" lute-airgap-build python3 /src/os/test/boot_test.py /out/lute-airgap-test.img /out/test-update/lute-airgap-update-99.0.0.tar
+		-kind lute-airgap-stick-update -version 99.0.0 os/output/test-update/lute-airgap-stick-update-99.0.0.efi)
+	bash "$here/pack-update.sh" "$update/lute-airgap-stick-update-99.0.0.efi" "$update/lute-airgap-stick-update-99.0.0.tar"
+	"${run[@]}" lute-airgap-build python3 /src/os/test/boot_test.py /out/lute-airgap-test.img /out/test-update/lute-airgap-stick-update-99.0.0.tar
 	;;
 shell)
 	"${run[@]}" -it lute-airgap-build bash

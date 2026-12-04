@@ -152,8 +152,10 @@ fun AppRoot(app: App) {
                 Screen.ChangePassphrase -> ChangePassphrase(app)
                 Screen.Status -> Status(app)
                 Screen.Release -> ReleasePhone(app)
+                Screen.LockHelp -> LockHelp(app)
                 Screen.Update -> UpdateScreen(app)
                 is Screen.UpdateReady -> UpdateReady(app, s.update)
+                is Screen.Installing -> Installing(app, s.version)
             }
             app.busy?.let { Busy(it) }
           }
@@ -185,6 +187,7 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     Screen.Settings -> { a -> a.go(Screen.Status) }
     Screen.ChangePassphrase -> { a -> a.go(Screen.Settings) }
     Screen.Release -> { a -> a.backToStatus() }
+    Screen.LockHelp -> { a -> a.go(Screen.Unlock()) }
     Screen.Update, is Screen.UpdateReady -> { a -> a.backToStatus() }
     else -> null
 }
@@ -269,9 +272,15 @@ private fun Page(
 
 /** A title and text above, the in-app keyboard below. */
 @Composable
-private fun KeyboardPage(title: String, onBack: (() -> Unit)?, keyboard: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun KeyboardPage(
+    title: String,
+    onBack: (() -> Unit)?,
+    keyboard: @Composable () -> Unit,
+    titleActions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) { Page(title, onBack, content = content) }
+        Box(Modifier.weight(1f)) { Page(title, onBack, titleActions = titleActions, content = content) }
         keyboard()
     }
 }
@@ -310,6 +319,8 @@ private fun PassphrasePage(
     extra: @Composable () -> Unit = {},
     /** Shown above the intro. */
     header: @Composable () -> Unit = {},
+    /** Icon buttons at the right of the title. */
+    titleActions: @Composable RowScope.() -> Unit = {},
     onSubmit: (String) -> Unit,
 ) {
     var value by remember(title, label, resetKey) { mutableStateOf("") }
@@ -324,6 +335,7 @@ private fun PassphrasePage(
                 doneLabel = doneLabel,
             )
         },
+        titleActions = titleActions,
     ) {
         header()
         intro?.let { Text(it) }
@@ -368,17 +380,38 @@ private fun Unlock(app: App, note: String?) {
         app, "Unlock", null, "Device passphrase", note,
         onBack = null, doneLabel = "Unlock", resetKey = app.rejections,
         header = { LuteBanner(app.backend.version()) },
-        // Offered here as well as on the status screen: a phone whose
-        // lockdown keeps the keys locked must still be releasable.
-        extra = {
-            NetworkButton(app)
+        extra = { NetworkButton(app) },
+        // The way out of a lockdown that keeps the keys locked, kept out
+        // of the way behind help.
+        titleActions = {
             if (app.device.owner) {
-                TextButton(onClick = { app.go(Screen.Release) }) { Text("Release this phone") }
+                IconButton(onClick = { app.go(Screen.LockHelp) }, modifier = Modifier.testTag("lockHelp")) {
+                    Icon(AppIcons.Help, contentDescription = "Why this phone is locked down")
+                }
             }
         },
     ) {
         app.unlock(it)
     }
+}
+
+/** What the lockdown does and why, and how to lift it. */
+@Composable
+private fun LockHelp(app: App) = Page("This phone is locked down", { app.go(Screen.Unlock()) }) {
+    Text("Lute Airgap controls this phone so that it stays a dedicated, offline signing device, and nothing else on it can reach your keys.")
+    Text("While it is locked down", fontWeight = FontWeight.Bold)
+    Text("Only Lute Airgap runs. Networks and Bluetooth cannot be set up, no other app can be installed, USB sticks are read only for an update, USB debugging is off, and screenshots are blocked.")
+    Text("Android's lock screen is replaced by this one. Your keys are encrypted with your device passphrase, and lock again after a few minutes without a touch, when the screen goes off, or when the phone goes online.")
+    Text("Keys stay locked while the phone is online", fontWeight = FontWeight.Bold)
+    Text("Turn on airplane mode, and turn off Wi-Fi and mobile data. This screen offers a button for it when one is on.")
+    Text("Releasing the phone", fontWeight = FontWeight.Bold)
+    Text("Releasing lifts the lockdown: other apps, settings, Wi-Fi and adb work again, and Lute Airgap can be uninstalled. Your keys stay. To lock the phone down again it must be reset and set up from the start.")
+    Text("It is here so that the phone can be released even if the keys cannot be unlocked. It takes your device passphrase.")
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onClick = { app.go(Screen.Release) }, modifier = Modifier.fillMaxWidth()) {
+        Text("Release this phone", color = WarningRed)
+    }
+    Spacer(Modifier.height(16.dp))
 }
 
 // ----- home ----------------------------------------------------------------
@@ -985,7 +1018,7 @@ private fun UpdateScreen(app: App) {
         pick.launch(types)
     }
     Page("Update", { app.backToStatus() }, choose) {
-        Text("Download lute-airgap-android-<version>.tar from the Lute Airgap releases on a computer, and copy it to a USB stick.")
+        Text("Download lute-airgap-android-update-<version>.tar from the Lute Airgap releases on a computer, and copy it to a USB stick.")
         Text("Tap Choose the update file, then plug the stick into this phone, and choose the file on it. A stick plugged in before may not show.")
         Text("Only an update signed with a Lute Airgap release key, and newer than this version (${app.backend.version()}), is accepted.")
     }
@@ -996,6 +1029,22 @@ private fun UpdateReady(app: App, update: UpdateInfo) = Page("Install the update
     Text("Version ${update.version}, signed with release key ${update.keyId}.", style = MaterialTheme.typography.titleMedium)
     Text("It replaces version ${app.backend.version()}. Your keys and settings stay.")
     Text("Check the key against the one published in the Lute Airgap docs.", style = MaterialTheme.typography.bodySmall)
+}
+
+/** No Back and no action: there is nothing to do but wait. */
+@Composable
+private fun Installing(app: App, version: String) = Page("Installing the update") {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator()
+        Spacer(Modifier.width(16.dp))
+        Text("Installing version $version…", style = MaterialTheme.typography.titleMedium)
+    }
+    if (app.device.owner) {
+        Text("This takes up to a minute. Lute Airgap closes, then opens again, locked, in the new version. Your keys stay.")
+    } else {
+        Text("Confirm the install when Android asks. Lute Airgap closes, then opens again, locked, in the new version. Your keys stay.")
+    }
+    Text("Leave the phone as it is until then.")
 }
 
 @Composable

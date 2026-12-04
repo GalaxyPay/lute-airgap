@@ -84,14 +84,14 @@ stick. Check that you chose the right account in Lute.
 ## Updating the stick
 
 **"No update found".**
-The file `lute-airgap-update-<version>.tar` must be in the `lute-airgap`
+The file `lute-airgap-stick-update-<version>.tar` must be in the `lute-airgap`
 folder of the transfer stick, as downloaded. If your computer unpacked it
 into a folder or into files ending in `.efi` and `.minisig`, those are not
 used: delete them and copy the `.tar` file itself.
 
 **It says the file is not a Lute Airgap update file.**
 The download is incomplete or is not the update. Delete it and download
-`lute-airgap-update-<version>.tar` again.
+`lute-airgap-stick-update-<version>.tar` again.
 
 **It says the signature does not match, or the update was not signed with
 a Lute Airgap release key.**
@@ -187,13 +187,13 @@ The keys lock after 5 minutes without a touch. To allow longer, open
 Tap **Choose the update file** first, and plug the stick in after that:
 a locked-down phone does not read a stick plugged in earlier. The stick
 must be formatted as FAT32 or exFAT, as sticks are sold. The phone needs
-the file `lute-airgap-android-<version>.tar`, as downloaded, not the
+the file `lute-airgap-android-update-<version>.tar`, as downloaded, not the
 `.apk`.
 
 **It says the file is not a Lute Airgap update file.**
 The download is incomplete, or is not the phone's update: the stick's
-update, `lute-airgap-update-<version>.tar`, is refused too. Download
-`lute-airgap-android-<version>.tar` again.
+update, `lute-airgap-stick-update-<version>.tar`, is refused too. Download
+`lute-airgap-android-update-<version>.tar` again.
 
 **It says the signature does not match, or the update was not signed with
 a Lute Airgap release key.**

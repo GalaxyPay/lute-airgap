@@ -8,7 +8,7 @@
 #                             android/app/out/lute-airgap-dev-<version>.apk
 #   VERSION=x.y.z ./build.sh dev-update
 #                             a newer dev build as a signed update file:
-#                             android/app/out/lute-airgap-android-x.y.z.tar
+#                             android/app/out/lute-airgap-android-update-x.y.z.tar
 #   ./build.sh app-test       the app's UI tests, on the JVM with Robolectric
 #   ./build.sh release        the published app, unsigned and reproducible:
 #                             android/app/out/lute-airgap-<version>-unsigned.apk
@@ -23,7 +23,7 @@
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
 #   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
 #   ./build.sh spike-update   a newer spike app, packed and signed as an update:
-#                             android/spike/out/lute-airgap-android-0.0.2.tar
+#                             android/spike/out/lute-airgap-android-update-0.0.2.tar
 #   ./build.sh shell          a shell in the build container
 #
 # The release public keys are built in, as for the stick (signer/build.sh):
@@ -177,8 +177,8 @@ dev-update)
 	out=$here/app/out
 	cp "$repo/$apk" "$out/lute-airgap-android-$version.apk"
 	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key 		-kind lute-airgap-android -version "$version" "android/app/out/lute-airgap-android-$version.apk")
-	"$repo/os/pack-update.sh" "$out/lute-airgap-android-$version.apk" "$out/lute-airgap-android-$version.tar"
-	echo "android/app/out/lute-airgap-android-$version.tar"
+	"$repo/os/pack-update.sh" "$out/lute-airgap-android-$version.apk" "$out/lute-airgap-android-update-$version.tar"
+	echo "android/app/out/lute-airgap-android-update-$version.tar"
 	;;
 release)
 	release "${VERSION:-$(cat "$repo/signer/VERSION")}"
@@ -236,8 +236,8 @@ spike-update)
 	cp "$out/lute-airgap-spike-0.0.2.apk" "$out/lute-airgap-android-0.0.2.apk"
 	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key \
 		-kind lute-airgap-android -version 0.0.2 android/spike/out/lute-airgap-android-0.0.2.apk)
-	"$repo/os/pack-update.sh" "$out/lute-airgap-android-0.0.2.apk" "$out/lute-airgap-android-0.0.2.tar"
-	echo "android/spike/out/lute-airgap-android-0.0.2.tar"
+	"$repo/os/pack-update.sh" "$out/lute-airgap-android-0.0.2.apk" "$out/lute-airgap-android-update-0.0.2.tar"
+	echo "android/spike/out/lute-airgap-android-update-0.0.2.tar"
 	;;
 shell)
 	run -it -- bash

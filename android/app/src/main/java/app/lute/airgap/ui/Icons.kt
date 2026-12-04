@@ -41,6 +41,12 @@ object AppIcons {
         "M9 12l2 2l4-4",
     )
     val Alert = stroke("Alert", "M12 3l10 18H2z", "M12 10v5", "M12 18h0.01")
+    val Help = stroke(
+        "Help",
+        "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z",
+        "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3",
+        "M12 17h0.01",
+    )
     val Close = stroke("Close", "M6 6l12 12M18 6L6 18")
     val ArrowRight = stroke("ArrowRight", "M5 12h14M13 6l6 6l-6 6")
     val Plus = stroke("Plus", "M12 5v14M5 12h14")

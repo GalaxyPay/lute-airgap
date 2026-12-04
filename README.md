@@ -170,14 +170,18 @@ pass builds the release image and the app, signs them, tags the commit
 `v<version>`, and attaches everything to a draft
 release for a maintainer to publish:
 
-| File                                  | What                                                      |
-| ------------------------------------- | --------------------------------------------------------- |
-| `lute-airgap.img`                     | The stick image, for a new stick.                         |
-| `lute-airgap.img.minisig`             | Its signature.                                            |
-| `lute-airgap-update-<v>.tar`          | The update: the system file and its signature, in a tar.  |
-| `lute-airgap-android-<v>.apk`         | The Android app, to sideload. Never published in a store. |
-| `lute-airgap-android-<v>.apk.minisig` | Its signature.                                            |
-| `lute-airgap-android-<v>.tar`         | The app's update: the APK and its signature, in a tar.    |
+| File                                  | What                                                             |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| `lute-airgap-android-<v>.apk`         | The Android app, to sideload. Never published in a store.        |
+| `lute-airgap-android-<v>.apk.minisig` | Its signature.                                                   |
+| `lute-airgap-android-update-<v>.tar`  | The app's update: the APK and its signature, in a tar.           |
+| `lute-airgap-stick-<v>.img`           | The stick image, for a new stick.                                |
+| `lute-airgap-stick-<v>.img.minisig`   | Its signature.                                                   |
+| `lute-airgap-stick-update-<v>.tar`    | The stick's update: the system file and its signature, in a tar. |
+
+Each name says which device the file is for, and the update files say
+`update`, so the assets sort into the phone's and the stick's. The draft's
+notes carry the same table for users.
 
 The update tars are made by [os/pack-update.sh](os/pack-update.sh) and hold
 exactly the payload and its `.minisig`. The device reads them without
@@ -219,11 +223,11 @@ Signatures are [minisign](https://jedisct1.github.io/minisign/)'s (Ed25519
 over BLAKE2b-512), so users can check a download with the standard tool:
 
 ```sh
-minisign -Vm lute-airgap.img -p release/lute-airgap.pub
+minisign -Vm lute-airgap-stick-0.4.0.img -p release/lute-airgap.pub
 ```
 
 The trusted comment, which the signature covers, names the file's kind and
-version (`lute-airgap-image 0.4.0`, `lute-airgap-update 0.4.0`), so an
+version (`lute-airgap-stick 0.4.0`, `lute-airgap-stick-update 0.4.0`), so an
 image signature cannot pass as an update or another version.
 
 The public keys in `release/*.pub` are built into the signer

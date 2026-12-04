@@ -5,8 +5,8 @@
 //	sign   -key-env NAME | -key-file PATH  -kind KIND  -version V  FILE...
 //	verify -public PATH  -kind KIND  [-version V]  FILE...
 //
-// sign writes FILE.minisig next to each file. KIND is lute-airgap-image or
-// lute-airgap-update. The signatures are minisign's, so users can also check
+// sign writes FILE.minisig next to each file. KIND is lute-airgap-stick or
+// lute-airgap-stick-update. The signatures are minisign's, so users can also check
 // a download with: minisign -Vm FILE -P <public key>
 package main
 

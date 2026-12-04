@@ -83,29 +83,31 @@ jobs:
           LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
         run: |
           v=$VERSION
-          efi="lute-airgap-update-$v.efi"
+          img="lute-airgap-stick-$v.img"
+          efi="lute-airgap-stick-update-$v.efi"
+          mv os/output/lute-airgap.img "os/output/$img"
           mv os/output/lute-airgap.efi "os/output/$efi"
           bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY \
-            -kind lute-airgap-image -version "$v" os/output/lute-airgap.img
+            -kind lute-airgap-stick -version "$v" "os/output/$img"
           bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY \
-            -kind lute-airgap-update -version "$v" "os/output/$efi"
+            -kind lute-airgap-stick-update -version "$v" "os/output/$efi"
           # Check against the committed public key, which is the one built
           # into the signer and published in the docs.
           bash signer/release-tool.sh verify -public release/lute-airgap.pub \
-            -kind lute-airgap-image -version "$v" os/output/lute-airgap.img
+            -kind lute-airgap-stick -version "$v" "os/output/$img"
           bash signer/release-tool.sh verify -public release/lute-airgap.pub \
-            -kind lute-airgap-update -version "$v" "os/output/$efi"
+            -kind lute-airgap-stick-update -version "$v" "os/output/$efi"
           # The update is published as one file, which the device reads as
           # it is: the system file and its signature in a tar.
-          bash os/pack-update.sh "os/output/$efi" "os/output/lute-airgap-update-$v.tar"
+          bash os/pack-update.sh "os/output/$efi" "os/output/lute-airgap-stick-update-$v.tar"
       - uses: actions/upload-artifact@v4
         with:
           name: image
           if-no-files-found: error
           path: |
-            os/output/lute-airgap.img
-            os/output/lute-airgap.img.minisig
-            os/output/lute-airgap-update-${{ env.VERSION }}.tar
+            os/output/lute-airgap-stick-${{ env.VERSION }}.img
+            os/output/lute-airgap-stick-${{ env.VERSION }}.img.minisig
+            os/output/lute-airgap-stick-update-${{ env.VERSION }}.tar
 
   android:
     needs: version
@@ -142,7 +144,7 @@ jobs:
           # The release signature, which the app checks before an update.
           bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY             -kind lute-airgap-android -version "$v" "$apk"
           bash signer/release-tool.sh verify -public release/lute-airgap.pub             -kind lute-airgap-android -version "$v" "$apk"
-          bash os/pack-update.sh "$apk" "android/app/out/lute-airgap-android-$v.tar"
+          bash os/pack-update.sh "$apk" "android/app/out/lute-airgap-android-update-$v.tar"
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -170,4 +172,22 @@ jobs:
           v=$VERSION
           git tag "v$v" "$GITHUB_SHA"
           git push origin "v$v"
-          gh release create "v$v" --draft --verify-tag --generate-notes             dist/lute-airgap.img             dist/lute-airgap.img.minisig             "dist/lute-airgap-update-$v.tar"             "dist/lute-airgap-android-$v.apk"             "dist/lute-airgap-android-$v.apk.minisig"             "dist/lute-airgap-android-$v.tar"
+          # The files, named by what they are for, so they sort into the
+          # phone's and the stick's; the table says which one to take.
+          cat >notes.md <<EOF
+          | File | What it is for |
+          | --- | --- |
+          | \`lute-airgap-android-$v.apk\` | The phone app, to install on a new phone. |
+          | \`lute-airgap-android-$v.apk.minisig\` | Its signature. |
+          | \`lute-airgap-android-update-$v.tar\` | Updates a phone already set up: copy it to a USB stick as it is. |
+          | \`lute-airgap-stick-$v.img\` | The stick image, to make a new key stick. |
+          | \`lute-airgap-stick-$v.img.minisig\` | Its signature. |
+          | \`lute-airgap-stick-update-$v.tar\` | Updates a key stick already made: save it to the transfer stick as it is. |
+          EOF
+          gh release create "v$v" --draft --verify-tag --generate-notes --notes-file notes.md \
+            "dist/lute-airgap-android-$v.apk" \
+            "dist/lute-airgap-android-$v.apk.minisig" \
+            "dist/lute-airgap-android-update-$v.tar" \
+            "dist/lute-airgap-stick-$v.img" \
+            "dist/lute-airgap-stick-$v.img.minisig" \
+            "dist/lute-airgap-stick-update-$v.tar"
