@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildAccountsFile,
   FormatError,
+  MAX_FILE_BYTES,
   matchSignedToRequest,
   parseAccountsFile,
   parseTxnsFile,
@@ -177,6 +178,56 @@ describe("checks", () => {
     expect(() => parseTxnsFile(new Uint8Array([0xff, 0xfe]))).toThrow(
       /not UTF-8/
     );
+  });
+
+  it("say why in a code, for a wallet that words its own message", () => {
+    const codeOf = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (err) {
+        expect(err).toBeInstanceOf(FormatError);
+        return (err as FormatError).code;
+      }
+    };
+    const text = fixture("request.unsigned.json");
+    const other = parseTxnsFile(
+      serialize({ ...signed.file, id: "someotherid" })
+    );
+    const swapped = parseTxnsFile(
+      serialize({
+        ...signed.file,
+        txns: signed.file.txns.map((t, i) =>
+          i === 1 ? { ...t, stxn: signed.file.txns[0]!.stxn } : t
+        ),
+      })
+    );
+    const { accounts } = parseAccountsFile(fixture("accounts.json"));
+    const falcon = buildAccountsFile([{ ...accounts[0]!, addr: ED25519 }]);
+    expect({
+      big: codeOf(() => parseTxnsFile(new Uint8Array(MAX_FILE_BYTES + 1))),
+      utf8: codeOf(() => parseTxnsFile(new Uint8Array([0xff, 0xfe]))),
+      json: codeOf(() => parseTxnsFile("{")),
+      format: codeOf(() => parseAccountsFile(text)),
+      version: codeOf(() => parseTxnsFile(text.replace('"v": 1', '"v": 2'))),
+      id: codeOf(() =>
+        parseTxnsFile(text.replace(/"id": "[^"]*"/, '"id": "!"'))
+      ),
+      other: codeOf(() => matchSignedToRequest(request.file, other)),
+      unsigned: codeOf(() => matchSignedToRequest(request.file, request)),
+      swapped: codeOf(() => matchSignedToRequest(request.file, swapped)),
+      falcon: codeOf(() => parseAccountsFile(serialize(falcon))),
+    }).toEqual({
+      big: "too-big",
+      utf8: "unreadable",
+      json: "unreadable",
+      format: "wrong-format",
+      version: "unsupported-version",
+      id: "malformed",
+      other: "wrong-request",
+      unsigned: "unsigned",
+      swapped: "mismatch",
+      falcon: "key-mismatch",
+    });
   });
 
   it("write files as the device expects them", () => {

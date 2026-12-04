@@ -34,6 +34,9 @@ describe("loadFromFolder", () => {
     await expect(loadFromFolder(request, folder)).rejects.toThrow(
       /not been signed yet/
     );
+    await expect(loadFromFolder(request, folder)).rejects.toMatchObject({
+      code: "unsigned",
+    });
     // Both names, as an interrupted signing on the device can leave them.
     files.set(request.signedFileName, await deviceSigns(request.text));
     expect(await loadFromFolder(request, folder)).toBe(true);

@@ -56,6 +56,27 @@ request.cancel(); // result rejects with RejectedError (code 4001)
 const signed = await request.result; // SignedTransaction bytes by group index; null for context
 ```
 
+A `FormatError`'s message is written for the user and speaks of files. Its
+`code` says what went wrong, so a wallet can word its own message, as for a
+transfer over QR codes: `wrong-request` (a signed file for another request,
+such as one already sent), `unsigned` (the request itself, not yet signed),
+`missing-signature`, `mismatch`, `wrong-format`, `unreadable` and others; see
+`FormatErrorCode`. The QR codes and the keystore adapter throw it too, for
+what a user can run into: `too-big-for-qr` (send a file instead),
+`unreadable` (scanned codes that hold no file), `missing-signature` and
+`not-a-transaction` (a key asked to sign something else). A plain `Error`
+means the calling code is wrong.
+
+```ts
+try {
+  request.submit(await scan.result);
+} catch (err) {
+  if (err instanceof FormatError && err.code === "wrong-request")
+    show("That code is for a different request.");
+  else throw err;
+}
+```
+
 `submit` compares every returned transaction byte for byte with the request
 the wallet holds, never with the transactions written in the returned file.
 It does not verify signatures: the network does, and a bad signature can only

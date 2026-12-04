@@ -86,7 +86,9 @@ Inside `signer/internal/`:
 | --------------------------- | --------- | --------------- |
 | Falcon-1024 (deterministic) | Falcon25  | 25 words        |
 | Ed25519                     | Algo25    | 25 words        |
-| Ed25519, HD (xHD, ARC-52)   | HD wallet | 24 words, BIP39 |
+| Ed25519, HD (xHD, ARC-52)   | HD        | 24 words, BIP39 |
+
+The stick and the phone name each type as Lute does.
 
 For Falcon-1024 and Ed25519 keys, the signer uses the official
 [Algorand Go SDK](https://github.com/algorand/go-algorand-sdk), which links
@@ -168,7 +170,10 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 Work happens on `dev`. CI does not run on pushes to `dev`, so run
 `./check.sh` locally before merging: it runs what release.yml checks before
-a release, and fails if `signer/VERSION` is already released. A pull request
+a release, the signer and docs site builds that CI runs on a pull request,
+and fails if `signer/VERSION` is already released. It warns when the npm
+package changed but its version is already out, which npm.yml would
+otherwise skip without failing. A pull request
 that touches only the npm package (`js/`) or documentation (`docs/`, any
 Markdown file) needs no new version and releases no image or app
 ([version-exempt.sh](.github/version-exempt.sh)). To release,

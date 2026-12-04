@@ -141,7 +141,8 @@ export async function loadFromFolder(
   }
   if (await readIfThere(folder, request.fileName))
     throw new FormatError(
-      `${request.fileName} has not been signed yet. Take the transfer stick to the airgapped device and sign it there first.`
+      `${request.fileName} has not been signed yet. Take the transfer stick to the airgapped device and sign it there first.`,
+      "unsigned"
     );
   return false;
 }

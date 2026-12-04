@@ -49,9 +49,16 @@ describe("a signing request", () => {
     expect(() => a.submit(a.text)).toThrow(/not been signed/);
     const answerToB = await deviceSigns(b.text);
     expect(() => a.submit(answerToB)).toThrow(FormatError);
+    expect(() => a.submit(answerToB)).toThrow(
+      expect.objectContaining({ code: "wrong-request" })
+    );
     expect(a.settled).toBe(false);
-    a.submit(await deviceSigns(a.text));
+    const answer = await deviceSigns(a.text);
+    a.submit(answer);
     await expect(a.result).resolves.toHaveLength(1);
+    expect(() => a.submit(answer)).toThrow(
+      expect.objectContaining({ code: "closed" })
+    );
   });
 
   it("rejects with ARC-1's 4001 when cancelled", async () => {
@@ -67,6 +74,9 @@ describe("a signing request", () => {
   it("refuses a request with nothing to sign", () => {
     expect(() => createSigningRequest([pay(other, 1)], [null])).toThrow(
       /Nothing in this request/
+    );
+    expect(() => createSigningRequest([pay(other, 1)], [null])).toThrow(
+      expect.objectContaining({ code: "nothing-to-sign" })
     );
   });
 });

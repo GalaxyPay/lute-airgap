@@ -224,8 +224,8 @@ funds to a newly created account.
 
 **Restoring shows a different address from the one I expect.**
 The same 25 words give a different address for each kind of key. Cancel,
-and restore again as the other kind (Falcon-1024 or Ed25519). A 24-word
-phrase is always _Ed25519 (HD)_; restoring it gives the phrase's first
+and restore again as the other kind (Falcon25 or Algo25). A 24-word
+phrase is always _HD_; restoring it gives the phrase's first
 account. For the others, open that account and choose **Add an account
 from this phrase**. Lute shows each HD account's path, such as
 `44'/283'/2'/0/5`: the account number is the third number (here 2) and

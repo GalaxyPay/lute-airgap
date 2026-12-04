@@ -13,7 +13,7 @@
 // and back: drawing and scanning the codes is up to the caller (see qr-dom
 // for a browser). It needs crypto.getRandomValues, and CompressionStream
 // unless a Codec is passed in, as on React Native.
-import { MAX_FILE_BYTES } from "./format.ts";
+import { FormatError, MAX_FILE_BYTES } from "./format.ts";
 
 /** Every frame starts with this; the digit is the version of the scheme. */
 export const PREFIX = "LA1:";
@@ -280,8 +280,9 @@ export class QrEncoder {
     this.block = Math.max(Math.min(block, message.length), 1);
     this.blocks = Math.ceil(message.length / this.block);
     if (message.length === 0 || this.blocks > MAX_BLOCKS)
-      throw new Error(
-        "This request is too large to send as QR codes. Use a file instead."
+      throw new FormatError(
+        "This request is too large to send as QR codes. Use a file instead.",
+        "too-big-for-qr"
       );
     this.crc = crc32(message);
   }
@@ -451,8 +452,9 @@ export class QrDecoder {
     const out = await this.codec.inflate(this.message, this.maxPayload);
     if (!out) {
       this.reset();
-      throw new Error(
-        "The QR codes did not hold a Lute Airgap file. Scan again."
+      throw new FormatError(
+        "The QR codes did not hold a Lute Airgap file. Scan again.",
+        "unreadable"
       );
     }
     return out;

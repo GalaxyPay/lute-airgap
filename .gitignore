@@ -14,3 +14,7 @@ android/app/out/
 android/**/build/
 android/**/.gradle/
 android/**/.kotlin/
+
+# Personal Claude Code preferences (see CLAUDE.md)
+CLAUDE.local.md
+.claude/settings.local.json

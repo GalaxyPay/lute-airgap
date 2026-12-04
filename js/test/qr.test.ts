@@ -199,8 +199,14 @@ describe("transfer", () => {
     const enc = await QrEncoder.create(new Uint8Array(100000));
     const dec = new QrDecoder(99999);
     while (!dec.progress.complete) dec.add(enc.next());
-    await expect(dec.payload()).rejects.toThrow();
+    await expect(dec.payload()).rejects.toMatchObject({ code: "unreadable" });
     expect(dec.progress.complete).toBe(false);
+  });
+
+  it("refuses a message too large for the loop", () => {
+    expect(() => new QrEncoder(new Uint8Array(4097), 1)).toThrow(
+      expect.objectContaining({ code: "too-big-for-qr" })
+    );
   });
 
   it("refuses block sizes out of range", () => {

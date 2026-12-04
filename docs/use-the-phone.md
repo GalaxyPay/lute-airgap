@@ -27,11 +27,11 @@ makes guessing the passphrase slow.
 
 On **Accounts**, tap **New account**.
 
-1. **Pick the kind of key.** _Falcon-1024 (post-quantum)_ is designed to
-   stay secure against quantum computers. _Ed25519 (classic)_ is the
-   standard Algorand account with the lowest fees. _Ed25519 (HD, 24
-   words)_ is the same kind of account, made the way Lute's and Pera's HD
-   wallets make theirs: one phrase holds many accounts.
+1. **Pick the kind of key**, named as Lute names it. _Falcon25_ is a
+   Falcon-1024 key, designed to stay secure against quantum computers.
+   _Algo25_ is the standard Algorand account (Ed25519) with the lowest
+   fees. _HD_ is the same kind of key as Algo25, made the way Lute's and
+   Pera's HD wallets make theirs: one 24-word phrase holds many accounts.
 2. **Write down the words** (25, or 24 for HD), in order, with their
    numbers, and note the kind of key next to them. This paper is the
    account. Anyone who reads it can take the funds; if you lose both it
@@ -138,8 +138,9 @@ so you can check.
 
 A 24-word phrase restores its first account. To add another account of the
 same phrase, open the account and tap **Add an account from this phrase**.
-The phone offers the next account number. Type the account number and
-address index of the account you want, check the address, and save. Lute
+The phone shows the path of the next account; tap **+1** and **-1** to
+move the account number and address index to the account you want, check
+the address, and save. Lute
 shows each HD account's path, such as `44'/283'/2'/0/5`: the account
 number is the third number (here 2) and the address index is the last
 (here 5).

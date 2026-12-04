@@ -61,15 +61,15 @@ func (p Path) String() string {
 // Valid reports whether p can be derived.
 func (p Path) Valid() bool { return p.Account < hardened && p.Index < hardened }
 
-// Label is how a key type is shown to the user.
+// Label is how a key type is shown to the user: the name Lute gives it.
 func (t Type) Label() string {
 	switch t {
 	case Falcon25:
-		return "Falcon-1024 (post-quantum)"
+		return "Falcon25"
 	case Algo25:
-		return "Ed25519 (classic)"
+		return "Algo25"
 	case XHD:
-		return "Ed25519 (HD, 24 words)"
+		return "HD"
 	}
 	return string(t)
 }
