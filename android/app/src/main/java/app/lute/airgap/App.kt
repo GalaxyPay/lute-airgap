@@ -26,8 +26,9 @@ sealed interface Screen {
     data class RestoreConfirm(val type: String, val words: List<String>, val preview: Account) : Screen
     data class AccountDetail(val account: Account) : Screen
     /** The numbers of another account of [parent]'s phrase, starting at [next]. */
-    data class DeriveNumbers(val parent: Account, val next: Int) : Screen
-    data class DeriveConfirm(val parent: Account, val account: Int, val index: Int, val preview: Account) : Screen
+    /** [next] is the account number Lute would make next; [account] and [index] are where the buttons start. */
+    data class DeriveNumbers(val parent: Account, val next: Int, val account: Int = next, val index: Int = 0) : Screen
+    data class DeriveConfirm(val parent: Account, val account: Int, val index: Int, val preview: Account, val next: Int = account) : Screen
     data class Rename(val account: Account) : Screen
     data class Delete(val account: Account) : Screen
     data class PhrasePassphrase(val account: Account) : Screen
@@ -246,9 +247,9 @@ class App(
         screen = Screen.DeriveNumbers(parent, it)
     }
 
-    fun derivePreview(parent: Account, account: Int, index: Int) =
+    fun derivePreview(parent: Account, account: Int, index: Int, next: Int = account) =
         run("Deriving the account", { backend.derivePreview(parent.addr, account, index) }) {
-            screen = Screen.DeriveConfirm(parent, account, index, it)
+            screen = Screen.DeriveConfirm(parent, account, index, it, next)
         }
 
     fun addDerived(parent: Account, account: Int, index: Int, name: String) =

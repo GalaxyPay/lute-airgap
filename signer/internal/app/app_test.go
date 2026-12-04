@@ -716,7 +716,7 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 		// Esc on the words goes back to the choice of kind.
 		{when: "Which kind of account", keys: typed(enter)},
 		{when: "Word 1 of 25", keys: typed(esc)},
-		{when: "Which kind of account", keys: pick("Ed25519"), repeat: true},
+		{when: "Which kind of account", keys: pick("Algo25"), repeat: true},
 		{when: "Word ", repeat: true, keys: func(screen string) string {
 			// Four letters identify a word; shorter words are typed whole.
 			n, _ := strconv.Atoi(wordOfRE.FindStringSubmatch(screen)[1])
@@ -760,7 +760,7 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 		{when: "Type it again", keys: typed(pass + enter)},
 		{when: "Key storage created", keys: typed(enter)},
 		{when: "Main menu", keys: pick("Restore an account"), repeat: true},
-		{when: "Which kind of account", keys: pick("HD, 24 words"), repeat: true},
+		{when: "Which kind of account", keys: pick("HD"), repeat: true},
 		{when: "Word ", repeat: true, keys: func(screen string) string {
 			n, _ := strconv.Atoi(wordOfRE.FindStringSubmatch(screen)[1])
 			w := words[n-1]
@@ -776,8 +776,10 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 		{when: "Main menu", keys: pick("Accounts (1)"), repeat: true},
 		{when: "Create a new account", keys: pick("Account 1"), repeat: true},
 		{when: "Remove from this device", keys: pick("Add an account from this phrase"), repeat: true},
-		{when: "The next one not on this device is 1", keys: typed(enter)},
-		{when: "Address index", keys: typed(enter)},
+		// Up to account 2 and back to 1 with the buttons, then use it.
+		{when: "Account 1 is the next one", keys: typed(home + enter)},
+		{when: "m/44'/283'/2'/0/0", keys: typed(down + enter)},
+		{when: "Account 1 is the next one", keys: pick("Use this path"), repeat: true},
 		{when: "Add this account?", keys: typed(down + enter)},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
@@ -787,7 +789,7 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 		{when: "Main menu", keys: typed(quit)},
 	}...))
 	shown := strings.Join(strings.Fields(term.shown()), "")
-	for _, want := range []string{first, second, "m/44'/283'/1'/0/0"} {
+	for _, want := range []string{first, second, "m/44'/283'/1'/0/0", "m/44'/283'/2'/0/0"} {
 		if !strings.Contains(shown, want) {
 			t.Fatalf("%s never shown", want)
 		}

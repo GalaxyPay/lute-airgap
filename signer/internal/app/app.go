@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1172,7 +1171,7 @@ func (a *app) accountLines(k keystore.Meta) []string {
 // place under its phrase as well.
 func typeHint(k keystore.Meta) string {
 	if k.Path != nil {
-		return fmt.Sprintf("%s, account %d, index %d", k.Type.Label(), k.Path.Account, k.Path.Index)
+		return k.Type.Label() + " " + k.Path.String()
 	}
 	return k.Type.Label()
 }
@@ -1323,15 +1322,15 @@ func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
 	ui := a.ui
 	intro := ui.Para("What kind of key should protect this account?", nil)
 	if restoring {
-		intro = ui.Para("Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon-1024 and as classic Ed25519, so pick the one you used when the account was created.", nil)
+		intro = ui.Para("Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon25 and as Algo25, so pick the one you used when the account was created.", nil)
 	}
 	return tui.Menu(ui, title, []tui.MenuItem[keys.Type]{
 		{Label: keys.Falcon25.Label(), Value: keys.Falcon25,
-			Hint: "Designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger. 25 words."},
+			Hint: "A Falcon-1024 key, designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger. 25 words."},
 		{Label: keys.Algo25.Label(), Value: keys.Algo25,
-			Hint: "The standard Algorand account. Smallest fees, but not quantum-resistant. 25 words."},
+			Hint: "The standard Algorand account, an Ed25519 key. Smallest fees, but not quantum-resistant. 25 words."},
 		{Label: keys.XHD.Label(), Value: keys.XHD,
-			Hint: "Like classic Ed25519, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."},
+			Hint: "Like Algo25, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."},
 	}, tui.MenuOpts{Intro: intro})
 }
 
@@ -1522,45 +1521,19 @@ func (a *app) restoreFlow() error {
 	return nil
 }
 
-// deriveFlow adds another account of an HD account's phrase. It offers the
-// next account number, as Lute's Add account does, and takes any account
-// and index, so an account made elsewhere can be reached.
+// deriveFlow adds another account of an HD account's phrase. It starts at
+// the next account number, as Lute's Add account does, and reaches any
+// account and index, so an account made elsewhere can be added.
 func (a *app) deriveFlow(k keystore.Meta) error {
 	ui := a.ui
 	next, err := a.ks.NextAccount(k.Addr)
 	if err != nil {
 		return err
 	}
-	number := func(label, initial, intro string) (uint32, bool) {
-		v, ok := ui.Input("Add an account", tui.InputOpts{
-			Label:     label,
-			Initial:   initial,
-			MaxLength: 10,
-			Intro:     ui.Para(intro, nil),
-			Validate: func(v string) string {
-				if _, ok := parseLevel(v); !ok {
-					return "Type a whole number from 0 to 2147483647"
-				}
-				return ""
-			},
-		})
-		if !ok {
-			return 0, false
-		}
-		n, _ := parseLevel(v)
-		return n, true
-	}
-	account, ok := number("Account number", fmt.Sprint(next),
-		fmt.Sprintf("Accounts of one phrase are numbered from 0. The next one not on this device is %d, which is the one Lute's Add account would make next.", next))
+	p, ok := a.pickPath(k, next)
 	if !ok {
 		return nil
 	}
-	index, ok := number("Address index", "0",
-		"Each account number can have many addresses. Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.")
-	if !ok {
-		return nil
-	}
-	p := keys.Path{Account: account, Index: index}
 	ui.Busy("Add an account", "Deriving the account from the phrase...")
 	seed, err := a.ks.Seed(k.Addr)
 	if err != nil {
@@ -1596,10 +1569,77 @@ func (a *app) deriveFlow(k keystore.Meta) error {
 	return nil
 }
 
-// parseLevel reads an account number or index: a decimal number below 2^31.
-func parseLevel(v string) (uint32, bool) {
-	n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 31)
-	return uint32(n), err == nil
+// pathStep is one button of pickPath.
+type pathStep int
+
+const (
+	accountUp pathStep = iota
+	accountDown
+	indexUp
+	indexDown
+	pathDone
+)
+
+// pickPath chooses where under the phrase of k the new account lies. It
+// starts at account next, index 0, and shows the whole path while buttons
+// move the account number or the index one at a time, so nothing is typed.
+func (a *app) pickPath(k keystore.Meta, next uint32) (keys.Path, bool) {
+	ui := a.ui
+	p := keys.Path{Account: next}
+	sel := pathDone
+	for {
+		var items []tui.MenuItem[pathStep]
+		add := func(label string, v pathStep, show bool) {
+			if show {
+				items = append(items, tui.MenuItem[pathStep]{Label: label, Value: v})
+			}
+		}
+		// Both levels stop below 2^31, as Path.Valid says.
+		canRaise := func(n uint32) bool { return (keys.Path{Account: n + 1}).Valid() }
+		add("Account +1", accountUp, canRaise(p.Account))
+		add("Account -1", accountDown, p.Account > 0)
+		add("Index +1", indexUp, canRaise(p.Index))
+		add("Index -1", indexDown, p.Index > 0)
+		add("Use this path", pathDone, true)
+		// The highlight stays on the button just pressed, so Enter presses
+		// it again; at 0, where -1 is gone, it moves to +1.
+		want := sel
+		if want == accountDown && p.Account == 0 {
+			want = accountUp
+		}
+		if want == indexDown && p.Index == 0 {
+			want = indexUp
+		}
+		initial := len(items) - 1
+		for i, it := range items {
+			if it.Value == want {
+				initial = i
+			}
+		}
+		lines := join(
+			ui.Para("Another account of the phrase of "+review.Printable(k.Name, 40)+". It needs no new words: that phrase restores it too.", nil),
+			blank,
+			[]string{"Path   " + tui.Cyan(p.String()), ""},
+			ui.Para(fmt.Sprintf("Account %d is the next one not on this device, the one Lute's Add account would make next. Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.", next), tui.Dim),
+		)
+		v, ok := tui.Menu(ui, "Add an account", items, tui.MenuOpts{Intro: lines, Initial: initial, Esc: "Cancel", EnterOnly: true})
+		if !ok {
+			return keys.Path{}, false
+		}
+		sel = v
+		switch v {
+		case accountUp:
+			p.Account++
+		case accountDown:
+			p.Account--
+		case indexUp:
+			p.Index++
+		case indexDown:
+			p.Index--
+		case pathDone:
+			return p, true
+		}
+	}
 }
 
 func (a *app) exportFlow() error {

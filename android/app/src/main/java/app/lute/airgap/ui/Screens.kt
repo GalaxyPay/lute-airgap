@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.lute.airgap.AUTO_LOCKS
 import app.lute.airgap.Account
@@ -140,8 +141,8 @@ fun AppRoot(app: App) {
                 is Screen.RestoreWords -> RestoreWords(app, s.type)
                 is Screen.RestoreConfirm -> RestoreConfirm(app, s.type, s.words, s.preview)
                 is Screen.AccountDetail -> AccountDetail(app, s.account)
-                is Screen.DeriveNumbers -> DeriveNumbers(app, s.parent, s.next)
-                is Screen.DeriveConfirm -> DeriveConfirm(app, s.parent, s.account, s.index, s.preview)
+                is Screen.DeriveNumbers -> DeriveNumbers(app, s)
+                is Screen.DeriveConfirm -> DeriveConfirm(app, s)
                 is Screen.Rename -> NameEntry(app, "Rename", s.account.name) { app.rename(s.account, it) }
                 is Screen.Delete -> DeleteAccount(app, s.account)
                 is Screen.PhrasePassphrase -> PhrasePassphrase(app, s.account)
@@ -183,7 +184,7 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.RestoreConfirm -> { a -> a.go(Screen.RestoreWords(s.type)) }
     is Screen.Rename -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.DeriveNumbers -> { a -> a.go(Screen.AccountDetail(s.parent)) }
-    is Screen.DeriveConfirm -> { a -> a.go(Screen.DeriveNumbers(s.parent, s.account)) }
+    is Screen.DeriveConfirm -> { a -> a.go(Screen.DeriveNumbers(s.parent, s.next, s.account, s.index)) }
     is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.PhrasePassphrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Phrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
@@ -470,9 +471,9 @@ private fun AccountCard(a: Account, onClick: () -> Unit) {
     val brand = LocalBrand.current
     val pq = a.type == "falcon25"
     val badge = when {
-        pq -> "Post-quantum"
-        a.hd -> "Ed25519 HD"
-        else -> "Ed25519"
+        pq -> "Falcon25"
+        a.hd -> "HD"
+        else -> "Algo25"
     }
     Column(
         Modifier
@@ -629,13 +630,13 @@ private fun LuteBanner(version: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ChooseType(app: App, restoring: Boolean) = Page(if (restoring) "Restore an account" else "New account", { app.go(Screen.Home) }) {
     Text(
-        if (restoring) "Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon-1024 and as classic Ed25519, so pick the one you used when the account was created."
+        if (restoring) "Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon25 and as Algo25, so pick the one you used when the account was created."
         else "What kind of key should protect this account?",
     )
     listOf(
-        Triple("falcon25", "Falcon-1024 (post-quantum)", "Designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger. 25 words."),
-        Triple("algo25", "Ed25519 (classic)", "The standard Algorand account. Smallest fees, but not quantum-resistant. 25 words."),
-        Triple("xhd", "Ed25519 (HD, 24 words)", "Like classic Ed25519, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."),
+        Triple("falcon25", "Falcon25", "A Falcon-1024 key, designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger. 25 words."),
+        Triple("algo25", "Algo25", "The standard Algorand account, an Ed25519 key. Smallest fees, but not quantum-resistant. 25 words."),
+        Triple("xhd", "HD", "Like Algo25, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."),
     ).forEach { (type, label, hint) ->
         Card(Modifier.fillMaxWidth().clickable { if (restoring) app.go(Screen.RestoreWords(type)) else app.newKey(type) }) {
             Column(Modifier.padding(12.dp)) {
@@ -884,68 +885,61 @@ private fun DeleteAccount(app: App, account: Account) {
  * would make next; any can be typed, to reach an account made elsewhere.
  */
 @Composable
-private fun DeriveNumbers(app: App, parent: Account, next: Int) {
-    var account by remember(parent, next) { mutableStateOf(next.toString()) }
-    var index by remember(parent, next) { mutableStateOf("0") }
-    var editingIndex by remember(parent, next) { mutableStateOf(false) }
-    val max = 2147483647L
-    fun valid(v: String) = v.isNotEmpty() && v.length <= 10 && (v.toLongOrNull() ?: -1) in 0..max
-    KeyboardPage(
-        "Add an account", onBack = { app.go(Screen.AccountDetail(parent)) },
-        keyboard = {
-            InAppKeyboard(
-                onChar = { c ->
-                    if (c.isDigit()) {
-                        if (editingIndex) { if (index.length < 10) index = (index + c).trimStart('0').ifEmpty { "0" } }
-                        else if (account.length < 10) account = (account + c).trimStart('0').ifEmpty { "0" }
-                    }
-                },
-                onBackspace = { if (editingIndex) index = index.dropLast(1) else account = account.dropLast(1) },
-                onDone = {
-                    when {
-                        !editingIndex && valid(account) -> editingIndex = true
-                        editingIndex && valid(account) && valid(index) -> app.derivePreview(parent, account.toInt(), index.toInt())
-                    }
-                },
-                onTiming = { app.backend.addTiming(it) },
-                digitsOnly = true,
-                doneLabel = if (editingIndex) "Continue" else "Next",
-            )
-        },
+private fun DeriveNumbers(app: App, s: Screen.DeriveNumbers) {
+    var account by remember(s) { mutableStateOf(s.account) }
+    var index by remember(s) { mutableStateOf(s.index) }
+    Page(
+        "Add an account", { app.go(Screen.AccountDetail(s.parent)) },
+        PageAction("Continue") { app.derivePreview(s.parent, account, index, s.next) },
     ) {
-        Text("Another account of the phrase of \"${parent.name}\". It needs no new words: that phrase restores it too.")
-        Text("Accounts are numbered from 0. The next one not on this phone is $next, the one Lute's Add account would make next.")
+        Text("Another account of the phrase of \"${s.parent.name}\". It needs no new words: that phrase restores it too.")
         Text(
-            "Account number: $account",
+            "m/44'/283'/$account'/0/$index",
             fontFamily = Mono,
-            color = if (!editingIndex) MaterialTheme.colorScheme.primary else Color.Unspecified,
-            modifier = Modifier.clickable { editingIndex = false }.testTag("derive-account"),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.testTag("derive-path"),
         )
+        PathStepper("Account", account, "derive-account") { account = it }
+        PathStepper("Index", index, "derive-index") { index = it }
         Text(
-            "Address index: $index",
-            fontFamily = Mono,
-            color = if (editingIndex) MaterialTheme.colorScheme.primary else Color.Unspecified,
-            modifier = Modifier.clickable { editingIndex = true }.testTag("derive-index"),
+            "Account ${s.next} is the next one not on this phone, the one Lute's Add account would make next. Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.",
+            style = MaterialTheme.typography.bodySmall,
         )
-        Text("Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.", style = MaterialTheme.typography.bodySmall)
-        if (!valid(account) || !valid(index)) {
-            Text("Numbers go from 0 to $max.", color = WarningRed, style = MaterialTheme.typography.bodySmall)
-        }
+    }
+}
+
+/** One number of an HD path, moved one at a time: it stays from 0 to 2^31 - 1. */
+@Composable
+private fun PathStepper(label: String, value: Int, tag: String, onChange: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, Modifier.weight(1f))
+        OutlinedButton(
+            onClick = { onChange(value - 1) },
+            enabled = value > 0,
+            modifier = Modifier.width(64.dp).height(48.dp).testTag("$tag-down"),
+        ) { Text("-1") }
+        Text("$value", fontFamily = Mono, modifier = Modifier.width(56.dp), textAlign = TextAlign.Center)
+        OutlinedButton(
+            onClick = { onChange(value + 1) },
+            enabled = value < Int.MAX_VALUE,
+            modifier = Modifier.width(64.dp).height(48.dp).testTag("$tag-up"),
+        ) { Text("+1") }
     }
 }
 
 @Composable
-private fun DeriveConfirm(app: App, parent: Account, account: Int, index: Int, preview: Account) {
+private fun DeriveConfirm(app: App, s: Screen.DeriveConfirm) {
     var naming by remember { mutableStateOf(false) }
     if (naming) {
-        NameEntry(app, "Name the account", "") { app.addDerived(parent, account, index, it) }
+        NameEntry(app, "Name the account", "") { app.addDerived(s.parent, s.account, s.index, it) }
         return
     }
-    Page("Add this account?", { app.go(Screen.DeriveNumbers(parent, account)) }, PageAction("Yes, save it") { naming = true }) {
-        Text("Type: ${preview.typeLabel}")
-        Text("Path: ${preview.path}", fontFamily = Mono)
-        Text(preview.addr, fontFamily = Mono)
-        Text("From the phrase of \"${parent.name}\".")
+    Page("Add this account?", { app.go(Screen.DeriveNumbers(s.parent, s.next, s.account, s.index)) }, PageAction("Yes, save it") { naming = true }) {
+        Text("Type: ${s.preview.typeLabel}")
+        Text("Path: ${s.preview.path}", fontFamily = Mono)
+        Text(s.preview.addr, fontFamily = Mono)
+        Text("From the phrase of \"${s.parent.name}\".")
     }
 }
 

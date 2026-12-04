@@ -89,12 +89,12 @@ private class FakeBackend : Backend {
     override fun derivePreview(addr: String, account: Int, index: Int): Account {
         live()
         if (account == 0 && index == 0) throw Exception("that account is already on this device, named \"HD\"")
-        return Account("CHILD", "xhd", "Ed25519 (HD, 24 words)", "", "m/44'/283'/$account'/0/$index")
+        return Account("CHILD", "xhd", "HD", "", "m/44'/283'/$account'/0/$index")
     }
     override fun addDerived(addr: String, account: Int, index: Int, name: String): Account {
         live()
         derived += account to index
-        return Account("CHILD", "xhd", "Ed25519 (HD, 24 words)", name.ifEmpty { "Account 2" }, "m/44'/283'/$account'/0/$index")
+        return Account("CHILD", "xhd", "HD", name.ifEmpty { "Account 2" }, "m/44'/283'/$account'/0/$index")
     }
     override fun review(request: ByteArray): Review { live(); reviewed += request.decodeToString(); return nextReview }
     override fun discard(reviewId: String) { discarded += reviewId }
@@ -324,7 +324,7 @@ class AppTest {
 
     @Test fun anotherAccountOfAnHDPhrase() {
         unlocked()
-        val parent = Account("PARENT", "xhd", "Ed25519 (HD, 24 words)", "HD", "m/44'/283'/0'/0/0")
+        val parent = Account("PARENT", "xhd", "HD", "HD", "m/44'/283'/0'/0/0")
         app.startDerive(parent)
         settle()
         assertEquals(Screen.DeriveNumbers(parent, 1), app.screen)

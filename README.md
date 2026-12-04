@@ -86,7 +86,9 @@ Inside `signer/internal/`:
 | --------------------------- | --------- | --------------- |
 | Falcon-1024 (deterministic) | Falcon25  | 25 words        |
 | Ed25519                     | Algo25    | 25 words        |
-| Ed25519, HD (xHD, ARC-52)   | HD wallet | 24 words, BIP39 |
+| Ed25519, HD (xHD, ARC-52)   | HD        | 24 words, BIP39 |
+
+The stick and the phone name each type as Lute does.
 
 For Falcon-1024 and Ed25519 keys, the signer uses the official
 [Algorand Go SDK](https://github.com/algorand/go-algorand-sdk), which links
