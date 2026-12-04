@@ -13,7 +13,7 @@ import java.io.IOException
 /*
  * Self-update from a USB stick, in both tiers.
  *
- * The update is lute-airgap-android-<version>.tar: the APK and its minisign
+ * The update is lute-airgap-android-update-<version>.tar: the APK and its minisign
  * signature, checked by the Go core (CheckUpdate) against the release keys
  * built in. Android then also requires the same APK signing key and a
  * higher version code.

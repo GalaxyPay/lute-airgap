@@ -25,10 +25,10 @@ Label the two sticks. Mixing them up is harmless, but confusing.
 
 On your everyday computer:
 
-1. Download `lute-airgap.img` from the
+1. Download `lute-airgap-stick-<version>.img` from the
    [releases page](https://github.com/GalaxyPay/lute-airgap/releases).
 2. Download and open [balenaEtcher](https://etcher.balena.io/).
-3. Choose **Flash from file** and pick `lute-airgap.img`.
+3. Choose **Flash from file** and pick `lute-airgap-stick-<version>.img`.
 4. Choose **Select target** and pick the key stick. Check the name and size:
    the stick you pick is erased.
 5. Choose **Flash** and wait until it says it is done.
@@ -46,12 +46,12 @@ signature proves the image is the one the project published, not one
 changed on the way or on your computer.
 
 1. Install [minisign](https://jedisct1.github.io/minisign/).
-2. Download `lute-airgap.img.minisig` next to the image, and the public key
+2. Download `lute-airgap-stick-<version>.img.minisig` next to the image, and the public key
    [lute-airgap.pub](https://github.com/GalaxyPay/lute-airgap/blob/main/release/lute-airgap.pub).
-3. Run `minisign -Vm lute-airgap.img -p lute-airgap.pub`.
+3. Run `minisign -Vm lute-airgap-stick-<version>.img -p lute-airgap.pub`.
 
 It must say **Signature and comment signature verified**, followed by
-`lute-airgap-image` and the version you meant to download. Anything else:
+`lute-airgap-stick` and the version you meant to download. Anything else:
 do not use the file.
 
 Your everyday computer could in principle lie about the result, so if you

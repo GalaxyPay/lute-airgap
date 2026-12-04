@@ -411,7 +411,9 @@ applied at every resume of the app, so anything lifted comes back:
 
 "Release this phone" undoes all of it and gives up device ownership. It
 takes the passphrase, but neither open keys nor a passing airgap check, so
-a lockdown that goes wrong can always be undone.
+a lockdown that goes wrong can always be undone. It is on the Device
+screen, and, kept out of the way, on the help page behind the Unlock
+screen's **?**, which explains the lockdown.
 
 ### Updates and the first install
 
@@ -422,7 +424,7 @@ APK signing certificate's SHA-256, which the app shows on its Device
 page, with the published one
 ([release/lute-airgap-apk.sha256](../release/lute-airgap-apk.sha256)).
 
-Updates come on a USB stick, as `lute-airgap-android-<version>.tar`
+Updates come on a USB stick, as `lute-airgap-android-update-<version>.tar`
 ([file-format.md](file-format.md#update-packages)),
 and must pass two independent checks:
 

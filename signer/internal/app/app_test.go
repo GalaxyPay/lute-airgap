@@ -887,7 +887,7 @@ func writeUpdateTar(t *testing.T, root, version string, files map[string][]byte)
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	path := lutePath(root, "lute-airgap-update-"+version+".tar")
+	path := lutePath(root, "lute-airgap-stick-update-"+version+".tar")
 	os.WriteFile(path, buf.Bytes(), 0o644)
 	return path
 }
@@ -899,7 +899,7 @@ func writeUpdate(t *testing.T, root string, sk release.SecretKey, version string
 	if err != nil {
 		t.Fatal(err)
 	}
-	efi := "lute-airgap-update-" + version + ".efi"
+	efi := "lute-airgap-stick-update-" + version + ".efi"
 	return writeUpdateTar(t, root, version, map[string][]byte{efi: content, efi + ".minisig": sig})
 }
 
@@ -916,8 +916,8 @@ func TestSignedUpdateInstallsAndRestarts(t *testing.T) {
 	// A newer file whose contents were changed after signing is ignored.
 	sig, _ := sk.Sign([]byte("version 9.1.0"), release.KindUpdate+" 9.1.0")
 	tampered := writeUpdateTar(t, root, "9.1.0", map[string][]byte{
-		"lute-airgap-update-9.1.0.efi":         []byte("version 9.1.0, changed"),
-		"lute-airgap-update-9.1.0.efi.minisig": sig,
+		"lute-airgap-stick-update-9.1.0.efi":         []byte("version 9.1.0, changed"),
+		"lute-airgap-stick-update-9.1.0.efi.minisig": sig,
 	})
 
 	term, _ := runOpts(t, root, []step{
@@ -960,8 +960,8 @@ func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
 
 	writeUpdate(t, root, theirs, "2.0.0", []byte("not ours"))
 	writeUpdate(t, root, ours, "0.9.0", []byte("older"))
-	writeUpdateTar(t, root, "3.0.0", map[string][]byte{"lute-airgap-update-3.0.0.efi": []byte("no signature")})
-	os.WriteFile(lutePath(root, "lute-airgap-update-4.0.0.tar"), []byte("not a tar"), 0o644)
+	writeUpdateTar(t, root, "3.0.0", map[string][]byte{"lute-airgap-stick-update-3.0.0.efi": []byte("no signature")})
+	os.WriteFile(lutePath(root, "lute-airgap-stick-update-4.0.0.tar"), []byte("not a tar"), 0o644)
 
 	term, _ := runOpts(t, root, []step{
 		{when: "Unlock", keys: typed(pass + enter)},
@@ -978,8 +978,8 @@ func TestUnsignedOrOldUpdatesAreRefused(t *testing.T) {
 	for _, want := range []string{
 		"not signed with a Lute Airgap release key",
 		"version 0.9.0, and this stick already runs 1.0.0",
-		"lute-airgap-update-3.0.0.tar: it is not a Lute Airgap update file",
-		"lute-airgap-update-4.0.0.tar: it is not a Lute Airgap update file",
+		"lute-airgap-stick-update-3.0.0.tar: it is not a Lute Airgap update file",
+		"lute-airgap-stick-update-4.0.0.tar: it is not a Lute Airgap update file",
 		"may have been changed on the computer it came from",
 	} {
 		if !strings.Contains(shown, want) {

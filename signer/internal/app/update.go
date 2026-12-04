@@ -17,15 +17,15 @@ import (
 )
 
 // An update is one file, as published on the releases page
-// (lute-airgap-update-<version>.tar): a tar holding the new system file
-// (lute-airgap-update-<version>.efi) and its minisign signature (the same
+// (lute-airgap-stick-update-<version>.tar): a tar holding the new system file
+// (lute-airgap-stick-update-<version>.efi) and its minisign signature (the same
 // name plus .minisig). The file comes from the online computer, so nothing
 // about it is trusted until the signature, made with a release key built
 // into this version, has been checked against the bytes held in memory.
 // Those same bytes are what is written: the file is never read twice.
 
 const (
-	updatePrefix = "lute-airgap-update"
+	updatePrefix = "lute-airgap-stick-update"
 	updateSuffix = ".tar"
 	// tarSlack is room for the tar's headers and padding and the signature,
 	// beyond the system file itself.

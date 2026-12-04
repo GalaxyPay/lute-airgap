@@ -6,7 +6,7 @@
 // check an update before installing it.
 //
 // The trusted comment of every release signature names what was signed:
-// "lute-airgap-image 0.4.0" for the stick image, "lute-airgap-update 0.4.0"
+// "lute-airgap-stick 0.4.0" for the stick image, "lute-airgap-stick-update 0.4.0"
 // for the system file an update installs, and "lute-airgap-android 0.4.0"
 // for the Android app. It is covered by the signature, so none can be
 // passed off as another, or as another version.
@@ -27,9 +27,9 @@ import (
 
 const (
 	// KindImage is the stick image, written to a new stick.
-	KindImage = "lute-airgap-image"
+	KindImage = "lute-airgap-stick"
 	// KindUpdate is the system file that an update installs on a stick.
-	KindUpdate = "lute-airgap-update"
+	KindUpdate = "lute-airgap-stick-update"
 	// KindAndroid is the Android app, as its self-update installs it.
 	KindAndroid = "lute-airgap-android"
 )

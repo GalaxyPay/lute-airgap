@@ -36,12 +36,19 @@ sealed interface Screen {
     data object Settings : Screen
     data object ChangePassphrase : Screen
     data object Status : Screen
-    /** Reached from Unlock too, so it works with the keys locked. */
+    /**
+     * Reached from LockHelp too, so it works with the keys locked: a
+     * lockdown that keeps them locked must not trap the phone.
+     */
     data object Release : Screen { override val needsKeys = false }
+    /** Why the phone is locked down; reached from Unlock's help icon. */
+    data object LockHelp : Screen { override val needsKeys = false }
     // Updating uses no keys, and the picker takes the app to the
     // background, which locks them.
     data object Update : Screen { override val needsKeys = false }
     class UpdateReady(val update: UpdateInfo) : Screen { override val needsKeys = false }
+    /** Handed to Android; the new version replaces the app when it is done. */
+    data class Installing(val version: String) : Screen { override val needsKeys = false }
 }
 
 /**
@@ -276,15 +283,19 @@ class App(
     fun noUpdateChosen() = device.endReadingStick()
 
     /**
-     * Installs a checked update. The app closes when the new version
-     * replaces it, and opens again.
+     * Installs a checked update, once: the app then waits on Installing,
+     * with nothing to tap, until the new version replaces it and opens
+     * again, or Android says the install failed (installFailed).
      */
-    fun installUpdate(update: UpdateInfo) = run("Installing version ${update.version}", { device.install(update.apk) }) {
-        message = if (device.owner) {
-            "Installing version ${update.version}. Lute Airgap restarts when it is done, locked; your keys stay."
-        } else {
-            "Confirm the install when Android asks. Lute Airgap restarts when it is done, locked; your keys stay."
-        }
+    fun installUpdate(update: UpdateInfo) {
+        if (screen !is Screen.UpdateReady) return
+        run("Starting the install", { device.install(update.apk) }) { screen = Screen.Installing(update.version) }
+    }
+
+    /** Android's answer to an install that did not happen. */
+    fun installFailed(text: String) {
+        if (screen is Screen.Installing) backToStatus()
+        message = text
     }
 
     /** Back from Release or Update: to Status if the keys are open, else Unlock. */

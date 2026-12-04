@@ -162,8 +162,8 @@ and passphrase.
 
 1. From the [releases page](https://github.com/GalaxyPay/lute-airgap/releases),
    download the update for the new version:
-   `lute-airgap-update-<version>.tar`. It is the only file whose name has
-   `update` in it.
+   `lute-airgap-stick-update-<version>.tar`. Take the one with `stick` in
+   its name: the phone's update ends in the same way.
 2. Save it into the `lute-airgap` folder on the transfer stick as it is. Do
    not open or unpack it.
 3. On the offline computer, choose **Device**, then **Update Lute Airgap**.

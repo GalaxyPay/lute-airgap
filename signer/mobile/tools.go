@@ -123,7 +123,7 @@ type Update struct {
 	Apk     []byte
 }
 
-// CheckUpdate checks an update package (lute-airgap-android-<version>.tar)
+// CheckUpdate checks an update package (lute-airgap-android-update-<version>.tar)
 // against the release keys built into this app, and that it is newer than
 // this one. IsTampered tells an error that may mean tampering from a
 // mistake.

@@ -4,8 +4,8 @@
 # be inside the repository. Examples, from the repository root:
 #
 #   signer/release-tool.sh keygen -public release/lute-airgap.pub -secret ../lute-airgap-release.key
-#   signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY -kind lute-airgap-image -version 0.4.0 os/output/lute-airgap.img
-#   signer/release-tool.sh verify -public release/lute-airgap.pub -kind lute-airgap-image os/output/lute-airgap.img
+#   signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY -kind lute-airgap-stick -version 0.4.0 os/output/lute-airgap-stick-0.4.0.img
+#   signer/release-tool.sh verify -public release/lute-airgap.pub -kind lute-airgap-stick os/output/lute-airgap-stick-0.4.0.img
 #
 # The secret key is passed through only as $LUTE_AIRGAP_SIGNING_KEY or a
 # file path; keygen's -secret path may be outside the repository, in which

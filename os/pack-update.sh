@@ -3,7 +3,7 @@
 # side by side) into the one update file that is published and that the
 # device reads as it is (signer/internal/app/update.go):
 #
-#   os/pack-update.sh os/output/lute-airgap-update-0.9.0.efi os/output/lute-airgap-update-0.9.0.tar
+#   os/pack-update.sh os/output/lute-airgap-stick-update-0.9.0.efi os/output/lute-airgap-stick-update-0.9.0.tar
 #
 # The tar holds just those two files, with fixed owners and times so the
 # same inputs always give the same bytes.

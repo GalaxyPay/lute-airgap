@@ -206,10 +206,10 @@ the device on a USB stick: the transfer stick for the stick, any stick
 for the phone. The device reads it whole into memory and does not unpack
 it on the stick.
 
-| File                          | For       | Payload                       | Signed as                 |
-| ----------------------------- | --------- | ----------------------------- | ------------------------- |
-| `lute-airgap-update-<v>.tar`  | the stick | `lute-airgap-update-<v>.efi`  | `lute-airgap-update <v>`  |
-| `lute-airgap-android-<v>.tar` | the phone | `lute-airgap-android-<v>.apk` | `lute-airgap-android <v>` |
+| File                                 | For       | Payload                            | Signed as                      |
+| ------------------------------------ | --------- | ---------------------------------- | ------------------------------ |
+| `lute-airgap-stick-update-<v>.tar`   | the stick | `lute-airgap-stick-update-<v>.efi` | `lute-airgap-stick-update <v>` |
+| `lute-airgap-android-update-<v>.tar` | the phone | `lute-airgap-android-<v>.apk`      | `lute-airgap-android <v>`      |
 
 **Container.** A POSIX ustar archive with fixed owner (0), group (0), mode
 (0644) and time (0), so the same inputs always give the same bytes. It is

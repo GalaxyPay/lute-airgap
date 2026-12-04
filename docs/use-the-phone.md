@@ -144,7 +144,7 @@ passphrase.
 
 1. On your everyday computer, from the
    [releases page](https://github.com/GalaxyPay/lute-airgap/releases),
-   download `lute-airgap-android-<version>.tar` and copy it to a USB
+   download `lute-airgap-android-update-<version>.tar` and copy it to a USB
    stick as it is. Do not open or unpack it.
 2. On the phone, open **Device** and tap **Update from a USB stick**.
 3. Tap **Choose the update file** first, and only then plug the stick
@@ -169,8 +169,10 @@ keys on the phone.
 ## Releasing a locked-down phone
 
 To give the phone back its normal use, open **Device** and tap **Release
-this phone** (the Unlock screen offers it too), then type your
-passphrase. The lockdown is lifted: other apps, settings, Wi-Fi, USB
+this phone**, then type your passphrase. If the keys will not unlock,
+tap **?** at the top right of the Unlock screen instead: it explains the
+lockdown, and offers **Release this phone** at the bottom. Once your
+passphrase is accepted, the lockdown is lifted: other apps, settings, Wi-Fi, USB
 debugging and Android's lock screen work again, and Lute Airgap can be uninstalled like any app.
 Your keys stay on the phone until you uninstall it.
 
