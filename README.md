@@ -170,7 +170,10 @@ Write `os/output/lute-airgap.img` to a USB stick with
 
 Work happens on `dev`. CI does not run on pushes to `dev`, so run
 `./check.sh` locally before merging: it runs what release.yml checks before
-a release, and fails if `signer/VERSION` is already released. A pull request
+a release, the signer and docs site builds that CI runs on a pull request,
+and fails if `signer/VERSION` is already released. It warns when the npm
+package changed but its version is already out, which npm.yml would
+otherwise skip without failing. A pull request
 that touches only the npm package (`js/`) or documentation (`docs/`, any
 Markdown file) needs no new version and releases no image or app
 ([version-exempt.sh](.github/version-exempt.sh)). To release,

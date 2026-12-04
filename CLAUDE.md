@@ -101,7 +101,7 @@ package paths are relative to `signer/`.
 | `android/build.sh app-test`                     | slow         | Robolectric UI tests                    |
 | `android/build.sh app-dev`                      | slow         | dev APK (`app.lute.airgap.dev`)         |
 | `os/build.sh test`                              | **very slow** | image plus QEMU boot test              |
-| `./check.sh --quick` / `./check.sh`             | slow / very slow | what release.yml checks            |
+| `./check.sh --quick` / `./check.sh`             | slow / very slow | what CI and release.yml check      |
 
 **Ask before running `os/build.sh`** (any mode) or the full `./check.sh`:
 an image build takes many minutes, longer when the kernel config changes.

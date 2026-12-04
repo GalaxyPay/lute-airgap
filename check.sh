@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs, locally, the checks release.yml runs before it releases, so a merge
-# into main does not fail there. Cheapest first, so it fails fast.
+# Runs, locally, the checks release.yml runs before it releases, and those
+# ci.yml and docs.yml run on a pull request, so a merge into main does not
+# fail there. Cheapest first, so it fails fast.
 #
 #   ./check.sh          everything, ending with the image boot test (slow)
 #   ./check.sh --quick  everything but the image boot test
@@ -45,6 +46,21 @@ else
 	echo "v$v"
 fi
 
+step "npm package version"
+# npm.yml stages js/package.json's version only if it is new; it does not
+# fail on one already out, so a change to the package would not ship.
+if git diff --name-only origin/main...HEAD | grep -qE '^(js/|signer/internal/(interop|qrstream)/testdata/)'; then
+	jsv=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' js/package.json)
+	if git ls-remote --exit-code --tags origin "refs/tags/js-v$jsv" >/dev/null ||
+		curl -fsS -o /dev/null "https://registry.npmjs.org/@galaxypay%2flute-airgap/$jsv" 2>/dev/null; then
+		echo "check.sh: warning: @galaxypay/lute-airgap $jsv is already released; bump js/package.json for this change to reach npm." >&2
+	else
+		echo "js $jsv"
+	fi
+else
+	echo "no npm package changes"
+fi
+
 step "Building the Go container"
 docker build -q -t lute-airgap-go signer >/dev/null
 
@@ -62,8 +78,25 @@ bash signer/go.sh vet ./...
 step "Signer tests"
 bash signer/go.sh test ./...
 
+step "Signer build"
+bash signer/build.sh >/dev/null
+
 step "npm package: types, tests, build"
 bash js/test.sh
+
+step "Docs site build"
+# As docs.yml builds it; VitePress fails on a dead link. The full Node image
+# has git, for each page's "last updated" time, so the whole repository is
+# mounted. node_modules and the pnpm store live in volumes, apart from any
+# made on the host.
+MSYS_NO_PATHCONV=1 docker run --rm \
+	-v "$here:/repo" \
+	-v lute-airgap-docs-modules:/repo/docs/node_modules \
+	-v lute-airgap-pnpm-store:/pnpm-store \
+	-w /repo/docs -e CI=true \
+	-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+	node:24-bookworm \
+	sh -c 'corepack enable >/dev/null && pnpm install --frozen-lockfile --store-dir /pnpm-store >/dev/null && pnpm build >/dev/null 2>&1 || pnpm build'
 
 step "App tests"
 bash android/build.sh app-test
