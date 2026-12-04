@@ -152,7 +152,7 @@ jobs:
           path: |
             android/app/out/lute-airgap-android-${{ env.VERSION }}.apk
             android/app/out/lute-airgap-android-${{ env.VERSION }}.apk.minisig
-            android/app/out/lute-airgap-android-${{ env.VERSION }}.tar
+            android/app/out/lute-airgap-android-update-${{ env.VERSION }}.tar
 
   publish:
     needs: [version, image, android]
