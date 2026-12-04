@@ -105,7 +105,10 @@ export interface AccountsFile {
  * came over QR codes.
  *
  * - `too-big`: larger than MAX_FILE_BYTES.
- * - `unreadable`: not UTF-8 text, not JSON, or not a JSON object.
+ * - `too-big-for-qr`: a request too large to send as QR codes; a file
+ *   still works.
+ * - `unreadable`: not UTF-8 text, not JSON, or not a JSON object; or QR
+ *   codes that did not hold a file.
  * - `wrong-format`: another kind of file, such as an accounts file where a
  *   transaction file was expected.
  * - `unsupported-version`: a format version this package does not read.
@@ -114,7 +117,10 @@ export interface AccountsFile {
  *   already answered.
  * - `unsigned`: the request itself, not yet signed by the device.
  * - `missing-signature`: a transaction the device was asked to sign came
- *   back without a signature, as when it does not hold the key.
+ *   back without a signature, as when it does not hold the key, or with
+ *   another kind of signature than its key makes.
+ * - `not-a-transaction`: the keystore adapter was asked to sign bytes that
+ *   are not a transaction, which an airgapped key never signs.
  * - `mismatch`: what came back is not what was requested: a different
  *   number of transactions, or a signature over another transaction.
  * - `key-mismatch`: a Falcon account whose address is not its public key's.
@@ -123,6 +129,7 @@ export interface AccountsFile {
  */
 export type FormatErrorCode =
   | "too-big"
+  | "too-big-for-qr"
   | "unreadable"
   | "wrong-format"
   | "unsupported-version"
@@ -130,6 +137,7 @@ export type FormatErrorCode =
   | "wrong-request"
   | "unsigned"
   | "missing-signature"
+  | "not-a-transaction"
   | "mismatch"
   | "key-mismatch"
   | "nothing-to-sign"
@@ -141,7 +149,7 @@ export type FormatErrorCode =
  */
 export class FormatError extends Error {
   readonly code: FormatErrorCode;
-  constructor(message: string, code: FormatErrorCode = "malformed") {
+  constructor(message: string, code: FormatErrorCode) {
     super(message);
     this.name = "FormatError";
     this.code = code;

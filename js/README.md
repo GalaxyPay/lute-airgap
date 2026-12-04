@@ -61,7 +61,11 @@ A `FormatError`'s message is written for the user and speaks of files. Its
 transfer over QR codes: `wrong-request` (a signed file for another request,
 such as one already sent), `unsigned` (the request itself, not yet signed),
 `missing-signature`, `mismatch`, `wrong-format`, `unreadable` and others; see
-`FormatErrorCode`.
+`FormatErrorCode`. The QR codes and the keystore adapter throw it too, for
+what a user can run into: `too-big-for-qr` (send a file instead),
+`unreadable` (scanned codes that hold no file), `missing-signature` and
+`not-a-transaction` (a key asked to sign something else). A plain `Error`
+means the calling code is wrong.
 
 ```ts
 try {

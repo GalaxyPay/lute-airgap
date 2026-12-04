@@ -214,7 +214,7 @@ describe("airgap keys in the keystore", () => {
     const { keystore, present, ids } = await setup();
     await expect(
       keystore.sign(ids[1]!, new TextEncoder().encode("hello"))
-    ).rejects.toThrow(/signs only transactions/);
+    ).rejects.toMatchObject({ code: "not-a-transaction" });
     const g = [pay(edAddr, 1)];
     const batch = new AirgapBatch(g, [edAddr]);
     await expect(

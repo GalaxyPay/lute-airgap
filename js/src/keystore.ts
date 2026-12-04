@@ -297,8 +297,9 @@ function signatureOf(blob: Uint8Array, keyType: AirgapKeyType): Uint8Array {
   const stxn = decodeSignedTransaction(blob);
   const sig = keyType === "falcon25" ? stxn.pqsig?.sig : stxn.sig;
   if (!sig)
-    throw new Error(
-      `The airgapped device returned no ${keyType === "falcon25" ? "Falcon" : "ed25519"} signature`
+    throw new FormatError(
+      `The airgapped device returned no ${keyType === "falcon25" ? "Falcon" : "ed25519"} signature`,
+      "missing-signature"
     );
   return sig;
 }
@@ -320,15 +321,17 @@ async function signWithDevice(
   if (!batch) {
     // A request of its own, for one transaction.
     if (!startsWith(data, TX))
-      throw new Error(
-        "An airgapped key signs only transactions: pass the bytes to sign of one"
+      throw new FormatError(
+        "An airgapped key signs only transactions: pass the bytes to sign of one",
+        "not-a-transaction"
       );
     let txn: Transaction;
     try {
       txn = decodeUnsignedTransaction(data.subarray(TX.length));
     } catch {
-      throw new Error(
-        "An airgapped key signs only transactions: pass the bytes to sign of one"
+      throw new FormatError(
+        "An airgapped key signs only transactions: pass the bytes to sign of one",
+        "not-a-transaction"
       );
     }
     batch = new AirgapBatch([txn], [address]);
@@ -337,7 +340,10 @@ async function signWithDevice(
   const blobs = await batch.run(present, opts.signal, requestOptions);
   const blob = blobs[i];
   if (!blob)
-    throw new Error("The airgapped device left a transaction unsigned");
+    throw new FormatError(
+      "The airgapped device left a transaction unsigned",
+      "missing-signature"
+    );
   return signatureOf(blob, keyType);
 }
 
