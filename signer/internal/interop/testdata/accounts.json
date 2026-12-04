@@ -12,6 +12,13 @@
       "addr": "PG2VMLUP4ZKPSQDYWEJORKMLU6IB7BJ242K35V7A4OIQXLIESZSCUKNU44",
       "type": "algo25",
       "name": "Interop algo25"
+    },
+    {
+      "addr": "SHLCH2A66CEXNLPMRDBLDDPKK6XXYA5KVDD3PJ4OOM2OTVNNM5T6KWYM6E",
+      "type": "xhd",
+      "name": "Interop xhd",
+      "account": 1,
+      "index": 2
     }
   ]
 }

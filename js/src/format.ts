@@ -35,7 +35,12 @@ export const ACCOUNTS_FILE = "accounts.json";
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_TXNS = 256;
 
-export type AirgapKeyType = "falcon25" | "algo25";
+/**
+ * falcon25 and algo25 keys come from 25-word Algorand phrases; xhd keys are
+ * Ed25519 keys derived along m/44'/283'/account'/0/index from a 24-word
+ * BIP-39 phrase, as HD wallets such as Lute and Pera derive them (ARC-52).
+ */
+export type AirgapKeyType = "falcon25" | "algo25" | "xhd";
 
 /**
  * What the online wallet says about an asset. The signer cannot check any of
@@ -83,6 +88,9 @@ export interface AirgapAccount {
   name?: string;
   /** Base64 Falcon-1024 public key; present for falcon25. */
   falconPk?: string;
+  /** Where an xhd account lies under its phrase: m/44'/283'/account'/0/index. Present for xhd. */
+  account?: number;
+  index?: number;
 }
 
 export interface AccountsFile {
@@ -393,7 +401,7 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
     if (!isObject(raw)) throw new FormatError(`Account ${n} is malformed`);
     if (typeof raw.addr !== "string" || !isValidAddress(raw.addr))
       throw new FormatError(`Account ${n} has an invalid address`);
-    if (raw.type !== "falcon25" && raw.type !== "algo25")
+    if (raw.type !== "falcon25" && raw.type !== "algo25" && raw.type !== "xhd")
       throw new FormatError(`Account ${n} has an unknown key type`);
     const acct: AirgapAccount = { addr: raw.addr, type: raw.type };
     const name = optionalString(raw.name, "account name", 64);
@@ -412,9 +420,20 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
         );
       acct.falconPk = raw.falconPk as string;
     }
+    if (raw.type === "xhd") {
+      acct.account = pathLevel(raw.account, `Account ${n} account number`);
+      acct.index = pathLevel(raw.index, `Account ${n} index`);
+    }
     return acct;
   });
   return { format: ACCOUNTS_FORMAT, v: FORMAT_VERSION, accounts };
+}
+
+/** A non-hardened BIP-44 level: an integer from 0 to 2^31 - 1. */
+function pathLevel(v: unknown, what: string): number {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v >= 2 ** 31)
+    throw new FormatError(`${what} is missing or invalid`);
+  return v;
 }
 
 export function sameBytes(a: Uint8Array, b: Uint8Array) {

@@ -66,18 +66,26 @@ func TestSignsARequestWrittenByLute(t *testing.T) {
 	byAddr := map[string]*keys.Key{}
 	own := map[string]string{}
 	var accounts []format.Account
-	for _, kt := range []keys.Type{keys.Falcon25, keys.Algo25} {
-		k, err := keys.Derive(kt, seed)
+	// The xhd account signs nothing in the request; it is here for the
+	// accounts file.
+	for _, c := range []struct {
+		kt keys.Type
+		p  keys.Path
+	}{{keys.Falcon25, keys.Path{}}, {keys.Algo25, keys.Path{}}, {keys.XHD, keys.Path{Account: 1, Index: 2}}} {
+		k, err := keys.Derive(c.kt, seed, c.p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer k.Dispose()
 		byAddr[k.Addr] = k
-		name := "Interop " + string(kt)
+		name := "Interop " + string(c.kt)
 		own[k.Addr] = name
-		acct := format.Account{Addr: k.Addr, Type: string(kt), Name: name}
+		acct := format.Account{Addr: k.Addr, Type: string(c.kt), Name: name}
 		if k.FalconPK != nil {
 			acct.FalconPK = base64.StdEncoding.EncodeToString(k.FalconPK)
+		}
+		if c.kt == keys.XHD {
+			acct.Account, acct.Index = &c.p.Account, &c.p.Index
 		}
 		accounts = append(accounts, acct)
 	}

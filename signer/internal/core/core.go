@@ -21,6 +21,21 @@ import (
 	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
 )
 
+// Accounts is the accounts file's entries for every key in ks: public data
+// only.
+func Accounts(ks *keystore.Keystore) []format.Account {
+	var out []format.Account
+	for _, k := range ks.List() {
+		a := format.Account{Addr: k.Addr, Type: string(k.Type), Name: k.Name, FalconPK: k.FalconPK}
+		if k.Path != nil {
+			account, index := k.Path.Account, k.Path.Index
+			a.Account, a.Index = &account, &index
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // Flagged counts the warnings a review raised, of either severity, for the
 // request as a whole and for each transaction.
 func Flagged(rv review.File) int {
@@ -80,7 +95,7 @@ func Sign(ks *keystore.Keystore, req *format.Request, rv review.File) ([][]byte,
 			if err != nil {
 				return nil, err
 			}
-			key, err = keys.Derive(meta.Type, seed)
+			key, err = keys.Derive(meta.Type, seed, meta.KeyPath())
 			wipe(seed)
 			if err != nil {
 				return nil, err

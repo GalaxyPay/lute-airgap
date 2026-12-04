@@ -34,7 +34,7 @@ is the
 - **Signing without reading.** The offline screen is your one honest view
   of a transaction. If you sign without reading it, the protection is
   gone.
-- **Someone who gets your recovery phrase.** The 25 words on paper are the
+- **Someone who gets your recovery phrase.** The words on paper are the
   account. Anyone who reads or photographs them can take the funds, with
   no device and no passphrase.
 - **Someone who tampers with your offline device** and hands it back to

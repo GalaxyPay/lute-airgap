@@ -6,13 +6,17 @@ import org.json.JSONObject
 // What the Go core returns, parsed from its JSON (signer/mobile). The core
 // has already made every text safe to show; the UI lays it out.
 
-data class Account(val addr: String, val type: String, val typeLabel: String, val name: String) {
+/** [path] is where an "xhd" account lies under its phrase; empty for other types. */
+data class Account(val addr: String, val type: String, val typeLabel: String, val name: String, val path: String = "") {
+    val hd: Boolean get() = type == "xhd"
+
     companion object {
         fun parse(o: JSONObject) = Account(
             addr = o.getString("addr"),
             type = o.getString("type"),
             typeLabel = o.optString("typeLabel", o.getString("type")),
             name = o.optString("name", ""),
+            path = o.optString("path", ""),
         )
 
         fun list(json: String) = JSONArray(json).objects().map(::parse)

@@ -225,6 +225,10 @@ type Account struct {
 	Name string `json:"name,omitempty"`
 	// FalconPK is the base64 Falcon-1024 public key; present for falcon25.
 	FalconPK string `json:"falconPk,omitempty"`
+	// Account and Index place an xhd account under its phrase, as
+	// m/44'/283'/account'/0/index; present for xhd only.
+	Account *uint32 `json:"account,omitempty"`
+	Index   *uint32 `json:"index,omitempty"`
 }
 
 type accountsFile struct {

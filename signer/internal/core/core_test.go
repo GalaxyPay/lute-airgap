@@ -3,12 +3,24 @@ package core
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/ed25519"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/algorand/go-algorand-sdk/v2/crypto"
+	"github.com/algorand/go-algorand-sdk/v2/encoding/msgpack"
+	"github.com/algorand/go-algorand-sdk/v2/types"
+
+	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/release"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/testutil"
 )
 
 func tarOf(t *testing.T, files map[string][]byte) []byte {
@@ -125,5 +137,72 @@ func TestNeedsCare(t *testing.T) {
 	mild := review.File{Warnings: []review.Warning{caution("unknown network")}, Txns: []review.Txn{{Warnings: []review.Warning{caution("app call")}}}}
 	if NeedsCare(mild) || Flagged(mild) != 2 || Dangers(mild) != 0 {
 		t.Fatalf("cautions: needs care %v, flagged %d, dangers %d", NeedsCare(mild), Flagged(mild), Dangers(mild))
+	}
+}
+
+// An xHD account signs; a record whose path was changed on disk refuses to,
+// since the path then names another address.
+func TestSignXHDAndRefuseAMovedPath(t *testing.T) {
+	dir := t.TempDir()
+	ks, err := keystore.Create(dir, "correct horse", keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := bytes.Repeat([]byte{7}, keys.SeedBytes)
+	meta, err := ks.Add(keys.XHD, seed, keys.Path{Account: 2, Index: 3}, "HD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := testutil.Unsigned("xhd-test", []testutil.Item{{Txn: testutil.Pay(meta.Addr, testutil.RandomAddress(), 1), Signer: meta.Addr}}, nil)
+	req, err := format.ParseRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := review.Context{Own: map[string]string{meta.Addr: meta.Name}}
+	out, err := Sign(ks, req, review.Review(req, ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stx types.SignedTxn
+	if err := msgpack.Decode(out[0], &stx); err != nil {
+		t.Fatal(err)
+	}
+	pk, _ := types.DecodeAddress(meta.Addr)
+	if !ed25519.Verify(pk[:], crypto.TransactionBytesToSign(req.Items[0].Txn), stx.Sig[:]) {
+		t.Fatal("signature does not verify")
+	}
+
+	file := filepath.Join(dir, keystore.File)
+	b, _ := os.ReadFile(file)
+	moved := bytes.Replace(b, []byte(`"account": 2`), []byte(`"account": 4`), 1)
+	if bytes.Equal(moved, b) {
+		t.Fatal("no path in the keystore file")
+	}
+	os.WriteFile(file, moved, 0o600)
+	again, err := keystore.Open(dir, "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sign(again, req, review.Review(req, ctx)); err == nil || !strings.Contains(err.Error(), "does not match its address") {
+		t.Fatalf("signed with a moved path: %v", err)
+	}
+}
+
+func TestAccountsCarryPaths(t *testing.T) {
+	ks, err := keystore.Create(t.TempDir(), "correct horse", keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.Add(keys.Algo25, bytes.Repeat([]byte{1}, 32), keys.Path{}, "Classic")
+	ks.Add(keys.XHD, bytes.Repeat([]byte{1}, 32), keys.Path{}, "HD 0")
+	ks.Add(keys.XHD, bytes.Repeat([]byte{1}, 32), keys.Path{Account: 1, Index: 4}, "HD 1")
+	got := string(format.BuildAccounts(Accounts(ks)))
+	for _, want := range []string{`"type": "algo25"`, `"type": "xhd"`, `"account": 0,`, `"index": 0`, `"account": 1,`, `"index": 4`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("accounts file lacks %s:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, `"account"`) != 2 {
+		t.Fatalf("a classic account has a path:\n%s", got)
 	}
 }

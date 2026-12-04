@@ -83,6 +83,19 @@ private class FakeBackend : Backend {
     override fun discardNewKey() {}
     override fun restorePreview(type: String, words: List<String>): Account { live(); return Account("ADDR", type, type, "") }
     override fun restore(type: String, words: List<String>, name: String): Account { live(); return Account("ADDR", type, type, name) }
+    override fun phraseWords(type: String) = if (type == "xhd") 24 else 25
+    override fun nextAccount(addr: String): Int { live(); return 1 }
+    val derived = mutableListOf<Pair<Int, Int>>()
+    override fun derivePreview(addr: String, account: Int, index: Int): Account {
+        live()
+        if (account == 0 && index == 0) throw Exception("that account is already on this device, named \"HD\"")
+        return Account("CHILD", "xhd", "Ed25519 (HD, 24 words)", "", "m/44'/283'/$account'/0/$index")
+    }
+    override fun addDerived(addr: String, account: Int, index: Int, name: String): Account {
+        live()
+        derived += account to index
+        return Account("CHILD", "xhd", "Ed25519 (HD, 24 words)", name.ifEmpty { "Account 2" }, "m/44'/283'/$account'/0/$index")
+    }
     override fun review(request: ByteArray): Review { live(); reviewed += request.decodeToString(); return nextReview }
     override fun discard(reviewId: String) { discarded += reviewId }
     override fun sign(reviewId: String, facts: String): ByteArray { live(); return "signed".toByteArray() }
@@ -307,6 +320,27 @@ class AppTest {
         app.saveNewKey(key, listOf("word2", "word10", "word19"), "Savings")
         settle()
         assertEquals(Screen.Home, app.screen)
+    }
+
+    @Test fun anotherAccountOfAnHDPhrase() {
+        unlocked()
+        val parent = Account("PARENT", "xhd", "Ed25519 (HD, 24 words)", "HD", "m/44'/283'/0'/0/0")
+        app.startDerive(parent)
+        settle()
+        assertEquals(Screen.DeriveNumbers(parent, 1), app.screen)
+        app.derivePreview(parent, 0, 0)
+        settle()
+        assertEquals(Screen.DeriveNumbers(parent, 1), app.screen)
+        assertEquals("That account is already on this device, named \"HD\".", app.message)
+        app.derivePreview(parent, 1, 0)
+        settle()
+        val confirm = app.screen as Screen.DeriveConfirm
+        assertEquals("m/44'/283'/1'/0/0", confirm.preview.path)
+        app.addDerived(parent, 1, 0, "")
+        settle()
+        assertEquals(Screen.Home, app.screen)
+        assertEquals(listOf(1 to 0), backend.derived)
+        assertEquals("Account \"Account 2\" added. To use it in Lute, send your accounts to Lute.", app.message)
     }
 
     @Test fun aRefusedPassphraseClearsTheEntry() {

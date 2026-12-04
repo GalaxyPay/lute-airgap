@@ -10,7 +10,7 @@ keys on the stick, and you will type it at every start.
 
 - Use several unrelated words, such as four or five picked at random. Long
   and typeable beats short and clever.
-- Make it new. It is not your 25-word recovery phrase, and should not be a
+- Make it new. It is not your recovery phrase, and should not be a
   password you use anywhere else.
 - It protects you if the stick is lost or stolen.
 - It is **not** your backup. If you forget it, you recover each account from
@@ -22,10 +22,13 @@ Choose **Create a new account**.
 
 1. **Pick the kind of key.** _Falcon-1024_ is the post-quantum option.
    _Ed25519_ is the classic Algorand account with the lowest fees.
-2. **Write down the 25 words**, in order, with their numbers, and note the
-   kind of key next to them. This paper is the account. Anyone who reads it
-   can take the funds; if you lose both it and the stick, the funds are
-   gone.
+   _Ed25519 (HD, 24 words)_ is the same kind of account, made the way
+   Lute's and Pera's HD wallets make theirs: one phrase holds many
+   accounts.
+2. **Write down the words** (25, or 24 for HD), in order, with their
+   numbers, and note the kind of key next to them. This paper is the
+   account. Anyone who reads it can take the funds; if you lose both it
+   and the stick, the funds are gone.
    - Do not photograph it.
    - Do not type it into a phone or computer that goes online.
    - Keep it somewhere safe from fire, water and other people.
@@ -144,16 +147,24 @@ expected.
 ## Restoring an account
 
 If the key stick is lost, damaged or you forget the passphrase, make a new
-key stick, then choose **Restore an account** and type the 25 words. Pick
-the same kind of key the account was created with: the same words give a
-different address for each kind, and the screen shows the address so you
-can check. The same words also restore the account in the
+key stick, then choose **Restore an account** and type the 24 or 25 words.
+Pick the same kind of key the account was created with: the same words
+give a different address for each kind, and the screen shows the address
+so you can check. The same words also restore the account in the
 [phone app](use-the-phone.md#restoring-an-account).
 
+A 24-word phrase restores its first account. To add another account of the
+same phrase, choose the account under **Accounts**, then **Add an account
+from this phrase**. The stick offers the next account number. Type the
+account number and address index of the account you want, check the
+address, and save. Lute shows each HD account's path, such as
+`44'/283'/2'/0/5`: the account number is the third number (here 2) and the
+address index is the last (here 5).
+
 A recovery phrase also works in Lute itself (Add account, then _Falcon25
-account_ or _Algo25 account_, Import). Doing that puts the key on an online
-computer, which is exactly what Lute Airgap exists to avoid; treat it as a
-last resort.
+account_, _Algo25 account_ or an HD wallet, Import). Doing that puts the
+key on an online computer, which is exactly what Lute Airgap exists to
+avoid; treat it as a last resort.
 
 ## Updating
 

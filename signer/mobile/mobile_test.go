@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -65,7 +66,7 @@ func restore(t *testing.T, s *Signer, kt keys.Type) AccountJSON {
 	t.Helper()
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
-	mn, _ := keys.SeedToMnemonic(seed)
+	mn, _ := keys.SeedToMnemonic(kt, seed)
 	return decode[AccountJSON](t)(s.Restore(string(kt), mn, ""))
 }
 
@@ -165,7 +166,7 @@ func TestNewKey(t *testing.T) {
 		s.AddTiming(int64(i) * 1e6)
 	}
 	k := decode[NewKeyJSON](t)(s.NewKey("algo25"))
-	if len(k.Words) != MnemonicWords || len(k.Quiz) != 3 {
+	if len(k.Words) != PhraseWords("algo25") || len(k.Quiz) != 3 {
 		t.Fatalf("%d words, quiz %v", len(k.Words), k.Quiz)
 	}
 	// Writing the words down may take longer than the auto-lock.
@@ -217,7 +218,7 @@ func TestRestore(t *testing.T) {
 	s, _ := newTestSigner(t)
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
-	mn, _ := keys.SeedToMnemonic(seed)
+	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
 	preview := decode[AccountJSON](t)(s.RestorePreview("algo25", "  "+strings.ToUpper(mn)+" "))
 	got := decode[AccountJSON](t)(s.Restore("algo25", mn, ""))
 	if got.Addr != preview.Addr || got.Name != "Account 1" {
@@ -586,7 +587,7 @@ func TestRecoveryPhrase(t *testing.T) {
 	s, _ := newTestSigner(t)
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
-	mn, _ := keys.SeedToMnemonic(seed)
+	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
 	a := decode[AccountJSON](t)(s.Restore("falcon25", mn, ""))
 	if _, err := s.RecoveryPhrase(a.Addr, "wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
 		t.Fatalf("wrong passphrase: %v", err)
@@ -600,6 +601,78 @@ func TestRecoveryPhrase(t *testing.T) {
 	}
 	s.Lock()
 	if _, err := s.RecoveryPhrase(a.Addr, pass); !IsLocked(err) {
+		t.Fatalf("locked: %v", err)
+	}
+}
+
+func TestXHDAccounts(t *testing.T) {
+	s, _ := newTestSigner(t)
+	if PhraseWords("xhd") != 24 || PhraseWords("falcon25") != 25 || PhraseWords("other") != 0 {
+		t.Fatal("PhraseWords")
+	}
+	k := decode[NewKeyJSON](t)(s.NewKey("xhd"))
+	if len(k.Words) != 24 || len(k.Quiz) != 3 || k.Quiz[2] > 24 {
+		t.Fatalf("new xhd key: %d words, quiz %v", len(k.Words), k.Quiz)
+	}
+	s.DiscardNewKey()
+
+	// The library's published phrase; its account 1 index 0 is published too.
+	const phrase = "salon zoo engage submit smile frost later decide wing sight chaos renew lizard rely canal coral scene hobby scare step bus leaf tobacco slice"
+	first := decode[AccountJSON](t)(s.Restore("xhd", phrase, "HD"))
+	if first.Path != "m/44'/283'/0'/0/0" || first.Type != "xhd" {
+		t.Fatalf("restored %+v", first)
+	}
+	if n, err := s.NextAccount(first.Addr); err != nil || n != 1 {
+		t.Fatalf("next account %d (%v)", n, err)
+	}
+	pub, _ := hex.DecodeString("358d8c4382992849a764438e02b1c45c2ca4e86bbcfe10fd5b963f3610012bc9")
+	var want types.Address
+	copy(want[:], pub)
+	p := decode[AccountJSON](t)(s.DerivePreview(first.Addr, 1, 0))
+	if p.Addr != want.String() || p.Path != "m/44'/283'/1'/0/0" || p.Name != "" {
+		t.Fatalf("preview %+v, want %s", p, want)
+	}
+	got := decode[AccountJSON](t)(s.AddDerived(first.Addr, 1, 0, ""))
+	if got.Addr != want.String() || got.Name != "Account 2" {
+		t.Fatalf("added %+v", got)
+	}
+	var exists *ExistsError
+	if _, err := s.DerivePreview(first.Addr, 1, 0); !errors.As(err, &exists) || exists.Name != "Account 2" {
+		t.Fatalf("previewing a held account: %v", err)
+	}
+	if _, err := s.AddDerived(got.Addr, 1, 0, ""); !errors.As(err, &exists) {
+		t.Fatalf("adding a held account: %v", err)
+	}
+	if n, _ := s.NextAccount(got.Addr); n != 2 {
+		t.Fatalf("next account after 1: %d", n)
+	}
+	for _, bad := range [][2]int{{-1, 0}, {0, -1}, {1 << 31, 0}, {0, 1 << 31}} {
+		if _, err := s.DerivePreview(first.Addr, bad[0], bad[1]); err == nil {
+			t.Fatalf("numbers %v accepted", bad)
+		}
+	}
+	classic := restore(t, s, keys.Algo25)
+	if _, err := s.DerivePreview(classic.Addr, 1, 0); err == nil {
+		t.Fatal("derived from a classic account")
+	}
+	if _, err := s.NextAccount(classic.Addr); err == nil {
+		t.Fatal("next account of a classic account")
+	}
+
+	words := decode[[]string](t)(s.RecoveryPhrase(got.Addr, pass))
+	if strings.Join(words, " ") != phrase {
+		t.Fatalf("recovery phrase of the derived account: %v", words)
+	}
+	list := decode[[]AccountJSON](t)(s.Accounts())
+	if len(list) != 3 || list[1].Path != "m/44'/283'/1'/0/0" || list[2].Path != "" {
+		t.Fatalf("accounts %+v", list)
+	}
+	file, err := s.ExportAccounts()
+	if err != nil || !strings.Contains(string(file), `"account": 1,`) {
+		t.Fatalf("export: %s (%v)", file, err)
+	}
+	s.Lock()
+	if _, err := s.AddDerived(first.Addr, 3, 0, ""); !IsLocked(err) {
 		t.Fatalf("locked: %v", err)
 	}
 }

@@ -2,6 +2,8 @@
 // partition.
 //
 // A random master key encrypts each account's 32-byte seed with AES-256-GCM.
+// Each xHD account is a record of its own holding the phrase's entropy and
+// its path; the address, which the entropy and path determine, names it.
 // The master key is itself wrapped under a key derived from the passphrase
 // with Argon2id, so changing the passphrase rewrites one small blob and never
 // touches the records.
@@ -11,6 +13,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -56,6 +59,20 @@ type Meta struct {
 	Name string    `json:"name"`
 	// FalconPK is base64, kept so exports need no key generation.
 	FalconPK string `json:"falconPk,omitempty"`
+	// Path is where an xHD account lies under its phrase; nil for other
+	// types. Signing derives the address from the seed and this path and
+	// refuses a record whose address differs, so a changed path cannot
+	// make a record sign for another account.
+	Path *keys.Path `json:"path,omitempty"`
+}
+
+// KeyPath is the path to derive the account with: the zero Path for keys
+// other than xHD.
+func (m Meta) KeyPath() keys.Path {
+	if m.Path == nil {
+		return keys.Path{}
+	}
+	return *m.Path
 }
 
 type record struct {
@@ -354,10 +371,11 @@ func (ks *Keystore) Get(addr string) (Meta, bool) {
 	return Meta{}, false
 }
 
-// Add stores a seed. The address is derived here, so a record can never be
+// Add stores a seed; p picks the account of an xHD phrase and is zero for
+// other types. The address is derived here, so a record can never be
 // mislabeled.
-func (ks *Keystore) Add(t keys.Type, seed []byte, name string) (Meta, error) {
-	addr, pk, err := keys.PublicInfo(t, seed)
+func (ks *Keystore) Add(t keys.Type, seed []byte, p keys.Path, name string) (Meta, error) {
+	addr, pk, err := keys.PublicInfo(t, seed, p)
 	if err != nil {
 		return Meta{}, err
 	}
@@ -371,6 +389,9 @@ func (ks *Keystore) Add(t keys.Type, seed []byte, name string) (Meta, error) {
 	m := Meta{Addr: addr, Type: t, Name: name}
 	if pk != nil {
 		m.FalconPK = b64.EncodeToString(pk)
+	}
+	if t == keys.XHD {
+		m.Path = &p
 	}
 	ks.data.Keys = append(ks.data.Keys, record{Meta: m, Seed: s})
 	if err := ks.save(); err != nil {
@@ -392,6 +413,40 @@ func (ks *Keystore) Seed(addr string) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("No key for that address on this device")
+}
+
+// NextAccount is the account number to offer for a new account from the
+// same phrase as the xHD account addr: one past the highest held, as Lute
+// counts them. It decrypts the other xHD seeds to tell which share the phrase.
+func (ks *Keystore) NextAccount(addr string) (uint32, error) {
+	meta, ok := ks.Get(addr)
+	if !ok || meta.Type != keys.XHD {
+		return 0, errors.New("Not an HD account")
+	}
+	mine, err := ks.Seed(addr)
+	if err != nil {
+		return 0, err
+	}
+	defer zero(mine)
+	var next uint32
+	for _, k := range ks.data.Keys {
+		if k.Type != keys.XHD {
+			continue
+		}
+		seed, err := ks.Seed(k.Addr)
+		if err != nil {
+			return 0, err
+		}
+		same := subtle.ConstantTimeCompare(seed, mine) == 1
+		zero(seed)
+		if same && k.Path != nil && k.Path.Account >= next {
+			next = k.Path.Account + 1
+		}
+	}
+	if !(keys.Path{Account: next}).Valid() {
+		return 0, errors.New("No account numbers are left under this phrase")
+	}
+	return next, nil
 }
 
 // Rename changes an account's display name.

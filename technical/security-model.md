@@ -57,8 +57,12 @@ is no swap, hibernation, suspend or core dump, and freed memory is zeroed
 boot stick's second partition.
 
 - A random 256-bit master key encrypts each account's 32-byte seed with
-  AES-256-GCM. The account type and address are bound in as associated
-  data, so a record moved under another address fails to decrypt.
+  AES-256-GCM: for an xHD account, the 32 bytes of BIP39 entropy, stored
+  again in a record of its own for each account of the phrase. The account
+  type and address are bound in as associated data, so a record moved
+  under another address fails to decrypt. An xHD record's path is not
+  encrypted, but it determines the address with the seed, so a changed path
+  fails the check below.
 - The master key is wrapped under a key derived from the passphrase with
   Argon2id: 512 MiB, 3 passes, 4 lanes, random 16-byte salt.
 - On use, the address is re-derived from the decrypted seed and compared

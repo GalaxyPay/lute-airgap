@@ -25,6 +25,9 @@ sealed interface Screen {
     data class RestoreWords(val type: String) : Screen
     data class RestoreConfirm(val type: String, val words: List<String>, val preview: Account) : Screen
     data class AccountDetail(val account: Account) : Screen
+    /** The numbers of another account of [parent]'s phrase, starting at [next]. */
+    data class DeriveNumbers(val parent: Account, val next: Int) : Screen
+    data class DeriveConfirm(val parent: Account, val account: Int, val index: Int, val preview: Account) : Screen
     data class Rename(val account: Account) : Screen
     data class Delete(val account: Account) : Screen
     data class PhrasePassphrase(val account: Account) : Screen
@@ -236,6 +239,21 @@ class App(
     fun restore(type: String, words: List<String>, name: String) =
         run("Encrypting and saving the key", { backend.restore(type, words, name) }) {
             refreshed("Account \"${it.name}\" restored.")
+        }
+
+    /** Another account of an HD account's phrase: first, its numbers. */
+    fun startDerive(parent: Account) = run("Reading the accounts", { backend.nextAccount(parent.addr) }) {
+        screen = Screen.DeriveNumbers(parent, it)
+    }
+
+    fun derivePreview(parent: Account, account: Int, index: Int) =
+        run("Deriving the account", { backend.derivePreview(parent.addr, account, index) }) {
+            screen = Screen.DeriveConfirm(parent, account, index, it)
+        }
+
+    fun addDerived(parent: Account, account: Int, index: Int, name: String) =
+        run("Encrypting and saving the key", { backend.addDerived(parent.addr, account, index, name) }) {
+            refreshed("Account \"${it.name}\" added. To use it in Lute, send your accounts to Lute.")
         }
 
     fun rename(account: Account, name: String) = run("Renaming", { backend.rename(account.addr, name) }) {
