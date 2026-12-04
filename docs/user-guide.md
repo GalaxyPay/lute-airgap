@@ -69,7 +69,7 @@ to it straight away.
    request** instead: move the downloaded file into that folder yourself.
    Brave can save to a folder once it is turned on; see
    [If something goes wrong](troubleshooting.md#the-transfer-stick).)
-3. Leave Lute open on that screen and eject the stick.
+3. Click **Next**, leave Lute open on that screen and eject the stick.
 
 **On the offline computer** (start it from the key stick and unlock it if
 it is not already running):
@@ -108,9 +108,10 @@ it is not already running):
 **Back in Lute:**
 
 1. Plug in the transfer stick.
-2. Click **Load signed file**. Lute reads it from the folder you saved the
-   request to, and deletes it from the stick. If it cannot find it there,
-   it asks you to pick the file ending in `.signed.json`.
+2. Click **Next** to reach the last step, then **Load signed file**. Lute
+   reads it from the folder you saved the request to, and deletes it from
+   the stick. If it cannot find it there, it asks you to pick the file
+   ending in `.signed.json`.
 3. Lute sends the transaction.
 
 A request is only valid for a limited time, about 45 minutes; Lute shows

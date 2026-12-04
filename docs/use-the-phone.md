@@ -66,8 +66,8 @@ to it straight away.
 
 1. Start the transaction as usual from your Airgap account and review it.
 2. When you choose **Sign**, Lute asks how to reach your airgapped
-   device. Choose **Phone**; Lute remembers the choice. It shows the
-   request as a moving QR code.
+   device. Choose **Phone**; Lute remembers the choice. It then takes you
+   through three steps, starting with the request as a moving QR code.
 
 **On the phone:**
 
@@ -94,9 +94,10 @@ to it straight away.
 
 **Back in Lute:**
 
-1. Click **Scan signed code**, and hold the phone up to the computer's
-   camera until Lute has read it.
-2. Lute sends the transaction.
+1. Click **Next** until you reach the last step, **Scan the signed code**.
+   Lute turns on the computer's camera.
+2. Hold the phone up to the camera until Lute has read the code.
+3. Lute sends the transaction.
 
 A request is only valid for a limited time, about 45 minutes; Lute shows
 how long. If it runs out, cancel and start again. Nothing is lost.

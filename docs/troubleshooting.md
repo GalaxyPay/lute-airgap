@@ -169,6 +169,15 @@ other screen's brightness up, avoid reflections, and hold the two about
 The progress under the camera picture shows how much has been read; it
 does not start over if you move away for a moment.
 
+**Lute says the code is for a different request.**
+Each code belongs to one request; this one may be from a request already
+sent. In Lute, go **Back** to the first step and let the phone read the
+code there, sign, then scan the code the phone shows.
+
+**Lute says the code has not been signed.**
+Sign on the phone first: Lute needs the code the phone shows after you
+slide to sign, not the one it showed you.
+
 **"That QR code is not from Lute."**
 The phone is reading some other code. Point it at the code on Lute's
 signing screen.
