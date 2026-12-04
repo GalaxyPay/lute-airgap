@@ -42,7 +42,7 @@ private val SYMBOLS = listOf("1234567890", "-/:;()&@\"'", ".,?!#%*+=_")
 
 /**
  * An on-screen keyboard. [lettersOnly] shows lower-case letters only, for
- * recovery words.
+ * recovery words; [digitsOnly] shows the digits only, for numbers.
  */
 @Composable
 fun InAppKeyboard(
@@ -52,9 +52,14 @@ fun InAppKeyboard(
     onTiming: (Long) -> Unit,
     lettersOnly: Boolean = false,
     doneLabel: String = "Done",
+    digitsOnly: Boolean = false,
 ) {
     var layout by remember { mutableStateOf(Layout.Lower) }
-    val rows = if (layout == Layout.Symbols) SYMBOLS else LETTERS
+    val rows = when {
+        digitsOnly -> listOf(SYMBOLS[0])
+        layout == Layout.Symbols -> SYMBOLS
+        else -> LETTERS
+    }
     fun press(action: () -> Unit) {
         onTiming(SystemClock.elapsedRealtimeNanos())
         action()
@@ -65,7 +70,7 @@ fun InAppKeyboard(
     ) {
         rows.forEachIndexed { i, row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (i == 2 && !lettersOnly && layout != Layout.Symbols) {
+                if (i == 2 && !lettersOnly && !digitsOnly && layout != Layout.Symbols) {
                     Key(if (layout == Layout.Upper) "⇧" else "⇪", 1.5f) {
                         press { layout = if (layout == Layout.Upper) Layout.Lower else Layout.Upper }
                     }
@@ -74,16 +79,16 @@ fun InAppKeyboard(
                     val ch = if (layout == Layout.Upper) c.uppercaseChar() else c
                     Key(ch.toString(), 1f, tag = "key-$ch") { press { onChar(ch) } }
                 }
-                if (i == 2) Key("⌫", 1.5f, tag = "key-backspace") { press(onBackspace) }
+                if (i == rows.lastIndex) Key("⌫", 1.5f, tag = "key-backspace") { press(onBackspace) }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!lettersOnly) {
+            if (!lettersOnly && !digitsOnly) {
                 Key(if (layout == Layout.Symbols) "abc" else "?123", 1.5f) {
                     press { layout = if (layout == Layout.Symbols) Layout.Lower else Layout.Symbols }
                 }
             }
-            Key("space", 5f, tag = "key-space") { press { onChar(' ') } }
+            if (!digitsOnly) Key("space", 5f, tag = "key-space") { press { onChar(' ') } }
             if (onDone != null) Key(doneLabel, 2f, tag = "key-done") { press(onDone) }
         }
     }

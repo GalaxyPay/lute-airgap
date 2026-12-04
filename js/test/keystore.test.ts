@@ -77,7 +77,7 @@ function device() {
   return { present, seen };
 }
 
-async function setup() {
+async function setup(accounts = deviceAccounts) {
   const { present, seen } = device();
   const inner = memoryDriver();
   const driver = withAirgap(inner, {
@@ -95,7 +95,7 @@ async function setup() {
     shims: [airgapShim],
   });
   await keystore.ready;
-  const ids = await addAirgapKeys(driver, store, deviceAccounts);
+  const ids = await addAirgapKeys(driver, store, accounts);
   return { keystore, store, driver, present, seen, ids };
 }
 
@@ -248,6 +248,22 @@ describe("airgap keys in the keystore", () => {
     expect(
       await keystore.verify(ids[1]!, pay(edAddr, 8).bytesToSign(), sig)
     ).toBe(false);
+  });
+
+  it("sign and verify with an xhd account as with any ed25519 one", async () => {
+    const { keystore, store, ids } = await setup([
+      { addr: edAddr, type: "xhd", name: "HD", account: 2, index: 5 },
+    ]);
+    const key = store.state.keys.find((k) => k.id === ids[0])!;
+    expect(key.algorithm).toBe("EdDSA");
+    expect(key.metadata).toMatchObject({
+      keyType: "xhd",
+      account: 2,
+      index: 5,
+    });
+    const txn = pay(edAddr, 9);
+    const sig = await keystore.sign(ids[0]!, txn.bytesToSign());
+    expect(await keystore.verify(ids[0]!, txn.bytesToSign(), sig)).toBe(true);
   });
 
   it("leave the keystore's own keys alone", async () => {

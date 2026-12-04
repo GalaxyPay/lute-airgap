@@ -213,7 +213,7 @@ Allow Lute Airgap to install apps when Android asks, or in **Settings** >
 
 **I forgot my passphrase.**
 There is no way to reset it. Make a new key stick and choose **Restore an
-account** for each account, using its 25-word recovery phrase. On a phone,
+account** for each account, using its recovery phrase. On a phone,
 reset the phone, set it up again and tap **Restore** for each account.
 
 **I lost the key stick, or the phone.**
@@ -224,7 +224,12 @@ funds to a newly created account.
 
 **Restoring shows a different address from the one I expect.**
 The same 25 words give a different address for each kind of key. Cancel,
-and restore again as the other kind (Falcon-1024 or Ed25519).
+and restore again as the other kind (Falcon-1024 or Ed25519). A 24-word
+phrase is always _Ed25519 (HD)_; restoring it gives the phrase's first
+account. For the others, open that account and choose **Add an account
+from this phrase**. Lute shows each HD account's path, such as
+`44'/283'/2'/0/5`: the account number is the third number (here 2) and
+the address index is the last (here 5).
 
 **I lost my recovery phrase but still have the device.**
 While you can still unlock it, open **Accounts**, choose the account, then

@@ -72,7 +72,7 @@ Inside `signer/internal/`:
 | `app`      | The screens and their order. Driven end to end by a scripted terminal. |
 | `tui`      | Full-screen widgets, key parsing, console font switching.              |
 | `platform` | Appliance or development machine: airgap check, mounting, keyboards.   |
-| `keys`     | Mnemonics, derivation and signing for Falcon-1024 and Ed25519.         |
+| `keys`     | Mnemonics, derivation and signing: Falcon-1024, Ed25519 and xHD.       |
 | `keystore` | The encrypted key file.                                                |
 | `entropy`  | Seed generation: kernel generator plus key-press timings.              |
 | `review`   | Turns a request into what the user reads, with warnings.               |
@@ -82,21 +82,33 @@ Inside `signer/internal/`:
 
 ## Supported keys
 
-| Type                        | In Lute  | Mnemonic |
-| --------------------------- | -------- | -------- |
-| Falcon-1024 (deterministic) | Falcon25 | 25 words |
-| Ed25519                     | Algo25   | 25 words |
+| Type                        | In Lute   | Mnemonic        |
+| --------------------------- | --------- | --------------- |
+| Falcon-1024 (deterministic) | Falcon25  | 25 words        |
+| Ed25519                     | Algo25    | 25 words        |
+| Ed25519, HD (xHD, ARC-52)   | HD wallet | 24 words, BIP39 |
 
-The signer uses the official
+For Falcon-1024 and Ed25519 keys, the signer uses the official
 [Algorand Go SDK](https://github.com/algorand/go-algorand-sdk), which links
 the reference Falcon implementation,
 [algorand/falcon](https://github.com/algorand/falcon). Lute and the npm
 package use the JavaScript SDK and a WebAssembly build of the same Falcon
-code. Two tests hold the two together:
+code. xHD keys, derived along m/44'/283'/account'/0/index from a 24-word
+phrase, go through [xhd.go](signer/internal/keys/xhd.go), a port to Go of
+the parts of
+[@algorandfoundation/xhd-wallet-api](https://github.com/algorandfoundation/xHD-Wallet-API-ts)
+that make keys and sign, so the signer needs no JavaScript runtime. Tests
+hold the sides together:
 
 - fixed vectors: one seed must give the same recovery phrase, Falcon address
   and Ed25519 address on both sides
   ([keys_test.go](signer/internal/keys/keys_test.go));
+- the xHD port must match, byte for byte, keys and signatures made by two
+  versions of the library (1.0.3 on libsodium, and 2.0.0-canary.3, which
+  Lute uses), which agreed with each other on every value, as well as the
+  library's published vectors
+  ([xhd_test.go](signer/internal/keys/xhd_test.go)).
+  [testdata/gen](signer/internal/keys/testdata/gen/) remakes those vectors;
 - a round trip: a request written by the npm package is signed by the
   signer, and the package's tests verify the signatures it wrote
   ([interop_test.go](signer/internal/interop/interop_test.go)). Its header

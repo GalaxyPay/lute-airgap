@@ -157,6 +157,9 @@ export function airgapKey(
       address: account.addr,
       keyType: account.type,
       ...(account.name ? { name: account.name } : {}),
+      ...(account.type === "xhd"
+        ? { account: account.account, index: account.index }
+        : {}),
       signAlgorithm: { name: AIRGAP_ALGORITHM },
     },
     version: 1,
@@ -189,7 +192,7 @@ function keyInfo(key: KeystoreKey) {
   const keyType = key.metadata?.keyType;
   if (
     typeof address !== "string" ||
-    (keyType !== "falcon25" && keyType !== "algo25")
+    (keyType !== "falcon25" && keyType !== "algo25" && keyType !== "xhd")
   )
     throw new FormatError(`Key ${key.id} is not a well-formed airgap key`);
   return { address, keyType: keyType as AirgapKeyType };
@@ -452,7 +455,7 @@ export function withSubtleAirgap(host: SubtleCrypto): SubtleCrypto {
             return target.verify(algorithm, key, signature, data);
           if (h.type !== "public" || !h.key.publicKey)
             throw new DOMException("Not a verifying key", "InvalidAccessError");
-          if (keyInfo(h.key).keyType !== "algo25")
+          if (keyInfo(h.key).keyType === "falcon25")
             throw new DOMException(
               "Falcon signatures from an airgapped key are not verified here",
               "NotSupportedError"

@@ -121,11 +121,13 @@ The device exports an accounts file (`accounts.json`, or a QR loop):
 import { parseAccountsFile } from "@galaxypay/lute-airgap/format";
 
 const { accounts } = parseAccountsFile(textOrBytes);
-// [{ addr, type: "falcon25" | "algo25", name?, falconPk? }]
+// [{ addr, type: "falcon25" | "algo25" | "xhd", name?, falconPk?, account?, index? }]
 ```
 
 A Falcon account must carry the public key its address is a hash of, and a
-mismatched pair is refused. Keep `falconPk`: you need it to simulate
+mismatched pair is refused. An `xhd` account (an HD wallet's, from a
+24-word phrase) signs as Ed25519 and carries the `account` and `index` of
+its path, m/44'/283'/account'/0/index. Keep `falconPk`: you need it to simulate
 transactions before any signature exists.
 
 ## With the Algorand Foundation keystore

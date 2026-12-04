@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -279,7 +280,7 @@ func (a *app) welcome() {
 			ui.Para("Your keys are kept on this USB stick, encrypted with a device passphrase you choose next and type at every start. It protects them if the stick is lost or stolen.", nil),
 			blank,
 			[]string{tui.Bold("Your recovery phrases")},
-			ui.Para("The passphrase is NOT a backup. Each account has its own 25-word recovery phrase, which you will write on paper. Those words are how you get an account back if this stick is lost or broken.", nil),
+			ui.Para("The passphrase is NOT a backup. Each account has a recovery phrase of 24 or 25 words, which you will write on paper. Those words are how you get an account back if this stick is lost or broken.", nil),
 			blank,
 			[]string{tui.Yellow("Keep the stick safe")},
 			ui.Para(tamperWarning, tui.Yellow),
@@ -299,7 +300,7 @@ func (a *app) newPassphrase(title string) (string, bool) {
 		first, ok := ui.Input(title, tui.InputOpts{
 			Label:    "Device passphrase",
 			Mask:     true,
-			Intro:    ui.Para("Several unrelated words make a good passphrase: long, and easy to type. It is not your 25-word recovery phrase: choose something new. If you forget it, the keys on this stick can only be recovered from their 25-word recovery phrases.", nil),
+			Intro:    ui.Para("Several unrelated words make a good passphrase: long, and easy to type. It is not a recovery phrase: choose something new. If you forget it, the keys on this stick can only be recovered from their recovery phrases.", nil),
 			Validate: keystore.PassphraseProblem,
 		})
 		if !ok {
@@ -387,7 +388,7 @@ func (a *app) mainMenu() Exit {
 		} else {
 			// Until there is an account, making one is the only thing to do.
 			add("new", "Create a new account", "Generate a fresh key on this device")
-			add("restore", "Restore an account", "From a 25-word recovery phrase")
+			add("restore", "Restore an account", "From a 24- or 25-word recovery phrase")
 		}
 		// Lock and power off are F9 and F10, from any screen.
 		add("device", "Device", "Updates, signed requests, passphrase and system details")
@@ -1157,11 +1158,23 @@ func (a *app) addressBlock(addr string) []string {
 }
 
 func (a *app) accountLines(k keystore.Meta) []string {
-	return join([]string{
+	lines := []string{
 		"Name   " + review.Printable(k.Name, 64),
 		"Type   " + k.Type.Label(),
-		"",
-	}, a.addressBlock(k.Addr))
+	}
+	if k.Path != nil {
+		lines = append(lines, "Path   "+k.Path.String())
+	}
+	return join(append(lines, ""), a.addressBlock(k.Addr))
+}
+
+// typeHint is how an account's kind is shown in a list: an HD account's
+// place under its phrase as well.
+func typeHint(k keystore.Meta) string {
+	if k.Path != nil {
+		return fmt.Sprintf("%s, account %d, index %d", k.Type.Label(), k.Path.Account, k.Path.Index)
+	}
+	return k.Type.Label()
 }
 
 func (a *app) accountsFlow() error {
@@ -1176,7 +1189,7 @@ func (a *app) accountsFlow() error {
 			items[i] = tui.MenuItem[string]{
 				Label: fmt.Sprintf("%s   %s...%s", review.Printable(k.Name, 40), k.Addr[:8], k.Addr[len(k.Addr)-8:]),
 				Value: k.Addr,
-				Hint:  k.Type.Label(),
+				Hint:  typeHint(k),
 			}
 		}
 		// After the accounts, what can be done with them. An address is
@@ -1212,12 +1225,17 @@ func (a *app) accountFlow(addr string) error {
 		if !ok {
 			return nil
 		}
-		action, ok := tui.Menu(ui, "Account", []tui.MenuItem[string]{
+		actions := []tui.MenuItem[string]{
 			{Label: "Back", Value: "back", EnterOnly: true},
 			{Label: "Rename", Value: "rename"},
 			{Label: "Show recovery phrase", Value: "phrase"},
-			{Label: "Remove from this device", Value: "remove"},
-		}, tui.MenuOpts{Intro: a.accountLines(k)})
+		}
+		if k.Type == keys.XHD {
+			actions = append(actions, tui.MenuItem[string]{Label: "Add an account from this phrase", Value: "derive",
+				Hint: "Another account of the same 24 words, as Lute's Add account makes"})
+		}
+		actions = append(actions, tui.MenuItem[string]{Label: "Remove from this device", Value: "remove"})
+		action, ok := tui.Menu(ui, "Account", actions, tui.MenuOpts{Intro: a.accountLines(k)})
 		if !ok || action == "back" {
 			return nil
 		}
@@ -1236,17 +1254,21 @@ func (a *app) accountFlow(addr string) error {
 			if err != nil {
 				return err
 			}
-			mn, err := keys.SeedToMnemonic(seed)
+			mn, err := keys.SeedToMnemonic(k.Type, seed)
 			wipe(seed)
 			if err != nil {
 				return err
 			}
 			a.showPhrase(strings.Fields(mn), k.Type)
+		case "derive":
+			if err := a.deriveFlow(k); err != nil {
+				return err
+			}
 		case "remove":
 			_, ok := ui.Input("Remove account", tui.InputOpts{
 				Label: "Type REMOVE to confirm, or press Esc",
 				Intro: join(a.accountLines(k), blank,
-					ui.Para("This erases the key from the stick. The account and its funds stay on the blockchain, but you will only be able to sign for it again by restoring it from its 25-word recovery phrase. If you do not have that phrase on paper, STOP.", tui.Red)),
+					ui.Para("This erases the key from the stick. The account and its funds stay on the blockchain, but you will only be able to sign for it again by restoring it from its "+fmt.Sprint(k.Type.Words())+"-word recovery phrase. If you do not have that phrase on paper, STOP.", tui.Red)),
 				MaxLength: 8,
 				Validate: func(v string) string {
 					if strings.ToUpper(strings.TrimSpace(v)) == "REMOVE" {
@@ -1301,13 +1323,15 @@ func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
 	ui := a.ui
 	intro := ui.Para("What kind of key should protect this account?", nil)
 	if restoring {
-		intro = ui.Para("Which kind of account does the phrase belong to? The same 25 words give a different address for each kind, so pick the one you used when the account was created.", nil)
+		intro = ui.Para("Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon-1024 and as classic Ed25519, so pick the one you used when the account was created.", nil)
 	}
 	return tui.Menu(ui, title, []tui.MenuItem[keys.Type]{
-		{Label: "Falcon-1024 (post-quantum)", Value: keys.Falcon25,
-			Hint: "Designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger."},
-		{Label: "Ed25519 (classic)", Value: keys.Algo25,
-			Hint: "The standard Algorand account. Smallest fees, but not quantum-resistant."},
+		{Label: keys.Falcon25.Label(), Value: keys.Falcon25,
+			Hint: "Designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger. 25 words."},
+		{Label: keys.Algo25.Label(), Value: keys.Algo25,
+			Hint: "The standard Algorand account. Smallest fees, but not quantum-resistant. 25 words."},
+		{Label: keys.XHD.Label(), Value: keys.XHD,
+			Hint: "Like classic Ed25519, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."},
 	}, tui.MenuOpts{Intro: intro})
 }
 
@@ -1316,7 +1340,7 @@ func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
 func (a *app) showPhrase(words []string, t keys.Type) bool {
 	ui := a.ui
 	k := ui.Pager("Recovery phrase", join(
-		ui.Para("Write these 25 words on paper, in order, with their numbers. Anyone who has them controls the account; if you lose them and this stick, the account is gone.", tui.Yellow),
+		ui.Para(fmt.Sprintf("Write these %d words on paper, in order, with their numbers. Anyone who has them controls the account; if you lose them and this stick, the account is gone.", len(words)), tui.Yellow),
 		ui.Para("Do not photograph them or type them into a phone or an online computer.", nil),
 		blank,
 		ui.WordGrid(words, len(words)),
@@ -1400,11 +1424,11 @@ func (a *app) createKey(t keys.Type) (done bool, err error) {
 		return false, err
 	}
 	defer wipe(seed)
-	mn, err := keys.SeedToMnemonic(seed)
+	mn, err := keys.SeedToMnemonic(t, seed)
 	if err != nil {
 		return false, err
 	}
-	addr, _, err := keys.PublicInfo(t, seed)
+	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
 	if err != nil {
 		return false, err
 	}
@@ -1426,7 +1450,7 @@ func (a *app) createKey(t keys.Type) (done bool, err error) {
 		name = a.defaultName()
 	}
 	ui.Busy("Saving", "Encrypting and saving the key...")
-	meta, err := a.ks.Add(t, seed, name)
+	meta, err := a.ks.Add(t, seed, keys.Path{}, name)
 	if err != nil {
 		return false, err
 	}
@@ -1449,21 +1473,21 @@ func (a *app) restoreFlow() error {
 				return nil
 			}
 		}
-		words := ui.Words("Recovery phrase", keys.MnemonicWords, wordlist.English,
-			ui.Para("Type the 25 words in order. A few letters are usually enough for each.", nil))
+		words := ui.Words("Recovery phrase", t.Words(), wordlist.English,
+			ui.Para(fmt.Sprintf("Type the %d words in order. A few letters are usually enough for each.", t.Words()), nil))
 		if words == nil {
 			t = ""
 			continue
 		}
 		var err error
-		if seed, err = keys.MnemonicToSeed(strings.Join(words, " ")); err != nil {
+		if seed, err = keys.MnemonicToSeed(t, strings.Join(words, " ")); err != nil {
 			ui.Error("Recovery phrase", err)
 			seed = nil
 		}
 	}
 	defer wipe(seed)
 	ui.Busy("Restoring", "Deriving the account from the phrase...")
-	addr, _, err := keys.PublicInfo(t, seed)
+	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
 	if err != nil {
 		return err
 	}
@@ -1471,11 +1495,17 @@ func (a *app) restoreFlow() error {
 		ui.Toast(fmt.Sprintf("That account is already on this device, named %q. Nothing was changed.", review.Printable(k.Name, 40)), nil)
 		return nil
 	}
+	typeLines := []string{"Type   " + t.Label()}
+	hint := "If this is not the address you expected, the phrase belongs to the other kind of account. Cancel and restore it as that kind."
+	if t == keys.XHD {
+		typeLines = append(typeLines, "Path   "+keys.Path{}.String())
+		hint = "This is the phrase's first account. Save it, then choose \"Add an account from this phrase\" on it for the others."
+	}
 	if !ui.Confirm("Is this the account?", join(
-		[]string{"Type   " + t.Label(), ""},
+		append(typeLines, ""),
 		a.addressBlock(addr),
 		blank,
-		ui.Para("If this is not the address you expected, the phrase belongs to the other kind of account. Cancel and restore it as that kind.", nil),
+		ui.Para(hint, nil),
 	), "Yes, save it", "") {
 		return nil
 	}
@@ -1484,7 +1514,7 @@ func (a *app) restoreFlow() error {
 		name = a.defaultName()
 	}
 	ui.Busy("Saving", "Encrypting and saving the key...")
-	meta, err := a.ks.Add(t, seed, name)
+	meta, err := a.ks.Add(t, seed, keys.Path{}, name)
 	if err != nil {
 		return err
 	}
@@ -1492,12 +1522,89 @@ func (a *app) restoreFlow() error {
 	return nil
 }
 
+// deriveFlow adds another account of an HD account's phrase. It offers the
+// next account number, as Lute's Add account does, and takes any account
+// and index, so an account made elsewhere can be reached.
+func (a *app) deriveFlow(k keystore.Meta) error {
+	ui := a.ui
+	next, err := a.ks.NextAccount(k.Addr)
+	if err != nil {
+		return err
+	}
+	number := func(label, initial, intro string) (uint32, bool) {
+		v, ok := ui.Input("Add an account", tui.InputOpts{
+			Label:     label,
+			Initial:   initial,
+			MaxLength: 10,
+			Intro:     ui.Para(intro, nil),
+			Validate: func(v string) string {
+				if _, ok := parseLevel(v); !ok {
+					return "Type a whole number from 0 to 2147483647"
+				}
+				return ""
+			},
+		})
+		if !ok {
+			return 0, false
+		}
+		n, _ := parseLevel(v)
+		return n, true
+	}
+	account, ok := number("Account number", fmt.Sprint(next),
+		fmt.Sprintf("Accounts of one phrase are numbered from 0. The next one not on this device is %d, which is the one Lute's Add account would make next.", next))
+	if !ok {
+		return nil
+	}
+	index, ok := number("Address index", "0",
+		"Each account number can have many addresses. Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.")
+	if !ok {
+		return nil
+	}
+	p := keys.Path{Account: account, Index: index}
+	ui.Busy("Add an account", "Deriving the account from the phrase...")
+	seed, err := a.ks.Seed(k.Addr)
+	if err != nil {
+		return err
+	}
+	defer wipe(seed)
+	addr, _, err := keys.PublicInfo(keys.XHD, seed, p)
+	if err != nil {
+		return err
+	}
+	if have, exists := a.ks.Get(addr); exists {
+		ui.Toast(fmt.Sprintf("That account is already on this device, named %q. Nothing was changed.", review.Printable(have.Name, 40)), nil)
+		return nil
+	}
+	if !ui.Confirm("Add this account?", join(
+		[]string{"Type   " + keys.XHD.Label(), "Path   " + p.String(), ""},
+		a.addressBlock(addr),
+		blank,
+		ui.Para("It needs no new words: the recovery phrase of "+review.Printable(k.Name, 40)+" restores it too.", nil),
+	), "Yes, save it", "") {
+		return nil
+	}
+	name, ok := a.askName(a.defaultName())
+	if !ok || name == "" {
+		name = a.defaultName()
+	}
+	ui.Busy("Saving", "Encrypting and saving the key...")
+	meta, err := a.ks.Add(keys.XHD, seed, p, name)
+	if err != nil {
+		return err
+	}
+	a.created(meta)
+	return nil
+}
+
+// parseLevel reads an account number or index: a decimal number below 2^31.
+func parseLevel(v string) (uint32, bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 31)
+	return uint32(n), err == nil
+}
+
 func (a *app) exportFlow() error {
 	ui := a.ui
-	var accounts []format.Account
-	for _, k := range a.ks.List() {
-		accounts = append(accounts, format.Account{Addr: k.Addr, Type: string(k.Type), Name: k.Name, FalconPK: k.FalconPK})
-	}
+	accounts := core.Accounts(a.ks)
 	done, err := a.withTransfer("to receive your account list", func(volume platform.Volume) (bool, error) {
 		path := filepath.Join(volume.Path, format.TransferDir, format.AccountsFile)
 		return true, writeDurable(path, format.BuildAccounts(accounts))

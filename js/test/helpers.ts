@@ -29,6 +29,10 @@ export const FALCON =
   "ZEJ4BLG3XWAUUZQGCEDJLYIC6D2NCWHRSX5DJMDPE54PXXR7G3PCQTARXU";
 export const ED25519 =
   "PG2VMLUP4ZKPSQDYWEJORKMLU6IB7BJ242K35V7A4OIQXLIESZSCUKNU44";
+// The same 32 bytes as the entropy of a 24-word phrase, at
+// m/44'/283'/1'/0/2, as the Go signer derives it (signer/internal/keys,
+// checked against @algorandfoundation/xhd-wallet-api).
+export const XHD = "SHLCH2A66CEXNLPMRDBLDDPKK6XXYA5KVDD3PJ4OOM2OTVNNM5T6KWYM6E";
 
 /** Keys standing in for a device's. */
 export const falcon = generateKey(new Uint8Array(32).fill(5));

@@ -23,11 +23,11 @@ func TestStoreReopenAndWrongPassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta, err := ks.Add(keys.Algo25, seed(1), "Savings")
+	meta, err := ks.Add(keys.Algo25, seed(1), keys.Path{}, "Savings")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ks.Add(keys.Algo25, seed(1), "Again"); err == nil || !strings.Contains(err.Error(), "already") {
+	if _, err := ks.Add(keys.Algo25, seed(1), keys.Path{}, "Again"); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("duplicate accepted: %v", err)
 	}
 	if _, err := Open(dir, "wrong horse!"); !errors.Is(err, ErrWrongPassphrase) {
@@ -95,7 +95,7 @@ func TestDeriveElsewhere(t *testing.T) {
 func TestChangePassphrase(t *testing.T) {
 	dir := t.TempDir()
 	ks, _ := Create(dir, "first passphrase", fastKDF)
-	meta, err := ks.Add(keys.Falcon25, seed(2), "PQ")
+	meta, err := ks.Add(keys.Falcon25, seed(2), keys.Path{}, "PQ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +124,8 @@ func TestChangePassphrase(t *testing.T) {
 func TestRecordMovedUnderAnotherAddressIsRejected(t *testing.T) {
 	dir := t.TempDir()
 	ks, _ := Create(dir, "a passphrase", fastKDF)
-	a, _ := ks.Add(keys.Algo25, seed(1), "A")
-	b, _ := ks.Add(keys.Algo25, seed(9), "B")
+	a, _ := ks.Add(keys.Algo25, seed(1), keys.Path{}, "A")
+	b, _ := ks.Add(keys.Algo25, seed(9), keys.Path{}, "B")
 	path := filepath.Join(dir, File)
 	var d data
 	raw, _ := os.ReadFile(path)
@@ -147,7 +147,7 @@ func TestRecordMovedUnderAnotherAddressIsRejected(t *testing.T) {
 func TestRenameRemoveAndLock(t *testing.T) {
 	dir := t.TempDir()
 	ks, _ := Create(dir, "a passphrase", fastKDF)
-	m, _ := ks.Add(keys.Algo25, seed(1), "A")
+	m, _ := ks.Add(keys.Algo25, seed(1), keys.Path{}, "A")
 	if err := ks.Rename(m.Addr, "Renamed"); err != nil {
 		t.Fatal(err)
 	}
@@ -172,5 +172,70 @@ func TestPassphraseProblem(t *testing.T) {
 	}
 	if p := PassphraseProblem("correct horse battery"); p != "" {
 		t.Fatalf("good passphrase refused: %s", p)
+	}
+}
+
+// xHD accounts: one record per account, the path kept and reopened, and the
+// next account number counted per phrase.
+func TestXHDAccounts(t *testing.T) {
+	dir := t.TempDir()
+	ks, err := Create(dir, "correct horse", fastKDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := ks.Add(keys.XHD, seed(1), keys.Path{}, "First")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Path == nil || *first.Path != (keys.Path{}) {
+		t.Fatalf("path %v", first.Path)
+	}
+	other, _ := ks.Add(keys.XHD, seed(2), keys.Path{}, "Other phrase")
+	classic, _ := ks.Add(keys.Algo25, seed(1), keys.Path{}, "Classic")
+	if classic.Path != nil || classic.KeyPath() != (keys.Path{}) {
+		t.Fatal("a classic account has a path")
+	}
+	if _, err := ks.Add(keys.Algo25, seed(3), keys.Path{Index: 1}, "Bad"); err == nil {
+		t.Fatal("a classic account took a path")
+	}
+	if _, err := ks.Add(keys.XHD, seed(1), keys.Path{}, "Again"); err == nil {
+		t.Fatal("the same xHD account twice")
+	}
+
+	next := func(addr string, want uint32) {
+		t.Helper()
+		if n, err := ks.NextAccount(addr); err != nil || n != want {
+			t.Fatalf("next account: %d (%v), want %d", n, err, want)
+		}
+	}
+	next(first.Addr, 1)
+	if _, err := ks.Add(keys.XHD, seed(1), keys.Path{Account: 0, Index: 5}, "Index 5"); err != nil {
+		t.Fatal(err)
+	}
+	next(first.Addr, 1)
+	seventh, err := ks.Add(keys.XHD, seed(1), keys.Path{Account: 6}, "Seventh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next(first.Addr, 7)
+	next(seventh.Addr, 7)
+	next(other.Addr, 1)
+	if _, err := ks.NextAccount(classic.Addr); err == nil {
+		t.Fatal("next account of a classic account")
+	}
+
+	again, err := Open(dir, "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := again.Get(seventh.Addr)
+	if !ok || m.KeyPath() != (keys.Path{Account: 6}) || m.Type != keys.XHD {
+		t.Fatalf("reopened: %+v", m)
+	}
+	if s, _ := again.Seed(seventh.Addr); !bytes.Equal(s, seed(1)) {
+		t.Fatal("seed did not survive")
+	}
+	if addr, _, _ := keys.PublicInfo(keys.XHD, seed(1), keys.Path{Account: 6}); addr != seventh.Addr {
+		t.Fatal("record is not the account its path names")
 	}
 }

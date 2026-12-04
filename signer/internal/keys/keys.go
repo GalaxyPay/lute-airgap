@@ -1,8 +1,10 @@
-// Package keys derives accounts from 25-word seeds and signs with them.
+// Package keys derives accounts from recovery phrases and signs with them.
 //
-// Everything here goes through the official Algorand Go SDK, which links the
-// reference Falcon implementation (github.com/algorand/falcon). The results
-// match Lute, which uses the JavaScript SDK: see the vectors in keys_test.go.
+// Falcon-1024 and classic Ed25519 keys go through the official Algorand Go
+// SDK, which links the reference Falcon implementation
+// (github.com/algorand/falcon). xHD keys, from 24-word BIP-39 phrases, go
+// through xhd.go, a port of the library Lute uses. The results match Lute:
+// see the vectors in keys_test.go and xhd_test.go.
 package keys
 
 import (
@@ -28,12 +30,36 @@ type Type string
 const (
 	Falcon25 Type = "falcon25"
 	Algo25   Type = "algo25"
+	// XHD is an Ed25519 key derived along m/44'/283'/account'/0/index from a
+	// 24-word BIP-39 phrase, as Lute's and Pera's HD accounts are (ARC-52).
+	XHD Type = "xhd"
 )
 
-const (
-	SeedBytes     = 32
-	MnemonicWords = 25
-)
+// SeedBytes is the size of every stored seed: the Algorand SDK's seed for
+// 25-word keys, the BIP-39 entropy for xHD keys.
+const SeedBytes = 32
+
+// Words is how many words a phrase of type t has.
+func (t Type) Words() int {
+	if t == XHD {
+		return 24
+	}
+	return 25
+}
+
+// Path picks one xHD account from a phrase: m/44'/283'/Account'/0/Index.
+// Both numbers are below 2^31. Other key types have the zero Path.
+type Path struct {
+	Account uint32 `json:"account"`
+	Index   uint32 `json:"index"`
+}
+
+func (p Path) String() string {
+	return fmt.Sprintf("m/44'/283'/%d'/0/%d", p.Account, p.Index)
+}
+
+// Valid reports whether p can be derived.
+func (p Path) Valid() bool { return p.Account < hardened && p.Index < hardened }
 
 // Label is how a key type is shown to the user.
 func (t Type) Label() string {
@@ -42,44 +68,71 @@ func (t Type) Label() string {
 		return "Falcon-1024 (post-quantum)"
 	case Algo25:
 		return "Ed25519 (classic)"
+	case XHD:
+		return "Ed25519 (HD, 24 words)"
 	}
 	return string(t)
 }
 
 // Valid reports whether t is a key type this signer knows.
-func (t Type) Valid() bool { return t == Falcon25 || t == Algo25 }
+func (t Type) Valid() bool { return t == Falcon25 || t == Algo25 || t == XHD }
 
 // NormalizeMnemonic lowercases and collapses whitespace, as typed input needs.
 func NormalizeMnemonic(mn string) string {
 	return strings.Join(strings.Fields(strings.ToLower(mn)), " ")
 }
 
-// MnemonicToSeed returns the 32-byte seed of a recovery phrase, or an error
-// worded for the user when a word or the checksum is wrong.
-func MnemonicToSeed(mn string) ([]byte, error) {
-	words := NormalizeMnemonic(mn)
-	if len(strings.Fields(words)) != MnemonicWords {
-		return nil, fmt.Errorf("A recovery phrase has %d words", MnemonicWords)
+var errBadPhrase = errors.New("That is not a valid recovery phrase: a word is wrong or out of order")
+
+// MnemonicToSeed returns the 32-byte seed of a recovery phrase of type t, or
+// an error worded for the user when a word or the checksum is wrong.
+func MnemonicToSeed(t Type, mn string) ([]byte, error) {
+	if !t.Valid() {
+		return nil, fmt.Errorf("unknown key type %q", t)
 	}
-	seed, err := mnemonic.ToKey(words)
+	words := strings.Fields(NormalizeMnemonic(mn))
+	if len(words) != t.Words() {
+		return nil, fmt.Errorf("A recovery phrase of this kind has %d words", t.Words())
+	}
+	if t == XHD {
+		seed, err := bip39Entropy(words)
+		if err != nil || len(seed) != SeedBytes {
+			return nil, errBadPhrase
+		}
+		return seed, nil
+	}
+	seed, err := mnemonic.ToKey(strings.Join(words, " "))
 	if err != nil || len(seed) != SeedBytes {
-		return nil, errors.New("That is not a valid recovery phrase: a word is wrong or out of order")
+		return nil, errBadPhrase
 	}
 	return seed, nil
 }
 
-// SeedToMnemonic returns the 25 words for a seed.
-func SeedToMnemonic(seed []byte) (string, error) {
+// SeedToMnemonic returns the words for a seed of type t: 25 Algorand words,
+// or 24 BIP-39 words for xHD.
+func SeedToMnemonic(t Type, seed []byte) (string, error) {
 	if len(seed) != SeedBytes {
 		return "", errors.New("bad seed length")
 	}
-	return mnemonic.FromKey(seed)
+	switch t {
+	case XHD:
+		words, err := bip39Words(seed)
+		if err != nil {
+			return "", err
+		}
+		return strings.Join(words, " "), nil
+	case Falcon25, Algo25:
+		return mnemonic.FromKey(seed)
+	}
+	return "", fmt.Errorf("unknown key type %q", t)
 }
 
 // Key is a derived signing key. Dispose it when the signing session ends.
 type Key struct {
 	Type Type
 	Addr string
+	// Path is the account's place under an xHD phrase; zero for other types.
+	Path Path
 	// FalconPK is the Falcon-1024 public key; nil for ed25519, whose public
 	// key is the address itself.
 	FalconPK []byte
@@ -87,15 +140,22 @@ type Key struct {
 	address types.Address
 	ed      ed25519.PrivateKey
 	falcon  *crypto.Falcon1024Account
+	xhd     *xkey // the derived extended key, not the root
 }
 
-// Derive builds the key for a seed. Falcon key generation takes a noticeable
+// Derive builds the key for a seed; p picks the account of an xHD phrase and
+// must be zero for the other types. Falcon key generation takes a noticeable
 // moment, so a key is derived once per signing session and reused.
-func Derive(t Type, seed []byte) (*Key, error) {
+func Derive(t Type, seed []byte, p Path) (*Key, error) {
 	if len(seed) != SeedBytes {
 		return nil, errors.New("bad seed length")
 	}
+	if t != XHD && p != (Path{}) {
+		return nil, fmt.Errorf("a %s key has no derivation path", t)
+	}
 	switch t {
+	case XHD:
+		return deriveXHD(seed, p)
 	case Algo25:
 		sk := ed25519.NewKeyFromSeed(seed)
 		var addr types.Address
@@ -122,6 +182,33 @@ func Derive(t Type, seed []byte) (*Key, error) {
 		}, nil
 	}
 	return nil, fmt.Errorf("unknown key type %q", t)
+}
+
+// deriveXHD keeps only the account's own extended key: the BIP-39 seed and
+// the root are wiped before it returns.
+func deriveXHD(entropy []byte, p Path) (*Key, error) {
+	if !p.Valid() {
+		return nil, fmt.Errorf("xHD account and index must be below 2^31, not %d and %d", p.Account, p.Index)
+	}
+	words, err := bip39Words(entropy)
+	if err != nil {
+		return nil, err
+	}
+	seed := bip39Seed(words, "")
+	root := xhdRoot(seed)
+	clear(seed)
+	defer root.wipe()
+	k, err := xhdAddressKey(root, p.Account, p.Index)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := baseNoclamp(k[:32])
+	if err != nil {
+		k.wipe()
+		return nil, err
+	}
+	addr := types.Address(pub)
+	return &Key{Type: XHD, Addr: addr.String(), Path: p, address: addr, xhd: k}, nil
 }
 
 // falconSeed is the SDK's mnemonic.ToPQSeed for Falcon-1024,
@@ -171,6 +258,23 @@ func (k *Key) Sign(tx types.Transaction) ([]byte, error) {
 			stx.AuthAddr = k.address
 		}
 		return msgpack.Encode(stx), nil
+	case XHD:
+		if k.xhd == nil {
+			return nil, errors.New("key has been disposed")
+		}
+		sig, err := xhdRawSign(k.xhd, toSign)
+		if err != nil {
+			return nil, err
+		}
+		if !ed25519.Verify(k.address[:], toSign, sig) {
+			return nil, errors.New("Signature failed its self-check")
+		}
+		stx := types.SignedTxn{Txn: tx}
+		copy(stx.Sig[:], sig)
+		if tx.Sender != k.address {
+			stx.AuthAddr = k.address
+		}
+		return msgpack.Encode(stx), nil
 	case Falcon25:
 		if k.falcon == nil {
 			return nil, errors.New("key has been disposed")
@@ -207,12 +311,16 @@ func (k *Key) Dispose() {
 		zero(k.falcon.PrivateKey[:])
 		k.falcon = nil
 	}
+	if k.xhd != nil {
+		k.xhd.wipe()
+		k.xhd = nil
+	}
 }
 
 // PublicInfo returns the address (and Falcon public key) for a seed without
 // keeping the private key.
-func PublicInfo(t Type, seed []byte) (addr string, falconPK []byte, err error) {
-	k, err := Derive(t, seed)
+func PublicInfo(t Type, seed []byte, p Path) (addr string, falconPK []byte, err error) {
+	k, err := Derive(t, seed, p)
 	if err != nil {
 		return "", nil, err
 	}

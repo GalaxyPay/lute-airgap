@@ -18,7 +18,7 @@ import {
   serialize,
   serializeBytes,
 } from "../src/format.ts";
-import { ED25519, FALCON, signerFile } from "./helpers.ts";
+import { ED25519, FALCON, signerFile, XHD } from "./helpers.ts";
 
 const fixture = (name: string) => signerFile(`interop/testdata/${name}`);
 
@@ -78,8 +78,11 @@ describe("files written by the Go signer", () => {
     expect(accounts.map((a) => [a.addr, a.type])).toEqual([
       [FALCON, "falcon25"],
       [ED25519, "algo25"],
+      [XHD, "xhd"],
     ]);
     expect(accounts[0]!.falconPk).toBeTruthy();
+    expect([accounts[2]!.account, accounts[2]!.index]).toEqual([1, 2]);
+    expect(accounts[1]!.account).toBeUndefined();
   });
 
   it("read the same as bytes as they do as text", () => {
@@ -147,6 +150,22 @@ describe("checks", () => {
     expect(() => parseAccountsFile(bad)).toThrow(
       /does not match its public key/
     );
+  });
+
+  it("refuse an xhd account without a valid path", () => {
+    const { accounts } = parseAccountsFile(fixture("accounts.json"));
+    const hd = accounts[2]!;
+    for (const bad of [
+      { ...hd, account: undefined },
+      { ...hd, index: -1 },
+      { ...hd, index: 1.5 },
+      { ...hd, account: 2 ** 31 },
+      { ...hd, account: "1" as unknown as number },
+    ]) {
+      expect(() =>
+        parseAccountsFile(serialize(buildAccountsFile([bad])))
+      ).toThrow(/missing or invalid/);
+    }
   });
 
   it("refuse unknown formats and versions", () => {

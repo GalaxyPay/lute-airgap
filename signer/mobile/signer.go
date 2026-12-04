@@ -316,6 +316,17 @@ type AccountJSON struct {
 	Type      string `json:"type"`
 	TypeLabel string `json:"typeLabel"`
 	Name      string `json:"name"`
+	// Path is where an "xhd" account lies under its phrase, such as
+	// m/44'/283'/0'/0/0; absent for other types.
+	Path string `json:"path,omitempty"`
+}
+
+func accountJSON(m keystore.Meta) AccountJSON {
+	a := AccountJSON{m.Addr, string(m.Type), m.Type.Label(), review.Printable(m.Name, 64), ""}
+	if m.Path != nil {
+		a.Path = m.Path.String()
+	}
+	return a
 }
 
 // Accounts lists the accounts on this device as a JSON array of
@@ -328,12 +339,12 @@ func (s *Signer) Accounts() (string, error) {
 	}
 	out := []AccountJSON{}
 	for _, m := range s.ks.List() {
-		out = append(out, AccountJSON{m.Addr, string(m.Type), m.Type.Label(), review.Printable(m.Name, 64)})
+		out = append(out, accountJSON(m))
 	}
 	return marshal(out)
 }
 
-// RecoveryPhrase returns an account's 25 recovery words, as a JSON array,
+// RecoveryPhrase returns an account's recovery words, as a JSON array,
 // once the passphrase has been typed again: as the stick's "Show recovery
 // phrase", for writing down a phrase that was lost.
 func (s *Signer) RecoveryPhrase(addr, passphrase string) (string, error) {
@@ -346,12 +357,16 @@ func (s *Signer) RecoveryPhrase(addr, passphrase string) (string, error) {
 	if err := s.stillOpen(ks); err != nil {
 		return "", err
 	}
+	meta, ok := ks.Get(addr)
+	if !ok {
+		return "", errors.New("no such account")
+	}
 	seed, err := ks.Seed(addr)
 	if err != nil {
 		return "", err
 	}
 	defer wipe(seed)
-	mn, err := keys.SeedToMnemonic(seed)
+	mn, err := keys.SeedToMnemonic(meta.Type, seed)
 	if err != nil {
 		return "", err
 	}
@@ -458,11 +473,7 @@ func (s *Signer) ExportAccounts() ([]byte, error) {
 	if err := s.live(); err != nil {
 		return nil, err
 	}
-	var accounts []format.Account
-	for _, k := range s.ks.List() {
-		accounts = append(accounts, format.Account{Addr: k.Addr, Type: string(k.Type), Name: k.Name, FalconPK: k.FalconPK})
-	}
-	return format.BuildAccounts(accounts), nil
+	return format.BuildAccounts(core.Accounts(s.ks)), nil
 }
 
 // ----- new and restored accounts -------------------------------------------
@@ -493,7 +504,7 @@ type NewKeyJSON struct {
 	Quiz []int `json:"quiz"`
 }
 
-// NewKey makes a key of keyType ("falcon25" or "algo25") from the kernel's
+// NewKey makes a key of keyType ("falcon25", "algo25" or "xhd") from the kernel's
 // randomness and the touch timings, and returns its words to write down. It
 // replaces any earlier unsaved key. Nothing is saved until SaveNewKey.
 func (s *Signer) NewKey(keyType string) (string, error) {
@@ -510,12 +521,12 @@ func (s *Signer) NewKey(keyType string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	mn, err := keys.SeedToMnemonic(seed)
+	mn, err := keys.SeedToMnemonic(t, seed)
 	if err != nil {
 		wipe(seed)
 		return "", err
 	}
-	addr, _, err := keys.PublicInfo(t, seed)
+	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
 	if err != nil {
 		wipe(seed)
 		return "", err
@@ -523,7 +534,7 @@ func (s *Signer) NewKey(keyType string) (string, error) {
 	if s.draft != nil {
 		s.draft.wipe()
 	}
-	d := &draft{t: t, seed: seed, addr: addr, words: strings.Fields(mn), quiz: quiz(keys.MnemonicWords)}
+	d := &draft{t: t, seed: seed, addr: addr, words: strings.Fields(mn), quiz: quiz(t.Words())}
 	s.draft = d
 	s.touch()
 	numbers := make([]int, len(d.quiz))
@@ -596,7 +607,7 @@ func (s *Signer) SaveNewKey(answers, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	meta, err := s.ks.Add(d.t, d.seed, s.name(name))
+	meta, err := s.ks.Add(d.t, d.seed, keys.Path{}, s.name(name))
 	if err != nil {
 		return "", err
 	}
@@ -606,7 +617,7 @@ func (s *Signer) SaveNewKey(answers, name string) (string, error) {
 	d.wipe()
 	s.draft = nil
 	s.touch()
-	return marshal(AccountJSON{meta.Addr, string(meta.Type), meta.Type.Label(), meta.Name})
+	return marshal(accountJSON(meta))
 }
 
 // DiscardNewKey throws away the unsaved key from NewKey.
@@ -642,14 +653,14 @@ func (s *Signer) RestorePreview(keyType, words string) (string, error) {
 		return "", err
 	}
 	defer wipe(seed)
-	addr, _, err := keys.PublicInfo(t, seed)
+	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
 	if err != nil {
 		return "", err
 	}
 	if m, ok := s.ks.Get(addr); ok {
 		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
 	}
-	return marshal(AccountJSON{Addr: addr, Type: string(t), TypeLabel: t.Label()})
+	return marshal(preview(addr, t, keys.Path{}))
 }
 
 // Restore saves the account the words give for keyType, under name, and
@@ -665,18 +676,110 @@ func (s *Signer) Restore(keyType, words, name string) (string, error) {
 		return "", err
 	}
 	defer wipe(seed)
-	addr, _, err := keys.PublicInfo(t, seed)
+	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
 	if err != nil {
 		return "", err
 	}
 	if m, ok := s.ks.Get(addr); ok {
 		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
 	}
-	meta, err := s.ks.Add(t, seed, s.name(name))
+	meta, err := s.ks.Add(t, seed, keys.Path{}, s.name(name))
 	if err != nil {
 		return "", err
 	}
-	return marshal(AccountJSON{meta.Addr, string(meta.Type), meta.Type.Label(), meta.Name})
+	return marshal(accountJSON(meta))
+}
+
+// preview is an account not yet saved, as AccountJSON with no name.
+func preview(addr string, t keys.Type, p keys.Path) AccountJSON {
+	a := AccountJSON{Addr: addr, Type: string(t), TypeLabel: t.Label()}
+	if t == keys.XHD {
+		a.Path = p.String()
+	}
+	return a
+}
+
+// NextAccount is the account number to offer for another account of the
+// phrase of the "xhd" account addr: one past the highest on this device, as
+// Lute counts them.
+func (s *Signer) NextAccount(addr string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return 0, err
+	}
+	n, err := s.ks.NextAccount(addr)
+	return int(n), err
+}
+
+// DerivePreview returns, as AccountJSON with no name, the account at
+// account and index of the phrase of the "xhd" account addr, so the user
+// can check it before saving. It fails with ErrExists when that account is
+// already on this device.
+func (s *Signer) DerivePreview(addr string, account, index int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	p, seed, err := s.sibling(addr, account, index)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	child, _, err := keys.PublicInfo(keys.XHD, seed, p)
+	if err != nil {
+		return "", err
+	}
+	if m, ok := s.ks.Get(child); ok {
+		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
+	}
+	return marshal(preview(child, keys.XHD, p))
+}
+
+// AddDerived saves the account DerivePreview showed, under name, and
+// returns it as AccountJSON.
+func (s *Signer) AddDerived(addr string, account, index int, name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	p, seed, err := s.sibling(addr, account, index)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	child, _, err := keys.PublicInfo(keys.XHD, seed, p)
+	if err != nil {
+		return "", err
+	}
+	if m, ok := s.ks.Get(child); ok {
+		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
+	}
+	meta, err := s.ks.Add(keys.XHD, seed, p, s.name(name))
+	if err != nil {
+		return "", err
+	}
+	s.touch()
+	return marshal(accountJSON(meta))
+}
+
+// sibling checks the numbers and returns the path and the phrase's seed of
+// the "xhd" account addr. Callers hold mu and wipe the seed.
+func (s *Signer) sibling(addr string, account, index int) (keys.Path, []byte, error) {
+	const top = 1<<31 - 1
+	if account < 0 || account > top || index < 0 || index > top {
+		return keys.Path{}, nil, errors.New("account and index are whole numbers from 0 to 2147483647")
+	}
+	if m, ok := s.ks.Get(addr); !ok || m.Type != keys.XHD {
+		return keys.Path{}, nil, errors.New("not an HD account")
+	}
+	seed, err := s.ks.Seed(addr)
+	if err != nil {
+		return keys.Path{}, nil, err
+	}
+	return keys.Path{Account: uint32(account), Index: uint32(index)}, seed, nil
 }
 
 // ExistsError is returned when restoring an account already on the device.
@@ -691,7 +794,7 @@ func parsePhrase(keyType, words string) (keys.Type, []byte, error) {
 	if !t.Valid() {
 		return "", nil, fmt.Errorf("unknown account type %q", keyType)
 	}
-	seed, err := keys.MnemonicToSeed(words)
+	seed, err := keys.MnemonicToSeed(t, words)
 	return t, seed, err
 }
 

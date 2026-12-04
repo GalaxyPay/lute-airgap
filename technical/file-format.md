@@ -118,14 +118,21 @@ does this, and `SigningRequest.submit` calls it.
       "name": "Savings",
       "falconPk": "<base64>"
     },
-    { "addr": "<address>", "type": "algo25", "name": "Spending" }
+    { "addr": "<address>", "type": "algo25", "name": "Spending" },
+    { "addr": "<address>", "type": "xhd", "name": "HD", "account": 0, "index": 0 }
   ]
 }
 ```
 
-- `type`: `falcon25` (Falcon-1024, deterministic) or `algo25` (ed25519).
-  Both come from a 25-word Algorand mnemonic; the same words give a
-  different address for each type.
+- `type`: `falcon25` (Falcon-1024, deterministic), `algo25` (ed25519) or
+  `xhd` (ed25519, hierarchical deterministic). The first two come from a
+  25-word Algorand mnemonic, and the same words give a different address
+  for each; `xhd` comes from a 24-word BIP39 mnemonic. A wallet signs for
+  an `xhd` account exactly as for an `algo25` one.
+- `account`, `index`: required for `xhd`, absent otherwise. The account's
+  path under its phrase is m/44'/283'/`account`'/0/`index`; both are
+  integers from 0 to 2^31 - 1. A wallet may show them, so the user can
+  tell which of a phrase's accounts each is.
 - `falconPk`: required for `falcon25`. The address is a hash of this key, so
   a wallet must derive the address from it and refuse a mismatch, as the npm
   package's `parseAccountsFile` does. A wallet needs the key to shape fee
@@ -241,8 +248,8 @@ installed app, and a higher version code.
 
 ## Key derivation
 
-Both key types come from the 32-byte seed that a 25-word Algorand mnemonic
-encodes.
+`algo25` and `falcon25` keys come from the 32-byte seed that a 25-word
+Algorand mnemonic encodes.
 
 - `algo25`: the seed is the ed25519 seed, as for any Algorand account.
 - `falcon25`: the Falcon key seed is SHA-512/256 of `"PQK"`, the scheme id
@@ -256,3 +263,23 @@ JavaScript SDK (`pq25WordMnemonicToSeed`, `addressFromPQKey`). Fixed vectors
 in [keys_test.go](../signer/internal/keys/keys_test.go) pin the two to the
 same results, so an account created on the device can be restored in Lute
 from its recovery phrase, and the other way round.
+
+`xhd` keys come from a 24-word BIP39 mnemonic, which encodes 32 bytes of
+entropy and a checksum, and are derived as ARC-52 and
+[@algorandfoundation/xhd-wallet-api](https://github.com/algorandfoundation/xHD-Wallet-API-ts)
+define them, with Peikert's amendment (9 bits of each step cleared):
+
+- The BIP39 seed is PBKDF2-HMAC-SHA512 of the words, with the salt
+  `"mnemonic"`, no passphrase, and 2048 rounds.
+- The root key is BIP32-Ed25519's, from that seed, rehashing rather than
+  discarding a seed whose third-highest bit is set, as the library does.
+- The account's key is derived along m/44'/283'/account'/0/index, hardened
+  where marked. Its scalar signs without RFC 8032's key expansion; the
+  signature verifies as ordinary ed25519 by the address's public key.
+
+The signer stores the 32 bytes of entropy and the path, and derives the
+key when it signs. [xhd.go](../signer/internal/keys/xhd.go) ports the
+library's code, citing its lines; the tests in
+[xhd_test.go](../signer/internal/keys/xhd_test.go) hold it to the bytes two
+versions of the library produce, so a phrase from Lute or Pera gives the
+same accounts on the device.

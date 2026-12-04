@@ -23,6 +23,7 @@ import (
 	"github.com/algorand/go-algorand-sdk/v2/mnemonic"
 	"github.com/algorand/go-algorand-sdk/v2/types"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/platform"
@@ -224,7 +225,7 @@ func runOpts(t *testing.T, root string, steps []step, o runOptions) (*scripted, 
 var (
 	wordRE     = regexp.MustCompile(`(\d+)\. ([a-z]+)`)
 	wordNumRE  = regexp.MustCompile(`Word number (\d+):`)
-	wordOfRE   = regexp.MustCompile(`Word (\d+) of 25:`)
+	wordOfRE   = regexp.MustCompile(`Word (\d+) of 2[45]:`)
 	codeRE     = regexp.MustCompile(`type this code:\s+(\d{3}) (\d{3})`)
 	addressRE  = regexp.MustCompile(`Address\s*\n\s+((?:[A-Z2-7]{2,4} ?)+)`)
 	firstSetup = []step{
@@ -294,11 +295,11 @@ func TestCreateAccountAndExport(t *testing.T) {
 	if len(words) != 25 {
 		t.Fatalf("read %d words", len(words))
 	}
-	seed, err := keys.MnemonicToSeed(strings.Join(words, " "))
+	seed, err := keys.MnemonicToSeed(keys.Falcon25, strings.Join(words, " "))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAddr, wantPK, _ := keys.PublicInfo(keys.Falcon25, seed)
+	wantAddr, wantPK, _ := keys.PublicInfo(keys.Falcon25, seed, keys.Path{})
 	if addr != wantAddr {
 		t.Fatalf("screen showed %s, phrase gives %s", addr, wantAddr)
 	}
@@ -705,7 +706,7 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 	seed := []byte("an ed25519 seed of 32 bytes.....")
 	mn, _ := mnemonic.FromKey(seed)
 	words := strings.Fields(mn)
-	want, _, _ := keys.PublicInfo(keys.Algo25, seed)
+	want, _, _ := keys.PublicInfo(keys.Algo25, seed, keys.Path{})
 
 	term, _ := run(t, root, append(append([]step{}, firstSetup...), []step{
 		{when: "Choose a passphrase", keys: typed(pass + enter)},
@@ -737,6 +738,71 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 	raw, _ := os.ReadFile(filepath.Join(root, "data", "keystore.json"))
 	if !strings.Contains(string(raw), want) {
 		t.Fatal("restored account not in the keystore")
+	}
+}
+
+// An HD phrase restores its first account; "Add an account from this
+// phrase" offers the next account number and saves that account, with no
+// words typed again, and the accounts file says where each lies.
+func TestRestoreXHDAndAddAnAccount(t *testing.T) {
+	root := t.TempDir()
+	const phrase = "salon zoo engage submit smile frost later decide wing sight chaos renew lizard rely canal coral scene hobby scare step bus leaf tobacco slice"
+	words := strings.Fields(phrase)
+	seed, err := keys.MnemonicToSeed(keys.XHD, phrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := keys.PublicInfo(keys.XHD, seed, keys.Path{})
+	second, _, _ := keys.PublicInfo(keys.XHD, seed, keys.Path{Account: 1})
+
+	term, _ := run(t, root, append(append([]step{}, firstSetup...), []step{
+		{when: "Choose a passphrase", keys: typed(pass + enter)},
+		{when: "Type it again", keys: typed(pass + enter)},
+		{when: "Key storage created", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Restore an account"), repeat: true},
+		{when: "Which kind of account", keys: pick("HD, 24 words"), repeat: true},
+		{when: "Word ", repeat: true, keys: func(screen string) string {
+			n, _ := strconv.Atoi(wordOfRE.FindStringSubmatch(screen)[1])
+			w := words[n-1]
+			if len(w) > 4 {
+				w = w[:4]
+			}
+			return w + " "
+		}},
+		{when: "All words entered", keys: typed(enter)},
+		{when: "first account", keys: typed(down + enter)},
+		{when: "Account name", keys: typed(enter)},
+		{when: "Account ready", keys: typed(enter)},
+		{when: "Main menu", keys: pick("Accounts (1)"), repeat: true},
+		{when: "Create a new account", keys: pick("Account 1"), repeat: true},
+		{when: "Remove from this device", keys: pick("Add an account from this phrase"), repeat: true},
+		{when: "The next one not on this device is 1", keys: typed(enter)},
+		{when: "Address index", keys: typed(enter)},
+		{when: "Add this account?", keys: typed(down + enter)},
+		{when: "Account name", keys: typed(enter)},
+		{when: "Account ready", keys: typed(enter)},
+		{when: "Remove from this device", keys: typed(esc)},
+		{when: "Create a new account", keys: pick("Send accounts to Lute"), repeat: true},
+		{when: "Accounts written", keys: typed(enter)},
+		{when: "Main menu", keys: typed(quit)},
+	}...))
+	shown := strings.Join(strings.Fields(term.shown()), "")
+	for _, want := range []string{first, second, "m/44'/283'/1'/0/0"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("%s never shown", want)
+		}
+	}
+	raw, err := os.ReadFile(lutePath(root, "accounts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Accounts []format.Account
+	}
+	json.Unmarshal(raw, &file)
+	if len(file.Accounts) != 2 || file.Accounts[0].Addr != first || file.Accounts[1].Addr != second ||
+		file.Accounts[1].Type != "xhd" || *file.Accounts[1].Account != 1 || *file.Accounts[1].Index != 0 {
+		t.Fatalf("accounts file: %s", raw)
 	}
 }
 

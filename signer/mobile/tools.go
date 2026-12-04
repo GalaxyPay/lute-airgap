@@ -14,8 +14,15 @@ import (
 
 // ----- recovery phrase words ---------------------------------------------
 
-// MnemonicWords is how many words a recovery phrase has.
-const MnemonicWords = keys.MnemonicWords
+// PhraseWords is how many words a recovery phrase of keyType has: 25, or
+// 24 for "xhd". It is 0 for a type this signer does not know.
+func PhraseWords(keyType string) int {
+	t := keys.Type(keyType)
+	if !t.Valid() {
+		return 0
+	}
+	return t.Words()
+}
 
 // Suggest returns, as a JSON array, the words of the phrase list that start
 // with prefix, up to max of them. An empty prefix suggests nothing.

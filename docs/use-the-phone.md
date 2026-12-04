@@ -13,7 +13,7 @@ the keys on the phone, and you will type it every time you open the app.
 
 - Use several unrelated words, such as four or five picked at random. Long
   and typeable beats short and clever.
-- Make it new. It is not your 25-word recovery phrase, and should not be a
+- Make it new. It is not your recovery phrase, and should not be a
   password you use anywhere else.
 - It protects you if the phone is lost or stolen.
 - It is **not** your backup. If you forget it, you recover each account from
@@ -29,11 +29,13 @@ On **Accounts**, tap **New account**.
 
 1. **Pick the kind of key.** _Falcon-1024 (post-quantum)_ is designed to
    stay secure against quantum computers. _Ed25519 (classic)_ is the
-   standard Algorand account with the lowest fees.
-2. **Write down the 25 words**, in order, with their numbers, and note the
-   kind of key next to them. This paper is the account. Anyone who reads it
-   can take the funds; if you lose both it and the phone, the funds are
-   gone.
+   standard Algorand account with the lowest fees. _Ed25519 (HD, 24
+   words)_ is the same kind of account, made the way Lute's and Pera's HD
+   wallets make theirs: one phrase holds many accounts.
+2. **Write down the words** (25, or 24 for HD), in order, with their
+   numbers, and note the kind of key next to them. This paper is the
+   account. Anyone who reads it can take the funds; if you lose both it
+   and the phone, the funds are gone.
    - Do not photograph it, with this phone or any other.
    - Do not type it into a phone or computer that goes online.
    - Keep it somewhere safe from fire, water and other people.
@@ -128,11 +130,19 @@ write the words down again. Make sure no one is watching.
 ## Restoring an account
 
 If the phone is lost, broken or reset, or you forget the passphrase, set
-up a phone again, then on **Accounts** tap **Restore** and type the 25
+up a phone again, then on **Accounts** tap **Restore** and type the 24 or 25
 words. A few letters of each are usually enough; to fix a word, tap it.
 Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the phone shows the address
 so you can check.
+
+A 24-word phrase restores its first account. To add another account of the
+same phrase, open the account and tap **Add an account from this phrase**.
+The phone offers the next account number. Type the account number and
+address index of the account you want, check the address, and save. Lute
+shows each HD account's path, such as `44'/283'/2'/0/5`: the account
+number is the third number (here 2) and the address index is the last
+(here 5).
 
 The same recovery phrase also works on the [stick](user-guide.md#restoring-an-account),
 and the other way round.

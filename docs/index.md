@@ -94,7 +94,7 @@ recovery phrase restores an account on either.
 ## What it asks of you
 
 - A few extra seconds for each transaction.
-- Writing down a 25-word recovery phrase for each account and keeping the
+- Writing down a recovery phrase (24 or 25 words) for each account and keeping the
   paper safe. That paper is your backup.
 - Keeping the device under your control. Neither the stick nor the phone
   is a hardware wallet: someone who has it for a while could tamper with
