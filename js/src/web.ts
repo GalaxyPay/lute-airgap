@@ -1,4 +1,5 @@
-// Carrying a request on a USB stick, from a browser. With the File System
+// Carrying a request (transactions or a sign-in) on a USB stick, from a
+// browser. With the File System
 // Access API (Chrome and Edge on the desktop) the request is written into
 // the stick's folder and the signed file read straight back from it;
 // elsewhere it is downloaded and the signed file picked by hand.
@@ -6,10 +7,10 @@
 // Every function that opens a picker must be called from a click: browsers
 // allow a picker only in answer to one.
 import { FormatError, TRANSFER_DIR } from "./format.ts";
-import type { SigningRequest } from "./session.ts";
+import type { CarriedRequest } from "./session.ts";
 
 /** Saves the request as a download, under its own file name. */
-export function download(request: SigningRequest) {
+export function download(request: CarriedRequest) {
   const blob = new Blob([request.text], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -68,7 +69,7 @@ function isAbort(err: unknown) {
  * undefined if the user closed the picker.
  */
 export async function saveToFolder(
-  request: SigningRequest
+  request: CarriedRequest
 ): Promise<FileSystemDirectoryHandle | undefined> {
   let picked: FileSystemDirectoryHandle;
   try {
@@ -106,7 +107,7 @@ async function readIfThere(folder: FileSystemDirectoryHandle, name: string) {
  */
 async function deleteRequestFiles(
   folder: FileSystemDirectoryHandle,
-  request: SigningRequest
+  request: CarriedRequest
 ) {
   const perm = await (folder as Permissioned).queryPermission?.({
     mode: "readwrite",
@@ -125,7 +126,7 @@ async function deleteRequestFiles(
  * the request is there but not signed yet, or the file does not answer it.
  */
 export async function loadFromFolder(
-  request: SigningRequest,
+  request: CarriedRequest,
   folder: FileSystemDirectoryHandle
 ): Promise<boolean> {
   // Asking again would use up the click that the file picker needs.
@@ -135,7 +136,7 @@ export async function loadFromFolder(
   if (perm && perm !== "granted") return false;
   const signed = await readIfThere(folder, request.signedFileName);
   if (signed) {
-    request.submit(await signed.text());
+    await request.submit(await signed.text());
     await deleteRequestFiles(folder, request);
     return true;
   }

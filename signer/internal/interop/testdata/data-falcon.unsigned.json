@@ -1,0 +1,14 @@
+{
+  "format": "lute-airgap/data",
+  "v": 1,
+  "id": "interop-data-falcon",
+  "origin": "Lute interop fixture",
+  "signer": "ZEJ4BLG3XWAUUZQGCEDJLYIC6D2NCWHRSX5DJMDPE54PXXR7G3PCQTARXU",
+  "data": "eyJhY2NvdW50X2FkZHJlc3MiOiJQRzJWTUxVUDRaS1BTUURZV0VKT1JLTUxVNklCN0JKMjQySzM1VjdBNE9JUVhMSUVTWlNDVUtOVTQ0IiwiY2hhaW5faWQiOiJhbGdvcmFuZDpTR08xR0tTenlFN0lFUEl0VHhDQnl3OXg4Rm1uckNEZSIsImRvbWFpbiI6ImFwcC5leGFtcGxlLmNvbSIsImlzc3VlZC1hdCI6IjIwMjYtMTItMDFUMTI6MDA6MDBaIiwibm9uY2UiOiJhMWIyYzNkNCIsInJlc291cmNlcyI6WyJodHRwczovL2FwcC5leGFtcGxlLmNvbS90ZXJtcyJdLCJzdGF0ZW1lbnQiOiJTaWduIGluIHRvIEV4YW1wbGUiLCJ0eXBlIjoiZmFsY29uLTEwMjQtZGV0IiwidXJpIjoiaHR0cHM6Ly9hcHAuZXhhbXBsZS5jb20iLCJ2ZXJzaW9uIjoiMSJ9",
+  "domain": "app.example.com",
+  "authenticatorData": "KAWYKbEFHwTvAxGQZ8DOCeBSd2EokPjgh08djs4a4DQ=",
+  "requestId": "req-42",
+  "scheme": "falcon-1024-det",
+  "scope": 1,
+  "encoding": "base64"
+}

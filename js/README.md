@@ -1,7 +1,7 @@
 # @galaxypay/lute-airgap
 
-Sign Algorand transactions with keys kept on a
-[Lute Airgap](https://airgap.lute.app) device: a USB stick that boots a PC
+Sign Algorand transactions, and ARC-60 sign-ins ("Sign in with Algorand"),
+with keys kept on a [Lute Airgap](https://airgap.lute.app) device: a USB stick that boots a PC
 with no networking, or an Android phone kept offline. Ed25519 and
 Falcon-1024 keys are supported. The wallet holds only addresses. Requests and
 signatures cross the airgap as files on a USB stick or as animated QR codes.
@@ -24,7 +24,7 @@ npm install @galaxypay/lute-airgap algosdk
 | `@galaxypay/lute-airgap`          | `format`, `qr` and `session` together                                 | anywhere   |
 | `@galaxypay/lute-airgap/format`   | Read and write request, signed and accounts files; check signed files | anywhere   |
 | `@galaxypay/lute-airgap/qr`       | The animated QR codes as text: `QrEncoder`, `QrDecoder`               | anywhere\* |
-| `@galaxypay/lute-airgap/session`  | A signing request: build it, present it, accept the device's answer   | anywhere   |
+| `@galaxypay/lute-airgap/session`  | A signing or sign-in request: build, present, accept the answer       | anywhere   |
 | `@galaxypay/lute-airgap/web`      | Save to and read from the transfer stick, download, file picker       | browser    |
 | `@galaxypay/lute-airgap/qr-dom`   | Draw the QR loop on a canvas; scan the device's loop with a camera    | browser    |
 | `@galaxypay/lute-airgap/keystore` | Airgap keys in the Algorand Foundation keystore, via `key.store.sign` | anywhere   |
@@ -134,6 +134,43 @@ const scan = scanQrLoop(video, {
 request.submit(await scan.result); // rejects with CameraError if there is no camera
 ```
 
+## Signing in (ARC-60)
+
+A sign-in request carries one ARC-60 `signData` call with the AUTH scope:
+a "Sign in with Algorand" message. Give ARC-60's `StdSigData` and metadata,
+with `signer` as the address of the key that signs rather than the public
+key: for an ed25519 key the address of its public key, for a Falcon
+account its address.
+
+```ts
+import { createDataRequest } from "@galaxypay/lute-airgap/session";
+
+const request = createDataRequest({
+  signer: airgapAddr,
+  data: stdSigData.data, // base64 of the SIWA message, canonical JSON
+  domain: stdSigData.domain,
+  authenticatorData: bytesToBase64(stdSigData.authenticatorData),
+  requestId: stdSigData.requestId,
+  hdPath: stdSigData.hdPath,
+  scheme: stdSigData.scheme, // omit for ed25519
+  scope: metadata.scope, // 1
+  encoding: metadata.encoding, // "base64"
+});
+
+// Carry it as a transaction request is carried, then:
+const signature = await request.submit(signedFileText); // async: it verifies
+```
+
+The device checks the request as Lute does: AUTH scope, base64 encoding,
+authenticator data that starts with `sha256(domain)`, a SIWA message in
+canonical JSON (RFC 8785) for that domain, and a scheme that matches the
+key. It shows the message and signs `sha256(data) || sha256(authenticatorData)`.
+It cannot see which site asked; the wallet must check the domain against
+the site, as Lute does. `submit` checks that every field came back as it
+was sent and that an ed25519 signature verifies (`bad-signature` if not);
+Falcon signatures are not verified here. The web and QR transports take a
+sign-in request as they take a transaction request.
+
 ## Adding the device's accounts
 
 The device exports an accounts file (`accounts.json`, or a QR loop):
@@ -197,8 +234,8 @@ const sigs = await Promise.all([
 const blobs = await batch.signedTransactions();
 ```
 
-Keys sign only transactions, given as `bytesToSign()` ("TX" and the
-transaction). Without a batch, each `sign` call becomes its own request for
+Through the keystore, keys sign only transactions, given as `bytesToSign()`
+("TX" and the transaction); sign-ins go through `createDataRequest`. Without a batch, each `sign` call becomes its own request for
 one transaction, and the device warns that the rest of its group is missing.
 The context can also carry a `present` of its own, which overrides the
 driver's, and a `signal` to cancel. `keystore.verify` checks ed25519

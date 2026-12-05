@@ -1,6 +1,7 @@
 // Package core holds the decisions every signer front end must make the same
 // way: which reviews need more than a single action to sign, how a reviewed
-// request is signed, and when an update may be installed. It knows nothing
+// request (transactions, or an ARC-60 sign-in) is checked and signed, and
+// when an update may be installed. It knows nothing
 // of screens or files, so a front end other than the stick's terminal app
 // can call it and cannot drift from it on what is safe.
 package core
@@ -14,6 +15,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/arc60"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
@@ -87,22 +89,9 @@ func Sign(ks *keystore.Keystore, req *format.Request, rv review.File) ([][]byte,
 		}
 		key := derived[t.Signer]
 		if key == nil {
-			meta, ok := ks.Get(t.Signer)
-			if !ok {
-				return nil, errors.New("No key for that address on this device")
-			}
-			seed, err := ks.Seed(t.Signer)
-			if err != nil {
+			var err error
+			if key, err = derive(ks, t.Signer); err != nil {
 				return nil, err
-			}
-			key, err = keys.Derive(meta.Type, seed, meta.KeyPath())
-			wipe(seed)
-			if err != nil {
-				return nil, err
-			}
-			if key.Addr != t.Signer {
-				key.Dispose()
-				return nil, errors.New("A stored key does not match its address. The key storage is damaged.")
 			}
 			derived[t.Signer] = key
 		}
@@ -113,6 +102,79 @@ func Sign(ks *keystore.Keystore, req *format.Request, rv review.File) ([][]byte,
 		out[i] = blob
 	}
 	return out, nil
+}
+
+// derive makes the key for addr from the keystore. The caller disposes it.
+// A key whose address is not the one it is stored under is refused: the
+// record's type or path has been changed.
+func derive(ks *keystore.Keystore, addr string) (*keys.Key, error) {
+	meta, ok := ks.Get(addr)
+	if !ok {
+		return nil, errors.New("No key for that address on this device")
+	}
+	seed, err := ks.Seed(addr)
+	if err != nil {
+		return nil, err
+	}
+	key, err := keys.Derive(meta.Type, seed, meta.KeyPath())
+	wipe(seed)
+	if err != nil {
+		return nil, err
+	}
+	if key.Addr != addr {
+		key.Dispose()
+		return nil, errors.New("A stored key does not match its address. The key storage is damaged.")
+	}
+	return key, nil
+}
+
+// ReviewData checks a data request and explains it. An error means the
+// request can never be signed, by this device or another: it is shown in
+// place of a review. When the signer's key is on this device, the request
+// must also suit that key (its scheme and derivation path); when it is not,
+// the review says so, and there is nothing to sign.
+func ReviewData(ks *keystore.Keystore, req *format.DataRequest) (*arc60.Message, review.Data, error) {
+	m, err := arc60.Check(req)
+	if err != nil {
+		return nil, review.Data{}, err
+	}
+	own := map[string]string{}
+	for _, k := range ks.List() {
+		own[k.Addr] = k.Name
+	}
+	if meta, ok := ks.Get(req.Signer); ok {
+		if err := m.CheckKey(meta.Type, meta.KeyPath()); err != nil {
+			return nil, review.Data{}, err
+		}
+	}
+	return m, review.ReviewData(m, review.Context{Own: own}), nil
+}
+
+// SignData signs a message ReviewData passed, with a key derived for this
+// call only. Every check runs again on the key that signs. The device
+// builds the 64 bytes itself (arc60.Message.ToSign): no byte the wallet
+// supplied is signed as it came.
+func SignData(ks *keystore.Keystore, m *arc60.Message, rv review.Data) ([]byte, error) {
+	if rv.Status != review.Sign || rv.Signer != m.Request.Signer {
+		return nil, errors.New("Nothing in this request can be signed by this device")
+	}
+	again, err := arc60.Check(m.Request)
+	if err != nil {
+		return nil, err
+	}
+	meta, ok := ks.Get(again.Request.Signer)
+	if !ok {
+		return nil, errors.New("No key for that address on this device")
+	}
+	if err := again.CheckKey(meta.Type, meta.KeyPath()); err != nil {
+		return nil, err
+	}
+	key, err := derive(ks, again.Request.Signer)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Dispose()
+	return key.SignData(again.ToSign())
 }
 
 func wipe(b []byte) {

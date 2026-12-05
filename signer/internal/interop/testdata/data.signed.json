@@ -1,0 +1,14 @@
+{
+  "format": "lute-airgap/data",
+  "v": 1,
+  "id": "interop-data",
+  "origin": "Lute interop fixture",
+  "signer": "PG2VMLUP4ZKPSQDYWEJORKMLU6IB7BJ242K35V7A4OIQXLIESZSCUKNU44",
+  "data": "eyJhY2NvdW50X2FkZHJlc3MiOiJQRzJWTUxVUDRaS1BTUURZV0VKT1JLTUxVNklCN0JKMjQySzM1VjdBNE9JUVhMSUVTWlNDVUtOVTQ0IiwiY2hhaW5faWQiOiJhbGdvcmFuZDpTR08xR0tTenlFN0lFUEl0VHhDQnl3OXg4Rm1uckNEZSIsImRvbWFpbiI6ImFwcC5leGFtcGxlLmNvbSIsImlzc3VlZC1hdCI6IjIwMjYtMTItMDFUMTI6MDA6MDBaIiwibm9uY2UiOiJhMWIyYzNkNCIsInJlc291cmNlcyI6WyJodHRwczovL2FwcC5leGFtcGxlLmNvbS90ZXJtcyJdLCJzdGF0ZW1lbnQiOiJTaWduIGluIHRvIEV4YW1wbGUiLCJ0eXBlIjoiZWQyNTUxOSIsInVyaSI6Imh0dHBzOi8vYXBwLmV4YW1wbGUuY29tIiwidmVyc2lvbiI6IjEifQ==",
+  "domain": "app.example.com",
+  "authenticatorData": "KAWYKbEFHwTvAxGQZ8DOCeBSd2EokPjgh08djs4a4DQ=",
+  "requestId": "req-42",
+  "scope": 1,
+  "encoding": "base64",
+  "signature": "fvMX0Mi9SgbJhe4Sj/EDFqEDtpfCSOsdSRrpzUjWJvivp+LaifLtwm50hBCmHMgnwPGtB0BWuddELxG3zENcAw=="
+}

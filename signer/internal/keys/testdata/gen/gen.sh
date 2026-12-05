@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regenerates ../xhd_vectors.json in a Node container (see gen.mjs). Running
-# it again must leave the file unchanged.
+# Regenerates ../xhd_vectors.json and the ARC-60 vectors in a Node container
+# (see gen.mjs and arc60.mjs). Running it again must leave both unchanged.
 #
 #   ./gen.sh          install from the lockfile and write the vectors
 #   ./gen.sh --lock   first time, or after changing package.json: write the lockfile too
@@ -21,4 +21,4 @@ exec docker run --rm \
 	-w $dir \
 	-e CI=true \
 	node:24-bookworm-slim \
-	sh -c "corepack enable >/dev/null && $install --store-dir /pnpm-store >/dev/null && node gen.mjs"
+	sh -c "corepack enable >/dev/null && $install --store-dir /pnpm-store >/dev/null && node gen.mjs && node arc60.mjs"

@@ -1,8 +1,10 @@
-// Package testutil builds transactions and request files for tests.
+// Package testutil builds transactions and request files, of transactions
+// and of sign-ins, for tests.
 package testutil
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 
@@ -86,6 +88,34 @@ func Unsigned(id string, items []Item, extra map[string]any) []byte {
 	file := map[string]any{"format": "lute-airgap/txns", "v": 1, "id": id, "txns": txns}
 	for k, v := range extra {
 		file[k] = v
+	}
+	out, err := json.Marshal(file)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// SignIn serializes a data request, a "Sign in with Algorand" message for
+// domain, the way a wallet does: signer is the address of the key asked to
+// sign, account the account signing in, scheme "ed25519" or
+// "falcon-1024-det". The message is canonical JSON (RFC 8785), and the
+// authenticator data is the domain's hash.
+func SignIn(id, signer, account, domain, scheme string) []byte {
+	// Keys in sorted order and plain ASCII values: this is canonical.
+	msg := `{"account_address":"` + account + `","chain_id":"algorand:wGHE2Pwdvd7S12BL5FaOP20EGYesN73k",` +
+		`"domain":"` + domain + `","issued-at":"2026-01-01T00:00:00Z","nonce":"n0nce",` +
+		`"statement":"Sign in to the example site","type":"` + scheme + `",` +
+		`"uri":"https://` + domain + `/login","version":"1"}`
+	auth := sha256.Sum256([]byte(domain))
+	file := map[string]any{
+		"format": "lute-airgap/data", "v": 1, "id": id, "signer": signer,
+		"data": base64.StdEncoding.EncodeToString([]byte(msg)), "domain": domain,
+		"authenticatorData": base64.StdEncoding.EncodeToString(auth[:]),
+		"scope":             1, "encoding": "base64",
+	}
+	if scheme != "ed25519" {
+		file["scheme"] = scheme
 	}
 	out, err := json.Marshal(file)
 	if err != nil {

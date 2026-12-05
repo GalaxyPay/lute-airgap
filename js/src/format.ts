@@ -9,6 +9,7 @@ import {
   addressFromPQKey,
   base64ToBytes,
   bytesToBase64,
+  decodeAddress,
   decodeSignedTransaction,
   decodeUnsignedTransaction,
   FALCON_1024_SCHEME,
@@ -18,14 +19,17 @@ import {
 } from "algosdk";
 
 export const TXNS_FORMAT = "lute-airgap/txns";
+/** A sign-in request: one ARC-60 data signature. */
+export const DATA_FORMAT = "lute-airgap/data";
 export const ACCOUNTS_FORMAT = "lute-airgap/accounts";
 export const FORMAT_VERSION = 1;
 
 /** Folder on the transfer stick that both sides read and write. */
 export const TRANSFER_DIR = "lute-airgap";
 /**
- * A transaction file, lute-<id>.json, is renamed lute-<id>.signed.json when
- * the device signs it. Readers go by the contents, not the name.
+ * A request file, lute-<id>.json, is renamed lute-<id>.signed.json when the
+ * device signs it. Transaction and sign-in requests are named alike: readers
+ * go by the contents, not the name.
  */
 export const UNSIGNED_SUFFIX = ".json";
 export const SIGNED_SUFFIX = ".signed.json";
@@ -34,6 +38,9 @@ export const ACCOUNTS_FILE = "accounts.json";
 /** Largest file either side reads, and largest payload a QR transfer carries. */
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_TXNS = 256;
+/** Largest ARC-60 message, and authenticator data, a data request carries. */
+export const MAX_DATA_BYTES = 16 * 1024;
+export const MAX_AUTHENTICATOR_BYTES = 1024;
 
 /**
  * falcon25 and algo25 keys come from 25-word Algorand phrases; xhd keys are
@@ -124,6 +131,8 @@ export interface AccountsFile {
  * - `mismatch`: what came back is not what was requested: a different
  *   number of transactions, or a signature over another transaction.
  * - `key-mismatch`: a Falcon account whose address is not its public key's.
+ * - `bad-signature`: a sign-in came back with a signature that does not
+ *   verify under the signer's key.
  * - `nothing-to-sign`: a request built with no transaction to sign.
  * - `closed`: a file submitted to a request already answered or cancelled.
  */
@@ -140,6 +149,7 @@ export type FormatErrorCode =
   | "not-a-transaction"
   | "mismatch"
   | "key-mismatch"
+  | "bad-signature"
   | "nothing-to-sign"
   | "closed";
 
@@ -462,6 +472,216 @@ export function matchSignedToRequest(
   });
 }
 
+/**
+ * A sign-in request (ARC-60, AUTH scope), before or after the device has
+ * signed it. The fields are ARC-60's StdSigData and metadata, with the
+ * signer given as the address of the key that signs. The device checks the
+ * message as Lute does, shows it, and signs
+ * sha256(data) || sha256(authenticatorData). See technical/file-format.md.
+ */
+export interface DataFile {
+  format: typeof DATA_FORMAT;
+  v: typeof FORMAT_VERSION;
+  id: string;
+  created?: string;
+  origin?: string;
+  /**
+   * Address of the key asked to sign: the address of an ed25519 public key,
+   * or the address of a Falcon account.
+   */
+  signer: string;
+  /** Base64 of the message: a SIWA object as canonical JSON (RFC 8785). */
+  data: string;
+  domain: string;
+  /** Base64; starts with sha256(domain). */
+  authenticatorData: string;
+  requestId?: string;
+  /** For an xhd account, its path, m/44'/283'/account'/0/index. */
+  hdPath?: string;
+  /** "ed25519" (the default) or "falcon-1024-det". */
+  scheme?: string;
+  /** 1, AUTH: the only scope the device signs. */
+  scope: number;
+  /** "base64": the only encoding the device reads. */
+  encoding: string;
+  /** Added by the device: base64 of the signature. */
+  signature?: string;
+}
+
+/** The fields a wallet supplies for a sign-in request. */
+export type DataFields = Omit<
+  DataFile,
+  "format" | "v" | "id" | "signature" | "created" | "origin"
+>;
+
+/** The format a file declares, such as TXNS_FORMAT or DATA_FORMAT, or undefined. */
+export function fileFormat(contents: FileContents): string | undefined {
+  try {
+    const f = parseJson(contents, "File").format;
+    return typeof f === "string" ? f : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function checkDataFields(f: DataFields) {
+  if (!isValidAddress(f.signer))
+    throw new FormatError("The request has an invalid signer", "malformed");
+  const data = b64(f.data, "The data to sign");
+  if (data.length === 0 || data.length > MAX_DATA_BYTES)
+    throw new FormatError(
+      "The data to sign is missing or too big",
+      "malformed"
+    );
+  if (typeof f.domain !== "string" || !f.domain || f.domain.length > 255)
+    throw new FormatError("Missing or malformed domain", "malformed");
+  if (
+    b64(f.authenticatorData, "The authenticator data").length >
+    MAX_AUTHENTICATOR_BYTES
+  )
+    throw new FormatError("The authenticator data is too big", "malformed");
+  for (const [k, max] of [
+    ["requestId", 128],
+    ["hdPath", 64],
+    ["scheme", 32],
+  ] as const) {
+    const v = f[k];
+    if (v !== undefined && (typeof v !== "string" || !v || v.length > max))
+      throw new FormatError(`Malformed ${k}`, "malformed");
+  }
+  if (!Number.isInteger(f.scope))
+    throw new FormatError("The request has no scope", "malformed");
+  if (typeof f.encoding !== "string" || !f.encoding || f.encoding.length > 32)
+    throw new FormatError("Missing or malformed encoding", "malformed");
+}
+
+/** Builds a sign-in request. Only its shape is checked here; the device checks the rest. */
+export function buildDataFile(
+  id: string,
+  fields: DataFields,
+  extra: Pick<DataFile, "origin" | "created"> = {}
+): DataFile {
+  checkDataFields(fields);
+  const file: DataFile = {
+    format: DATA_FORMAT,
+    v: FORMAT_VERSION,
+    id: checkId(id),
+    ...extra,
+    signer: fields.signer,
+    data: fields.data,
+    domain: fields.domain,
+    authenticatorData: fields.authenticatorData,
+    // In the order the device writes them.
+    ...(fields.requestId !== undefined ? { requestId: fields.requestId } : {}),
+    ...(fields.hdPath !== undefined ? { hdPath: fields.hdPath } : {}),
+    ...(fields.scheme !== undefined ? { scheme: fields.scheme } : {}),
+    scope: fields.scope,
+    encoding: fields.encoding,
+  };
+  return file;
+}
+
+/** Reads a sign-in request, signed or not, checking the shape of every field. */
+export function parseDataFile(contents: FileContents): DataFile {
+  const data = parseJson(contents, "Data request");
+  checkHeader(data, DATA_FORMAT, "a Lute Airgap data request");
+  const fields = data as unknown as DataFields;
+  checkDataFields(fields);
+  const file = buildDataFile(checkId(data.id), fields, {
+    ...(data.created !== undefined
+      ? { created: optionalString(data.created, "created", 64) }
+      : {}),
+    ...(data.origin !== undefined
+      ? { origin: optionalString(data.origin, "origin", 128) }
+      : {}),
+  });
+  if (data.signature !== undefined) {
+    const sig = b64(data.signature, "The signature");
+    if (sig.length === 0 || sig.length > 2048)
+      throw new FormatError("The signature is malformed", "malformed");
+    file.signature = data.signature as string;
+  }
+  return file;
+}
+
+/** The fields the device echoes back, which must come back unchanged. */
+const ECHOED = [
+  "signer",
+  "data",
+  "domain",
+  "authenticatorData",
+  "requestId",
+  "hdPath",
+  "scheme",
+  "scope",
+  "encoding",
+] as const;
+
+/**
+ * The wallet's check that a signed sign-in answers the request it made:
+ * same id, every field as it was sent, and a signature. Returns the
+ * signature. It does not verify it: see verifyDataSignature.
+ */
+export function matchSignedData(request: DataFile, signed: DataFile) {
+  if (signed.id !== request.id)
+    throw new FormatError(
+      "This file is for a different request. Pick the file whose name matches the one you saved.",
+      "wrong-request"
+    );
+  if (!signed.signature)
+    throw new FormatError(
+      "This sign-in has not been signed yet. Take it to the airgapped device and sign it there first.",
+      "unsigned"
+    );
+  for (const k of ECHOED)
+    if (signed[k] !== request[k])
+      throw new FormatError(
+        "The signed file does not match the sign-in that was requested",
+        "mismatch"
+      );
+  return base64ToBytes(signed.signature);
+}
+
+async function sha256(bytes: Uint8Array) {
+  return new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes as BufferSource)
+  );
+}
+
+/** What the device signs: sha256(data) || sha256(authenticatorData), 64 bytes. */
+export async function dataBytesToSign(file: DataFile) {
+  const out = new Uint8Array(64);
+  out.set(await sha256(base64ToBytes(file.data)), 0);
+  out.set(await sha256(base64ToBytes(file.authenticatorData)), 32);
+  return out;
+}
+
+/**
+ * Whether an ed25519 signature on a sign-in verifies under the signer's
+ * key, with the host's own Ed25519. A Falcon signature (scheme
+ * "falcon-1024-det") is not checked here: undefined.
+ */
+export async function verifyDataSignature(
+  file: DataFile,
+  signature: Uint8Array
+): Promise<boolean | undefined> {
+  if ((file.scheme ?? "ed25519") !== "ed25519") return undefined;
+  if (signature.length !== 64) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    decodeAddress(file.signer).publicKey as BufferSource,
+    { name: "Ed25519" },
+    false,
+    ["verify"]
+  );
+  return crypto.subtle.verify(
+    { name: "Ed25519" },
+    key,
+    signature as BufferSource,
+    (await dataBytesToSign(file)) as BufferSource
+  );
+}
+
 export function buildAccountsFile(accounts: AirgapAccount[]): AccountsFile {
   return { format: ACCOUNTS_FORMAT, v: FORMAT_VERSION, accounts };
 }
@@ -531,11 +751,11 @@ export function sameBytes(a: Uint8Array, b: Uint8Array) {
 }
 
 /** The file's text, exactly as written to the stick. */
-export function serialize(file: TxnsFile | AccountsFile) {
+export function serialize(file: TxnsFile | DataFile | AccountsFile) {
   return JSON.stringify(file, null, 2) + "\n";
 }
 
 /** The file's bytes, exactly as written to the stick or sent as QR codes. */
-export function serializeBytes(file: TxnsFile | AccountsFile) {
+export function serializeBytes(file: TxnsFile | DataFile | AccountsFile) {
   return new TextEncoder().encode(serialize(file));
 }

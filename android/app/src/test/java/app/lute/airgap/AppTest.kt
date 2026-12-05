@@ -440,6 +440,23 @@ class ModelsTest {
         assertEquals("", r.txns[1].raw)
     }
 
+    @Test fun parsesASignIn() {
+        val json = """
+            {"id":"d1","kind":"data","request":"signin0001","network":{"name":"","known":false,"unit":""},"toSign":1,"total":1,"fee":"",
+             "warnings":[{"text":"This device cannot see which site asked.","danger":false}],"flagged":1,"dangers":0,"needsCare":false,"canSign":true,
+             "txns":[],"data":{"headline":"Sign in to example.com","status":"sign","signer":"S",
+             "fields":[{"label":"Account","value":"A","address":true,"name":"Savings"}],"raw":"{}"}}
+        """.trimIndent()
+        val r = Review.parse(json)
+        val d = r.data!!
+        assertEquals("Sign in to example.com", d.headline)
+        assertEquals(TxnStatus.Sign, d.status)
+        assertEquals("Savings", d.fields[0].name)
+        assertEquals("{}", d.raw)
+        assertTrue(r.txns.isEmpty())
+        assertEquals(null, Review.parse(json.replace("\"kind\":\"data\"", "\"kind\":\"txns\"")).data)
+    }
+
     @Test fun parsesAPolicy() {
         val p = Policy.parse("""{"ok":false,"lockedDown":false,"findings":[{"level":"block","text":"Airplane mode is off."},{"level":"warn","text":"x"}]}""")
         assertEquals(listOf(Level.Block, Level.Warn), p.findings.map { it.level })

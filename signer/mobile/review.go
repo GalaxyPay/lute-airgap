@@ -10,6 +10,11 @@ import (
 type ReviewJSON struct {
 	// ID is passed to Sign or Discard.
 	ID string `json:"id"`
+	// Kind is "txns" for transactions, or "data" for a sign-in, whose
+	// review is in Data; Network, Fee and Txns are then empty, and ToSign
+	// and Total count the one signature.
+	Kind string    `json:"kind"`
+	Data *DataJSON `json:"data,omitempty"`
 	// Request is the request's own id, from Lute.
 	Request string      `json:"request"`
 	Network NetworkJSON `json:"network"`
@@ -77,6 +82,18 @@ type FieldJSON struct {
 	Name string `json:"name,omitempty"`
 }
 
+// DataJSON is a sign-in (an ARC-60 data request). Its warnings, the
+// standing cautions among them, are the review's own.
+type DataJSON struct {
+	Headline string `json:"headline"`
+	// Status is "sign" or "noKey".
+	Status string      `json:"status"`
+	Signer string      `json:"signer"`
+	Fields []FieldJSON `json:"fields"`
+	// Raw is the message as indented JSON, printable ASCII and newlines.
+	Raw string `json:"raw"`
+}
+
 var statusNames = map[review.Status]string{review.Sign: "sign", review.NoKey: "noKey", review.ContextOnly: "context"}
 
 func clean(list []review.Warning) []WarningJSON {
@@ -90,6 +107,7 @@ func clean(list []review.Warning) []WarningJSON {
 func reviewJSON(id string, rv review.File) ReviewJSON {
 	out := ReviewJSON{
 		ID:      id,
+		Kind:    "txns",
 		Request: review.Printable(rv.ID, 64),
 		Network: NetworkJSON{
 			Name:  review.Printable(rv.Network.Name, 120),
@@ -119,15 +137,55 @@ func reviewJSON(id string, rv review.File) ReviewJSON {
 		if t.Group != nil {
 			tj.Group = &GroupJSON{Position: t.Group.Position, Size: t.Group.Size}
 		}
-		for _, f := range t.Fields {
-			tj.Fields = append(tj.Fields, FieldJSON{
-				Label:   review.Printable(f.Label, 60),
-				Value:   review.Printable(f.Value, 600),
-				Address: f.Address,
-				Name:    review.Printable(f.Name, 40),
-			})
-		}
+		tj.Fields = fieldsJSON(t.Fields)
 		out.Txns = append(out.Txns, tj)
 	}
 	return out
+}
+
+func fieldsJSON(fields []review.Field) []FieldJSON {
+	out := []FieldJSON{}
+	for _, f := range fields {
+		out = append(out, FieldJSON{
+			Label:   review.Printable(f.Label, 60),
+			Value:   review.Printable(f.Value, 600),
+			Address: f.Address,
+			Name:    review.Printable(f.Name, 40),
+		})
+	}
+	return out
+}
+
+func dataReviewJSON(id string, rv review.Data) ReviewJSON {
+	dangers := 0
+	for _, w := range rv.Warnings {
+		if w.Severity == review.Danger {
+			dangers++
+		}
+	}
+	canSign := rv.Status == review.Sign
+	toSign := 0
+	if canSign {
+		toSign = 1
+	}
+	return ReviewJSON{
+		ID:        id,
+		Kind:      "data",
+		Request:   review.Printable(rv.ID, 64),
+		ToSign:    toSign,
+		Total:     1,
+		Warnings:  clean(rv.Warnings),
+		Flagged:   len(rv.Warnings),
+		Dangers:   dangers,
+		NeedsCare: dangers > 0,
+		CanSign:   canSign,
+		Txns:      []TxnJSON{},
+		Data: &DataJSON{
+			Headline: review.Printable(rv.Headline, 600),
+			Status:   statusNames[rv.Status],
+			Signer:   rv.Signer,
+			Fields:   fieldsJSON(rv.Fields),
+			Raw:      rv.Raw,
+		},
+	}
 }

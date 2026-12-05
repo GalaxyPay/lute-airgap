@@ -127,6 +127,34 @@ transaction bytes in the request.
 - After signing, each signature is verified against the public key before it
   is written out.
 
+### Signing in
+
+A wallet may also ask for a sign-in, an ARC-60 data signature over a "Sign
+in with Algorand" message ([arc60.go](../signer/internal/arc60/arc60.go),
+[review/data.go](../signer/internal/review/data.go), `SignData` in
+[core.go](../signer/internal/core/core.go)). It moves no funds, but it lets
+a site treat the person as the account's owner.
+
+- The device never signs bytes the wallet supplies. It parses the message,
+  refuses anything but a SIWA object in canonical JSON for the domain the
+  request names, with authenticator data bound to that domain, and computes
+  `sha256(data) || sha256(authenticatorData)` itself. These 64 bytes cannot
+  pass for a transaction: a transaction's bytes to sign are "TX" and a
+  msgpack transaction, which with a sender and a genesis hash alone is over
+  64 bytes. `Key.SignData` in [keys.go](../signer/internal/keys/keys.go)
+  takes only those 64 bytes.
+- Every field of the message is shown, the account and the key that signs
+  (when they differ) in full, with the message raw on Tab or Show raw. Two
+  cautions stand on every sign-in: the device cannot see which site asked,
+  so the person must check the domain; and it has no trusted clock, so the
+  times it shows are not enforced. A chain it does not recognize raises a
+  third.
+- The request must suit the key that signs: its scheme, and for an HD
+  account its derivation path. Every check runs again at signing, on the
+  key derived for it, and the signature is verified before it is written.
+
+The confirmation is the same as for transactions.
+
 ### Confirming a signature
 
 [app.go](../signer/internal/app/app.go), `decide`. How much the last screen
@@ -224,11 +252,12 @@ else, and a missing or damaged file means defaults.
 
 ### What leaves the device
 
-Signed transactions and public addresses (with Falcon public keys), written
-to the `lute-airgap` folder of the transfer stick. The transfer stick is
-mounted `noexec,nosuid,nodev`, only for the duration of an operation, and
-unmounted before the user is told to remove it. See
-[file-format.md](file-format.md).
+Signed transactions, signed sign-ins and public addresses (with Falcon
+public keys), written to the `lute-airgap` folder of the transfer stick. A
+signed sign-in carries the message it signs, and so whatever the site put
+in it. The transfer stick is mounted `noexec,nosuid,nodev`, only for the
+duration of an operation, and unmounted before the user is told to remove
+it. See [file-format.md](file-format.md).
 
 ## The phone
 
@@ -257,8 +286,8 @@ its API to the app.
 
 - Seeds and the master key never leave Go. The app gets accounts,
   reviews and signed files, as JSON or bytes.
-- A request is signed only as it was reviewed: `Review` keeps the request
-  and returns an id, and `Sign` takes that id, signs those bytes once, and
+- A request, transactions or a sign-in, is signed only as it was
+  reviewed: `Review` keeps the request and returns an id, and `Sign` takes that id, signs those bytes once, and
   forgets them. Kotlin cannot substitute other bytes.
 - The rules the stick applies are the same code, moved into
   [internal/core](../signer/internal/core/core.go): signing, the rule for

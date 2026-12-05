@@ -106,6 +106,28 @@ If a code will not read, tap **Slower** under it (on the phone or in
 Lute), and check that the screen is bright and not reflecting a light.
 Both remember the speed you choose.
 
+### Signing in to a site
+
+Some sites ask you to prove you hold an account by signing a short message
+("Sign in with Algorand"). With an Airgap account, Lute shows the sign-in
+request as a moving QR code, just as it does a transaction, and you scan
+it with **Sign**.
+
+The phone shows the sign-in on one page: the site's name (its domain), the
+account signing in, the message the site wrote and the network it names.
+Signing moves no funds and is not a transaction, but it does let the site
+treat you as the owner of the account, so:
+
+- **Check the domain.** The phone cannot see which site asked. Sign only if
+  the domain shown is the site you are signing in to.
+- **Check the times**, if any are shown. The phone is kept offline and does
+  not check them for you.
+
+Scroll to the end, then slide to sign, or tap **Reject**. Lute reads the
+signed code back as it does for a transaction. A request the phone cannot
+sign safely, such as one whose message is not for the domain it names, is
+refused before it is shown.
+
 ## 5. Locking
 
 The keys lock, and the passphrase is needed again:

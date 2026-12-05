@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import app.lute.airgap.DataReview
 import app.lute.airgap.Field
 import app.lute.airgap.Group
 import app.lute.airgap.Network
@@ -40,6 +41,20 @@ fun review(txns: Int, warnings: List<Warning> = emptyList(), fields: Int = 3) = 
             raw = "{\n  \"amt\": ${i}000000,\n  \"type\": \"pay\"\n}",
         )
     },
+)
+
+/** A sign-in with the standing cautions and [fields] fields. */
+fun signIn(fields: Int = 6, canSign: Boolean = true) = Review(
+    id = "d1", request = "signin0001",
+    network = Network("", true, ""), toSign = if (canSign) 1 else 0, total = 1, fee = "",
+    warnings = listOf(Warning("This device cannot see which site asked.", danger = false)),
+    flagged = 1, needsCare = false, canSign = canSign, txns = emptyList(),
+    data = DataReview(
+        headline = "Sign in to example.com", status = if (canSign) TxnStatus.Sign else TxnStatus.NoKey, signer = ADDR,
+        fields = listOf(Field("Domain", "example.com", false), Field("Account", ADDR, true, "Savings")) +
+            (3..fields).map { Field("Field $it", "value $it", false) },
+        raw = listOf("{", "  \"domain\": \"example.com\"", "}").joinToString("\n"),
+    ),
 )
 
 private val danger = Warning("REKEY: hands ALL control of this account to another address.", danger = true)
@@ -161,5 +176,35 @@ class ReviewContentTest {
         rule.onNodeWithTag("reject").performClick()
         assertEquals(1, rejected)
         assertEquals(0, signed)
+    }
+
+    @Test fun aSignInIsOnePageWithTheSlide() {
+        show(signIn())
+        rule.onNodeWithText("Sign in to example.com").assertExists()
+        rule.onNodeWithTag("position").assertDoesNotExist()
+        rule.onNodeWithTag("cautions").assertExists()
+        rule.onNodeWithTag("own-name", useUnmergedTree = true).assertTextEquals(" · Savings")
+        read()
+        rule.slide(1.2f)
+        assertEquals(1, signed)
+    }
+
+    @Test fun aSignInWaitsForTheEndOfThePage() {
+        show(signIn(fields = 40))
+        rule.slide(1.2f)
+        assertEquals("signed before reading", 0, signed)
+        read()
+        rule.slide(1.2f)
+        assertEquals(1, signed)
+    }
+
+    @Test fun aSignInShowsItsMessageRaw() {
+        show(signIn())
+        rule.onNodeWithTag("raw-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("\"domain\": \"example.com\"", substring = true).assertExists()
+        rule.onNodeWithText("Account").assertDoesNotExist()
+        rule.onNodeWithTag("reject").performClick()
+        assertEquals(1, rejected)
     }
 }

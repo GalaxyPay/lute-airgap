@@ -1,10 +1,11 @@
 // Package interop pins the contract with wallets, which use the npm package
 // in js/.
 //
-// testdata/request.unsigned.json is written by the package's own code
+// testdata/request.unsigned.json, and the sign-in requests data.unsigned.json
+// and data-falcon.unsigned.json, are written by the package's own code
 // (js/scripts/make-request.ts, run with js/test.sh pnpm make-request). This
-// test signs it and compares the result with golden files, which the
-// package's tests in turn read and check against the request. Both
+// test signs them and compares the results with golden files, which the
+// package's tests in turn read and check against the requests. Both
 // signature schemes are deterministic, so the output is byte-for-byte
 // stable.
 //
@@ -24,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/arc60"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/review"
@@ -112,4 +114,51 @@ func TestSignsARequestWrittenByLute(t *testing.T) {
 	}
 	golden(t, "request.signed.json", format.BuildSigned(req, stxns))
 	golden(t, "accounts.json", format.BuildAccounts(accounts))
+}
+
+// The package's sign-in requests, data.unsigned.json (an ed25519 key) and
+// data-falcon.unsigned.json, signed by the same keys. The package's tests
+// check the answers and verify the signatures.
+func TestSignsASignInWrittenByLute(t *testing.T) {
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	for _, c := range []struct {
+		name string
+		kt   keys.Type
+	}{{"data", keys.Algo25}, {"data-falcon", keys.Falcon25}} {
+		raw, err := os.ReadFile(filepath.Join("testdata", c.name+".unsigned.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := format.ParseData(raw)
+		if err != nil {
+			t.Fatalf("Lute's sign-in was refused: %v", err)
+		}
+		m, err := arc60.Check(req)
+		if err != nil {
+			t.Fatalf("Lute's sign-in failed a check: %v", err)
+		}
+		k, err := keys.Derive(c.kt, seed, keys.Path{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer k.Dispose()
+		if k.Addr != req.Signer {
+			t.Fatalf("%s is for %s, not this key", c.name, req.Signer)
+		}
+		if err := m.CheckKey(c.kt, keys.Path{}); err != nil {
+			t.Fatal(err)
+		}
+		rv := review.ReviewData(m, review.Context{Own: map[string]string{k.Addr: "Interop"}})
+		if rv.Status != review.Sign || rv.Headline != "Sign in to app.example.com" {
+			t.Fatalf("unexpected review: %+v", rv)
+		}
+		sig, err := k.SignData(m.ToSign())
+		if err != nil {
+			t.Fatal(err)
+		}
+		golden(t, c.name+".signed.json", format.BuildSignedData(req, sig))
+	}
 }

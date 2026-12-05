@@ -417,14 +417,14 @@ func TestReviewAndSign(t *testing.T) {
 		{when: "not right", keys: typed(pass + enter)},
 		// Right and Left move between transactions, but Right never signs,
 		// and Esc on the last rejects.
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		{when: "Transaction 1 of 2: Payment", keys: typed(right)},
 		{when: "Transaction 2 of 2: Payment", keys: typed(left)},
 		{when: "Transaction 1 of 2: Payment", keys: typed(right)},
 		{when: "Transaction 2 of 2: Payment", keys: typed(right)},
 		{when: "Transaction 2 of 2: Payment", keys: typed(esc)},
 		// Nothing unusual about this request: Enter on the last signs.
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		{when: "Transaction 1 of 2: Payment", keys: typed(enter), repeat: true},
 		{when: "Transaction 2 of 2: Payment", keys: typed(enter), repeat: true},
 		{when: "1 transaction signed", keys: typed(quit)},
@@ -484,6 +484,69 @@ func TestReviewAndSign(t *testing.T) {
 	}
 }
 
+// A sign-in has a screen of its own, with the raw message a Tab away; Esc
+// rejects it, and Enter signs it into a file of the same format, with the
+// signature added. One that does not suit the key is refused before review.
+func TestSignIn(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	path := lutePath(root, "lute-signin0001.json")
+	os.WriteFile(path, testutil.SignIn("signin0001", addr, addr, "example.com", "falcon-1024-det"), 0o644)
+	os.WriteFile(lutePath(root, "lute-signin0002.json"), testutil.SignIn("signin0002", addr, addr, "example.com", "ed25519"), 0o644)
+
+	choose := func(name string) func(string) string {
+		return func(screen string) string {
+			if strings.Contains(screen, "Choose a request") {
+				return pick(name)(screen)
+			}
+			return pick("Sign a request")(screen)
+		}
+	}
+	steps := []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: choose("lute-signin0002.json"), repeat: true},
+		{when: "Choose a request", keys: pick("lute-signin0002.json"), repeat: true},
+		{when: "Something went wrong", keys: typed(enter)},
+		{when: "Main menu", keys: choose("lute-signin0001.json"), repeat: true},
+		{when: "Choose a request", keys: pick("lute-signin0001.json"), repeat: true},
+		{when: "Sign in to example.com", keys: typed("\t")},
+		{when: `"statement": "Sign in to the example site"`, keys: typed("\t")},
+		{when: "Sign in to example.com", keys: typed(esc)},
+		{when: "Main menu", keys: choose("lute-signin0001.json"), repeat: true},
+		{when: "Choose a request", keys: pick("lute-signin0001.json"), repeat: true},
+		{when: "Sign in to example.com", keys: typed(enter), repeat: true},
+		{when: "Sign-in to example.com signed", keys: typed(quit)},
+	}
+	term, _ := run(t, root, steps)
+	shown := term.shown()
+	for _, want := range []string{
+		"It moves no funds", "cannot see which site asked", "no clock it can trust", "A sign-in",
+		"Algorand MainNet", `"Savings", an account on this device`, "falcon-1024-det",
+		`asks for the "ed25519" signature scheme`,
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("never shown: %q", want)
+		}
+	}
+	if strings.Contains(shown, "Type yes") {
+		t.Error("a sign-in asked for yes")
+	}
+	raw, err := os.ReadFile(strings.TrimSuffix(path, ".json") + ".signed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := format.ParseData(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed.ID != "signin0001" || signed.Signer != addr || len(signed.Signature) < 600 {
+		t.Fatalf("signed file: %s", raw)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("the unsigned file was left beside the signed one")
+	}
+}
+
 func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	root := t.TempDir()
 	addr, _ := createAccount(t, root)
@@ -495,7 +558,7 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 
 	signedPath := strings.TrimSuffix(path, ".json") + ".signed.json"
 	open := []step{
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		{when: "REKEY: hands ALL control", keys: typed(enter), repeat: true},
 	}
 	steps := []step{{when: "Unlock", keys: typed(pass + enter)}}
@@ -527,7 +590,7 @@ func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	os.WriteFile(signedPath, testutil.Unsigned("rekeyreq01", []testutil.Item{{Txn: tx, Signer: addr}}, nil), 0o644)
 	steps = []step{
 		{when: "Unlock", keys: typed(pass + enter)},
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		{when: "The stick holds 1 signed request", keys: typed(enter)},
 		{when: "Main menu", keys: typed(quit)},
 	}
@@ -574,7 +637,7 @@ func TestSignedRequestsCanBeDeleted(t *testing.T) {
 		{when: "Unlock", keys: typed(pass + enter)},
 		// The signed requests are not in the way: the one left to sign opens
 		// without a menu.
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		{when: "Transaction 1 of 1: Payment", keys: typed(esc)},
 		{when: "Main menu", keys: pick("Device"), repeat: true},
 		{when: "Device", keys: pick("Signed requests"), repeat: true},
@@ -609,7 +672,7 @@ func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 	const reason = "A keyboard was connected after you typed your passphrase."
 
 	open := []step{
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		{when: "Transaction 1 of 1: Payment", keys: typed(enter), repeat: true},
 	}
 	steps := []step{{when: "Unlock", keys: typed(pass + enter)}}
@@ -1087,7 +1150,7 @@ func TestReviewShowsATransactionRaw(t *testing.T) {
 
 	steps := []step{
 		{when: "Unlock", keys: typed(pass + enter)},
-		{when: "Main menu", keys: pick("Sign transactions"), repeat: true},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
 		// Tab shows the transaction raw, with its warning still above it...
 		{when: "Show raw", keys: typed("\t")},
 		{when: `"rekey": "` + thief + `"`, keys: typed("\t")},

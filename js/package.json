@@ -1,6 +1,6 @@
 {
   "name": "@galaxypay/lute-airgap",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Sign Algorand transactions with keys kept on a Lute Airgap device: the file format, animated QR transfer, signing sessions and a keystore adapter",
   "author": "Andrew Funk",
   "license": "MIT",
