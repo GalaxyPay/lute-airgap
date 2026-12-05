@@ -59,6 +59,23 @@ data class Txn(
     val raw: String = "",
 )
 
+/**
+ * A sign-in (an ARC-60 data request): one message to sign, not a
+ * transaction. [status] is Sign or NoKey; its warnings are the review's.
+ */
+data class DataReview(
+    val headline: String,
+    val status: TxnStatus,
+    val signer: String,
+    val fields: List<Field>,
+    /** The message as indented JSON, printable ASCII only: for the raw view. */
+    val raw: String = "",
+)
+
+/**
+ * A reviewed request: transactions in [txns], or a sign-in in [data], when
+ * [network], [fee] and [txns] are empty.
+ */
 data class Review(
     val id: String,
     val request: String,
@@ -73,18 +90,19 @@ data class Review(
     val needsCare: Boolean,
     val canSign: Boolean,
     val txns: List<Txn>,
+    val data: DataReview? = null,
 ) {
     companion object {
         fun parse(json: String): Review {
             val o = JSONObject(json)
-            val net = o.getJSONObject("network")
+            val net = o.optJSONObject("network")
             return Review(
                 id = o.getString("id"),
                 request = o.getString("request"),
-                network = Network(net.getString("name"), net.getBoolean("known"), net.getString("unit")),
+                network = Network(net?.optString("name").orEmpty(), net?.optBoolean("known") ?: true, net?.optString("unit").orEmpty()),
                 toSign = o.getInt("toSign"),
                 total = o.getInt("total"),
-                fee = o.getString("fee"),
+                fee = o.optString("fee", ""),
                 warnings = o.optJSONArray("warnings")?.warnings().orEmpty(),
                 flagged = o.getInt("flagged"),
                 needsCare = o.getBoolean("needsCare"),
@@ -93,18 +111,21 @@ data class Review(
                     Txn(
                         kind = t.getString("kind"),
                         headline = t.getString("headline"),
-                        status = when (t.getString("status")) {
-                            "sign" -> TxnStatus.Sign
-                            "noKey" -> TxnStatus.NoKey
-                            else -> TxnStatus.Context
-                        },
+                        status = status(t.getString("status")),
                         signer = t.optString("signer", ""),
                         group = t.optJSONObject("group")?.let { Group(it.getInt("position"), it.getInt("size")) },
                         warnings = t.optJSONArray("warnings")?.warnings().orEmpty(),
-                        fields = t.getJSONArray("fields").objects().map {
-                            Field(it.getString("label"), it.getString("value"), it.optBoolean("address"), it.optString("name", ""))
-                        },
+                        fields = t.getJSONArray("fields").fields(),
                         raw = t.optString("raw", ""),
+                    )
+                },
+                data = if (o.optString("kind") != "data") null else o.getJSONObject("data").let { d ->
+                    DataReview(
+                        headline = d.getString("headline"),
+                        status = status(d.getString("status")),
+                        signer = d.optString("signer", ""),
+                        fields = d.getJSONArray("fields").fields(),
+                        raw = d.optString("raw", ""),
                     )
                 },
             )
@@ -144,5 +165,15 @@ private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 private fun JSONArray.strings() = (0 until length()).map { getString(it) }
 
 private fun JSONArray.warnings() = objects().map { Warning(it.getString("text"), it.optBoolean("danger")) }
+
+private fun JSONArray.fields() = objects().map {
+    Field(it.getString("label"), it.getString("value"), it.optBoolean("address"), it.optString("name", ""))
+}
+
+private fun status(s: String) = when (s) {
+    "sign" -> TxnStatus.Sign
+    "noKey" -> TxnStatus.NoKey
+    else -> TxnStatus.Context
+}
 
 private fun JSONArray.ints() = (0 until length()).map { getInt(it) }

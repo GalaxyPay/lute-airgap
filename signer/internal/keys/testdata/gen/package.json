@@ -1,12 +1,14 @@
 {
   "name": "xhd-vectors",
   "private": true,
-  "description": "Writes ../xhd_vectors.json from the xHD libraries wallets use; see gen.mjs.",
+  "description": "Writes ../xhd_vectors.json and ../../../arc60/testdata/arc60_vectors.json from the libraries wallets use; see gen.mjs and arc60.mjs.",
   "type": "module",
   "packageManager": "pnpm@12.3.4",
   "dependencies": {
     "@scure/bip39": "2.0.1",
     "bip39": "3.1.0",
+    "canonicalize": "5.1.0",
+    "falcon-1024": "0.2.0",
     "xhd-v1": "npm:@algorandfoundation/xhd-wallet-api@1.0.3",
     "xhd-v2": "npm:@algorandfoundation/xhd-wallet-api@2.0.0-canary.3"
   }

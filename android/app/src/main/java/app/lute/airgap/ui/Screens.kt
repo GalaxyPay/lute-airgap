@@ -151,7 +151,7 @@ fun AppRoot(app: App) {
                 Screen.Export -> Export(app)
                 Screen.Scan -> Scan(app)
                 is Screen.Reviewing -> ReviewContent(s.review, onSign = { app.sign(s.review) }, onReject = { app.reject(s.review) })
-                is Screen.Signed -> Signed(app, s.bytes, s.count)
+                is Screen.Signed -> Signed(app, s.bytes, s.count, s.signIn)
                 Screen.Settings -> SettingsScreen(app)
                 Screen.ChangePassphrase -> ChangePassphrase(app)
                 Screen.Status -> Status(app)
@@ -876,7 +876,7 @@ private fun AccountDetail(app: App, account: Account) = Page(account.name, { app
         }
     }
     OutlinedButton(onClick = { app.go(Screen.Delete(account)) }, modifier = Modifier.fillMaxWidth()) {
-        Text("Delete from this phone", color = WarningRed)
+        Text("Remove from this phone", color = WarningRed)
     }
 }
 
@@ -904,9 +904,9 @@ private fun ShownPhrase(app: App, account: Account, words: List<String>) =
 @Composable
 private fun DeleteAccount(app: App, account: Account) {
     PassphrasePage(
-        app, "Delete \"${account.name}\"?",
-        "This deletes the key from this phone. Without its ${app.backend.phraseWords(account.type)}-word recovery phrase, the account and its funds are gone for good. Type your passphrase to delete it.",
-        "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Delete",
+        app, "Remove \"${account.name}\"?",
+        "This deletes the key from this phone. Without its ${app.backend.phraseWords(account.type)}-word recovery phrase, the account and its funds are gone for good. Type your passphrase to remove it.",
+        "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Remove",
         resetKey = app.rejections,
     ) { app.delete(account, it) }
 }
@@ -1012,9 +1012,10 @@ private fun Scan(app: App) = Page("Scan the request", { app.go(Screen.Home) }) {
 }
 
 @Composable
-private fun Signed(app: App, bytes: ByteArray, count: Int) = Page("Signed", action = PageAction("Done") { app.go(Screen.Home) }) {
+private fun Signed(app: App, bytes: ByteArray, count: Int, signIn: Boolean) = Page("Signed", action = PageAction("Done") { app.go(Screen.Home) }) {
     Text(
-        "$count ${if (count == 1) "transaction" else "transactions"} signed. In Lute, click Scan signed code and hold this screen up to the camera.",
+        (if (signIn) "Sign-in signed." else "$count ${if (count == 1) "transaction" else "transactions"} signed.") +
+            " In Lute, click Scan signed code and hold this screen up to the camera.",
         color = MaterialTheme.colorScheme.primary,
     )
     QrLoop(remember(bytes) { app.backend.qrSource(bytes) })

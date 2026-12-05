@@ -73,7 +73,7 @@ to it straight away.
 **On the offline computer** (start it from the key stick and unlock it if
 it is not already running):
 
-1. Plug in the transfer stick and choose **Sign transactions**. The
+1. Plug in the transfer stick and choose **Sign a request**. The
    request opens straight away; if the stick holds more than one waiting
    to be signed, choose which.
 2. **Read every screen.** There is one per transaction, and the first also
@@ -115,6 +115,29 @@ it is not already running):
 
 A request is only valid for a limited time, about 45 minutes; Lute shows
 how long. If it runs out, cancel and start again. Nothing is lost.
+
+### Signing in to a site
+
+Some sites ask you to prove you hold an account by signing a short message
+("Sign in with Algorand"). With an Airgap account, Lute carries the
+sign-in request over the transfer stick just as it does a transaction:
+save the request, sign it on the offline computer, and load the signed
+file back.
+
+On the offline computer, the sign-in has one screen of its own. It shows
+the site's name (its domain), the account signing in, the message the site
+wrote and the network it names. Signing moves no funds and is not a
+transaction, but it does let the site treat you as the owner of the
+account, so:
+
+- **Check the domain.** The offline computer cannot see which site asked.
+  Sign only if the domain shown is the site you are signing in to.
+- **Check the times**, if any are shown. The offline computer has no clock
+  it can trust, so it does not check them for you.
+
+Enter signs and Esc rejects, as for a transaction; Tab shows the message
+raw. A request the device cannot sign safely, such as one whose message is
+not for the domain it names, is refused before it is shown.
 
 ### Clearing old requests
 

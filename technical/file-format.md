@@ -1,6 +1,8 @@
 # Files that cross the airgap
 
-Two kinds of file travel on the transfer stick, in its `lute-airgap` folder.
+Three kinds of file travel on the transfer stick, in its `lute-airgap`
+folder: requests to sign transactions, requests to sign in (ARC-60), and
+the list of accounts.
 Each is UTF-8 JSON with a `format` name and a version `v`. A reader must
 refuse a file whose `format` or `v` it does not know.
 
@@ -16,7 +18,7 @@ package must accept in turn
 | File                    | Written by | Read by | Contains                       |
 | ----------------------- | ---------- | ------- | ------------------------------ |
 | `accounts.json`         | signer     | wallet  | public addresses               |
-| `lute-<id>.json`        | wallet     | signer  | transactions to sign           |
+| `lute-<id>.json`        | wallet     | signer  | transactions, or a sign-in     |
 | `lute-<id>.signed.json` | signer     | wallet  | the same file, with signatures |
 
 There is one file per request. The signer adds its signatures to the
@@ -105,6 +107,84 @@ the one it sent. It compares with the request it holds itself, not with the
 `matchSignedToRequest` in the npm package ([js/src/format.ts](../js/src/format.ts))
 does this, and `SigningRequest.submit` calls it.
 
+## Sign-ins: `lute-airgap/data`
+
+One ARC-60 data signature, in the only scope wallets support: AUTH, a "Sign
+in with Algorand" (SIWA) message. It is a format of its own rather than an
+entry in a transaction file: a signer that predates it would ignore an
+unknown field and sign the transactions, but it refuses an unknown format.
+
+```json
+{
+  "format": "lute-airgap/data",
+  "v": 1,
+  "id": "k3m9x2pq7h",
+  "created": "2026-11-28T10:00:00.000Z",
+  "origin": "Lute 2.2.0",
+  "signer": "<address>",
+  "data": "<base64>",
+  "domain": "app.example.com",
+  "authenticatorData": "<base64>",
+  "requestId": "<text>",
+  "hdPath": "m/44'/283'/0'/0/0",
+  "scheme": "ed25519",
+  "scope": 1,
+  "encoding": "base64",
+  "signature": "<base64>"
+}
+```
+
+This is a request after signing. Before signing there is no `signature`.
+The fields are ARC-60's `StdSigData` and metadata, except `signer`:
+
+- `id`, `created`, `origin`: as in a transaction file.
+- `signer`: the address of the key asked to sign. ARC-60 gives a public
+  key; for an ed25519 key this is the address of that key, for a Falcon
+  account the account's address (a hash of its public key).
+- `data`: base64 of the message, a SIWA object written as canonical JSON
+  (RFC 8785), at most 16 KiB.
+- `domain`: the site asking.
+- `authenticatorData`: base64, at most 1024 bytes, starting with
+  `sha256(domain)`.
+- `requestId`, `hdPath`, `scheme`: optional. `scheme` is `ed25519` (the
+  default) or `falcon-1024-det`.
+- `scope`: `1` (AUTH). `encoding`: `base64`.
+- `signature`: added by the signer: a bare 64-byte Ed25519 signature, or a
+  compressed Falcon-1024 signature, base64.
+
+### What the signer checks
+
+[signer/internal/arc60](../signer/internal/arc60/arc60.go), in the order
+Lute checks them (`src/classes/LuteData.ts`):
+
+1. `encoding` is `base64` and `scope` is 1.
+2. `authenticatorData` is at least 32 bytes and starts with `sha256(domain)`.
+3. `data` is UTF-8 and one JSON object with only SIWA's fields, of the right
+   types: `domain`, `account_address`, `uri`, `version`, `chain_id` and
+   `type` required; `statement`, `nonce`, `issued-at`, `expiration-time`,
+   `not-before` and `request-id` optional text; `resources` an optional
+   list of text. `account_address` must be an address. Each field is at
+   most 1024 bytes (`uri` and each resource 2048), with at most 32
+   resources.
+4. `data` is exactly its canonical form, so no duplicate key, spacing or
+   alternative escape can hide anything from the review.
+5. The message's `domain` is the request's `domain`, its `type` is the
+   request's `scheme`, and the scheme is the key's: `ed25519` for `algo25`
+   and `xhd`, `falcon-1024-det` for `falcon25`.
+6. `hdPath`, when present, is the xhd account's own path; it is refused for
+   other keys.
+
+The signer then signs `sha256(data) || sha256(authenticatorData)`, 64
+bytes it computes itself, as Lute and Pera do. ARC-60 is still a draft, and
+its prose and its formula differ; every implementation follows the formula.
+Unlike Lute, the signer cannot compare `domain` with the site that asked:
+it shows the domain instead.
+
+A wallet accepting the signed file must check that the `id` and every other
+field are as it sent them, and should verify the signature.
+`matchSignedData` and `verifyDataSignature` in the npm package do this, and
+`DataSigningRequest.submit` calls them.
+
 ## Accounts: `lute-airgap/accounts`
 
 ```json
@@ -119,7 +199,13 @@ does this, and `SigningRequest.submit` calls it.
       "falconPk": "<base64>"
     },
     { "addr": "<address>", "type": "algo25", "name": "Spending" },
-    { "addr": "<address>", "type": "xhd", "name": "HD", "account": 0, "index": 0 }
+    {
+      "addr": "<address>",
+      "type": "xhd",
+      "name": "HD",
+      "account": 0,
+      "index": 0
+    }
   ]
 }
 ```

@@ -301,6 +301,56 @@ func (k *Key) Sign(tx types.Transaction) ([]byte, error) {
 	return nil, fmt.Errorf("unknown key type %q", k.Type)
 }
 
+// SignData signs an ARC-60 message: the 64 bytes arc60.Message.ToSign
+// makes, sha256(data) || sha256(authenticatorData). It is only ever called
+// from core, with bytes the device built itself; the fixed length is what
+// keeps it from signing a transaction, whose bytes to sign are longer. It
+// returns the bare signature: Ed25519 for algo25 and xhd keys, a compressed
+// Falcon-1024 signature for falcon25, as Lute makes them. The signature is
+// verified before it is returned.
+func (k *Key) SignData(msg [64]byte) ([]byte, error) {
+	switch k.Type {
+	case Algo25:
+		if k.ed == nil {
+			return nil, errors.New("key has been disposed")
+		}
+		sig := ed25519.Sign(k.ed, msg[:])
+		if !ed25519.Verify(k.address[:], msg[:], sig) {
+			return nil, errors.New("Signature failed its self-check")
+		}
+		return sig, nil
+	case XHD:
+		if k.xhd == nil {
+			return nil, errors.New("key has been disposed")
+		}
+		// XHDWalletAPI.signData, as Lute calls it: the bytes as given,
+		// with the account's own key.
+		sig, err := xhdRawSign(k.xhd, msg[:])
+		if err != nil {
+			return nil, err
+		}
+		if !ed25519.Verify(k.address[:], msg[:], sig) {
+			return nil, errors.New("Signature failed its self-check")
+		}
+		return sig, nil
+	case Falcon25:
+		if k.falcon == nil {
+			return nil, errors.New("key has been disposed")
+		}
+		sig, err := falconSigner{k.falcon}.PQSign(msg[:])
+		if err != nil {
+			return nil, err
+		}
+		var pk falcon.PublicKey
+		copy(pk[:], k.FalconPK)
+		if pk.Verify(falcon.CompressedSignature(sig), msg[:]) != nil {
+			return nil, errors.New("Signature failed its self-check")
+		}
+		return sig, nil
+	}
+	return nil, fmt.Errorf("unknown key type %q", k.Type)
+}
+
 // Dispose zeroes the private key. The key cannot sign afterwards.
 func (k *Key) Dispose() {
 	if k.ed != nil {

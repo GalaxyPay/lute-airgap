@@ -3,6 +3,7 @@ package mobile
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/algorand/go-algorand-sdk/v2/types"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/arc60"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keys"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/keystore"
@@ -305,6 +307,55 @@ func TestReviewAndSign(t *testing.T) {
 	}
 	if _, err := s.Sign("made-up", offline); !IsNoReview(err) {
 		t.Fatalf("signed an unknown review: %v", err)
+	}
+}
+
+func TestReviewAndSignSignIn(t *testing.T) {
+	s, _ := newTestSigner(t)
+	ed := restore(t, s, keys.Algo25)
+	req := testutil.SignIn("signin0001", ed.Addr, ed.Addr, "example.com", "ed25519")
+
+	rv := decode[ReviewJSON](t)(s.Review(req))
+	if rv.Kind != "data" || rv.Data == nil || !rv.CanSign || rv.ToSign != 1 || rv.NeedsCare || len(rv.Txns) != 0 {
+		t.Fatalf("review %+v", rv)
+	}
+	if rv.Data.Headline != "Sign in to example.com" || rv.Data.Status != "sign" || len(rv.Warnings) != 2 ||
+		!strings.Contains(rv.Data.Raw, `"domain": "example.com"`) {
+		t.Fatalf("data %+v, warnings %+v", rv.Data, rv.Warnings)
+	}
+	signed, err := s.Sign(rv.ID, offline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := format.ParseData(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := arc60.Check(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := m.ToSign()
+	pk, _ := types.DecodeAddress(ed.Addr)
+	if !ed25519.Verify(pk[:], msg[:], got.Signature) {
+		t.Fatal("the signature does not verify")
+	}
+	if _, err := s.Sign(rv.ID, offline); !IsNoReview(err) {
+		t.Fatalf("signed the same review twice: %v", err)
+	}
+
+	// Transactions keep their kind; a sign-in for a key not here signs nothing.
+	other := testutil.RandomAddress()
+	rv = decode[ReviewJSON](t)(s.Review(testutil.SignIn("signin0002", other, other, "example.com", "ed25519")))
+	if rv.CanSign || rv.Data.Status != "noKey" {
+		t.Fatalf("review %+v", rv)
+	}
+	if _, err := s.Sign(rv.ID, offline); err == nil {
+		t.Fatal("signed without the key")
+	}
+	// One that does not suit the key is refused before review.
+	if _, err := s.Review(testutil.SignIn("signin0003", ed.Addr, ed.Addr, "example.com", "falcon-1024-det")); err == nil {
+		t.Fatal("reviewed a Falcon sign-in for an ed25519 key")
 	}
 }
 

@@ -382,7 +382,7 @@ func (a *app) mainMenu() Exit {
 			items = append(items, tui.MenuItem[string]{Label: label, Value: value, Hint: hint})
 		}
 		if count > 0 {
-			add("sign", "Sign transactions", "Review and sign a request brought over from Lute on a USB stick")
+			add("sign", "Sign a request", "Review and sign transactions or a sign-in brought over from Lute on a USB stick")
 			add("accounts", fmt.Sprintf("Accounts (%d)", count), "Your accounts, new accounts, and sending addresses to Lute")
 		} else {
 			// Until there is an account, making one is the only thing to do.
@@ -701,8 +701,8 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// readRequest loads the request a file holds, whether signed or not.
-func readRequest(r request) (*format.Request, error) {
+// readRequest reads the file of a request, whether signed or not.
+func readRequest(r request) ([]byte, error) {
 	info, err := os.Stat(r.path())
 	if err != nil {
 		return nil, err
@@ -710,23 +710,44 @@ func readRequest(r request) (*format.Request, error) {
 	if info.Size() > format.MaxFileBytes {
 		return nil, fmt.Errorf("%s is too big to be a signing request", review.Printable(r.name, 70))
 	}
-	raw, err := os.ReadFile(r.path())
+	return os.ReadFile(r.path())
+}
+
+// kindHint says what a request asks for, from the format its file declares.
+func kindHint(r request) string {
+	raw, err := readRequest(r)
 	if err != nil {
-		return nil, err
+		return ""
 	}
-	return format.ParseRequest(raw)
+	switch format.Kind(raw) {
+	case format.DataFormat:
+		return "A sign-in"
+	case format.TxnsFormat:
+		return "Transactions"
+	}
+	return ""
 }
 
 // signedResult is what the closing message of a signing needs.
 type signedResult struct {
 	count int
 	name  string
+	// signIn is the domain of a sign-in, "" for transactions.
+	signIn string
 }
 
 // signRequest reviews a request and, on an explicit yes, signs it and saves
-// it as the signed file. done is false if the user rejected it.
+// it as the signed file. done is false if the user rejected it. The file's
+// contents say whether it holds transactions or a sign-in.
 func (a *app) signRequest(r request) (res signedResult, done bool, err error) {
-	req, err := readRequest(r)
+	raw, err := readRequest(r)
+	if err != nil {
+		return res, false, err
+	}
+	if format.Kind(raw) == format.DataFormat {
+		return a.signDataRequest(r, raw)
+	}
+	req, err := format.ParseRequest(raw)
 	if err != nil {
 		return res, false, err
 	}
@@ -746,7 +767,31 @@ func (a *app) signRequest(r request) (res signedResult, done bool, err error) {
 	if err := saveSigned(r, format.BuildSigned(req, stxns)); err != nil {
 		return res, false, err
 	}
-	return signedResult{rv.SignCount, review.Printable(filepath.Base(r.signedPath()), 70)}, true, nil
+	return signedResult{count: rv.SignCount, name: review.Printable(filepath.Base(r.signedPath()), 70)}, true, nil
+}
+
+// signDataRequest is signRequest for a sign-in (an ARC-60 data request).
+func (a *app) signDataRequest(r request, raw []byte) (res signedResult, done bool, err error) {
+	req, err := format.ParseData(raw)
+	if err != nil {
+		return res, false, err
+	}
+	m, rv, err := core.ReviewData(a.ks, req)
+	if err != nil {
+		return res, false, err
+	}
+	if !a.dataScreen(r.name, rv) {
+		return res, false, nil
+	}
+	a.ui.Busy("Signing", "Signing with your key. Falcon keys take a few seconds...")
+	sig, err := core.SignData(a.ks, m, rv)
+	if err != nil {
+		return res, false, err
+	}
+	if err := saveSigned(r, format.BuildSignedData(req, sig)); err != nil {
+		return res, false, err
+	}
+	return signedResult{count: 1, name: review.Printable(filepath.Base(r.signedPath()), 70), signIn: review.Printable(req.Domain, 120)}, true, nil
 }
 
 // signedNote says where the signatures are, that the stick can come out,
@@ -755,10 +800,17 @@ func (a *app) signedNote(res signedResult) {
 	note := fmt.Sprintf("%d %s signed. The request on the transfer stick is now %s, with %s.",
 		res.count, plural(res.count, "transaction", "transactions"),
 		res.name, plural(res.count, "its signature", "their signatures"))
+	if res.signIn != "" {
+		note = fmt.Sprintf("Sign-in to %s signed. The request on the transfer stick is now %s, with its signature.", res.signIn, res.name)
+	}
 	if a.platform.Appliance() {
 		note += " The stick has been safely ejected: unplug it and take it to Lute."
 	}
-	note += fmt.Sprintf(" In Lute, click \"Load signed file\" to send %s.", plural(res.count, "it", "them"))
+	if res.signIn != "" {
+		note += " In Lute, click \"Load signed file\" to finish signing in."
+	} else {
+		note += fmt.Sprintf(" In Lute, click \"Load signed file\" to send %s.", plural(res.count, "it", "them"))
+	}
 	// It says what to do next, so it stays long enough to be read.
 	// The file name is in plain light grey, apart from the green: it is
 	// all that someone who knows the way needs.
@@ -786,7 +838,7 @@ func (a *app) signFlow() error {
 			body := join(
 				ui.Para(fmt.Sprintf("There is no request to sign on %s.", volume.Label), nil),
 				blank,
-				ui.Para(fmt.Sprintf("In Lute, start the transaction from your Airgap account, choose \"Save request\", and save it into the %q folder on the stick. Its name is like %s.", format.TransferDir, format.RequestPrefix+"k3m9x2pq7h"+format.UnsignedSuffix), nil),
+				ui.Para(fmt.Sprintf("In Lute, start the transaction or sign-in from your Airgap account, choose \"Save request\", and save it into the %q folder on the stick. Its name is like %s.", format.TransferDir, format.RequestPrefix+"k3m9x2pq7h"+format.UnsignedSuffix), nil),
 			)
 			if nSigned > 0 {
 				body = join(body, blank, ui.Para(fmt.Sprintf("The stick holds %d signed %s. To sign one again, or to delete them, choose Device, then Signed requests.", nSigned, plural(nSigned, "request", "requests")), nil))
@@ -798,7 +850,7 @@ func (a *app) signFlow() error {
 		if len(todo) > 1 {
 			items := make([]tui.MenuItem[request], len(todo))
 			for i, r := range todo {
-				items[i] = tui.MenuItem[request]{Label: review.Printable(r.name, 70), Value: r}
+				items[i] = tui.MenuItem[request]{Label: review.Printable(r.name, 70), Value: r, Hint: kindHint(r)}
 			}
 			var ok bool
 			if pick, ok = tui.Menu(ui, "Choose a request", items, tui.MenuOpts{}); !ok {
@@ -1024,6 +1076,67 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 	return false
 }
 
+// dataScreen shows a sign-in on one screen and takes the decision, as
+// reviewScreens does for transactions. It is true only on an explicit yes.
+func (a *app) dataScreen(name string, rv review.Data) bool {
+	ui := a.ui
+	dangers := 0
+	for _, w := range rv.Warnings {
+		if w.Severity == review.Danger {
+			dangers++
+		}
+	}
+	overview := []string{"Request     " + review.Printable(name, 60), ""}
+	overview = append(overview, ui.Para(rv.Headline, tui.Bold)...)
+	overview = append(overview, ui.Para("Signing proves to the site that you hold this account's key. It moves no funds and is not a transaction.", tui.Dim)...)
+	if rv.Status != review.Sign {
+		body := join(overview, blank, ui.Para("Nothing in this request can be signed by this device: it does not hold the key asked to sign.", tui.Yellow),
+			blank, a.addressBlock(rv.Signer))
+		ui.Message("Nothing to sign", body, "")
+		return false
+	}
+	var summary []string
+	if len(rv.Warnings) > 0 {
+		summary = append(summary, tui.Bold("CHECK"))
+		summary = append(summary, a.warningLines(rv.Warnings)...)
+	}
+	rule := tui.Dim(strings.Repeat("-", ui.Cols()))
+	signHere := dangers == 0 && a.platform.KeyboardSuspect() == ""
+	raw := false
+	for {
+		body := join(overview, blank, summary, []string{"", rule, ""})
+		if raw {
+			body = join(body, rawLines(rv.Raw, ui.Cols()))
+		} else {
+			body = join(body, a.fieldLines(rv.Fields))
+		}
+		body = join(body, []string{"", rule})
+		next := "Continue"
+		if signHere {
+			next = "Sign"
+			body = join(body, ui.Para("Enter signs the sign-in. Esc rejects the request.", tui.Bold))
+		}
+		view := "Show raw"
+		if raw {
+			view = "Show summary"
+		}
+		key := ui.Pager("Sign-in", body, tui.PagerOpts{
+			Hints:        []tui.Hint{{Key: "Enter", Action: next}, {Key: "Esc", Action: "Reject"}, {Key: "Tab", Action: view}},
+			Keys:         []tui.KeyName{tui.KeyEnter, tui.KeyEscape, tui.KeyTab},
+			MustReachEnd: true, EnterOnly: true})
+		switch {
+		case key == tui.KeyTab:
+			raw = !raw
+		case key == tui.KeyEscape:
+			return false
+		case signHere:
+			return true
+		default:
+			return a.decide(join(overview, blank, summary), dangers > 0)
+		}
+	}
+}
+
 // decide asks for the signature when Enter on its own will not do: a
 // request that raised warnings needs the word "yes", so that it cannot be
 // agreed to by leaning on a key; and a keyboard that may not be the user's
@@ -1102,7 +1215,14 @@ func (a *app) txnLines(t review.Txn, raw bool) []string {
 	if raw {
 		return append(lines, rawLines(t.Raw, ui.Cols())...)
 	}
-	for _, f := range t.Fields {
+	return append(lines, a.fieldLines(t.Fields)...)
+}
+
+// fieldLines shows labeled values, addresses whole on lines of their own.
+func (a *app) fieldLines(fields []review.Field) []string {
+	ui := a.ui
+	var lines []string
+	for _, f := range fields {
 		if f.Address {
 			label := tui.Cyan(f.Label)
 			if f.Name != "" {

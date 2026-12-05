@@ -52,14 +52,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lute.airgap.DataReview
 import app.lute.airgap.Field
 import app.lute.airgap.Review
-import app.lute.airgap.Txn
 import app.lute.airgap.TxnStatus
 import app.lute.airgap.Warning
 
 /**
- * The request as the core reviewed it, one transaction to a page. Next is
+ * The request as the core reviewed it, one transaction to a page; a
+ * sign-in is one page of its own (DataReviewContent). Next is
  * enabled once the page has been scrolled to its end and its danger
  * warnings acknowledged; cautions are shown and need nothing. The last page
  * holds the slide to sign, which needs every danger warning acknowledged.
@@ -68,6 +69,10 @@ import app.lute.airgap.Warning
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
+    review.data?.let {
+        DataReviewContent(review, it, onSign, onReject)
+        return
+    }
     val brand = LocalBrand.current
     val n = review.txns.size
     var page by remember(review.id) { mutableIntStateOf(0) }
@@ -171,7 +176,7 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
                 txn.group?.let { Chip("Group: ${it.position} of ${it.size}, all or none", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             Warnings(warnings, acked[page] == true) { acked[page] = it }
-            if (raw[page] == true) RawView(txn.raw) else Fields(txn)
+            if (raw[page] == true) RawView(txn.raw) else Fields(txn.fields)
             // Reaching this is reaching the end of the page.
             Spacer(Modifier.height(1.dp).testTag("page-end").onGloballyPositioned { coords[1] = it; checkEnd() })
         }
@@ -212,6 +217,98 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
                         modifier = Modifier.weight(1f).height(56.dp).testTag("next"),
                     ) { Text("Next: transaction ${page + 2}") }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * A sign-in, on one page: what it is, the cautions, the message's fields or
+ * the message raw. The slide is enabled once the page has been scrolled to
+ * its end and any danger warning acknowledged.
+ */
+@Composable
+private fun DataReviewContent(review: Review, data: DataReview, onSign: () -> Unit, onReject: () -> Unit) {
+    val brand = LocalBrand.current
+    var seen by remember(review.id) { mutableStateOf(false) }
+    var acked by remember(review.id) { mutableStateOf(false) }
+    var raw by remember(review.id) { mutableStateOf(false) }
+    val needsAck = review.warnings.any { it.danger }
+    val scroll = remember(review.id) { ScrollState(0) }
+    val coords = remember(review.id) { arrayOfNulls<LayoutCoordinates>(2) }
+    fun checkEnd() {
+        val viewport = coords[0] ?: return
+        val end = coords[1] ?: return
+        if (!viewport.isAttached || !end.isAttached) return
+        val bottom = viewport.localPositionOf(end, Offset(0f, end.size.height.toFloat())).y
+        if (bottom <= viewport.size.height + 1f) seen = true
+    }
+    val canSlide = review.canSign && seen && (!needsAck || acked)
+
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onGloballyPositioned { coords[0] = it; checkEnd() }
+                .verticalScroll(scroll)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .testTag("page"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                "Signing proves to the site that you hold this account's key. It moves no funds and is not a transaction. Request ${review.request}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = brand.muted,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "SIGN-IN",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    color = brand.muted,
+                )
+                if (data.raw.isNotEmpty()) RawToggle(raw) { raw = it }
+            }
+            Text(data.headline, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            if (data.status == TxnStatus.Sign) {
+                Chip("This phone signs it", brand.accentSoft, brand.accent)
+            } else {
+                Chip("Not signed: no key on this phone", brand.cautionSoft, brand.onCautionSoft)
+            }
+            Warnings(review.warnings, acked) { acked = it }
+            if (raw) RawView(data.raw) else Fields(data.fields)
+            Spacer(Modifier.height(1.dp).testTag("page-end").onGloballyPositioned { coords[1] = it; checkEnd() })
+        }
+
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HorizontalDivider(color = brand.border)
+            val hint = when {
+                !seen -> "Scroll to the end of the sign-in to go on."
+                needsAck && !acked -> "Acknowledge the red warning to go on."
+                else -> null
+            }
+            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = brand.muted, modifier = Modifier.testTag("hint")) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = onReject,
+                    modifier = Modifier.height(56.dp).testTag("reject"),
+                    border = BorderStroke(1.dp, brand.danger),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                ) {
+                    Text("Reject", color = brand.danger, fontWeight = FontWeight.SemiBold)
+                }
+                SlideToSign(
+                    enabled = canSlide,
+                    label = "Slide to sign in",
+                    onSigned = onSign,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
@@ -320,10 +417,10 @@ private fun WarningLine(text: String, iconColor: Color, color: Color) {
 }
 
 @Composable
-private fun Fields(t: Txn) {
+private fun Fields(fields: List<Field>) {
     val brand = LocalBrand.current
     Column {
-        t.fields.forEachIndexed { i, f ->
+        fields.forEachIndexed { i, f ->
             if (i > 0) HorizontalDivider(color = brand.border)
             FieldRow(f)
         }

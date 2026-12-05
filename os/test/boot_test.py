@@ -218,7 +218,7 @@ def second_boot(stick, transfer, addr, update):
     child.send(PASSPHRASE + ENTER)
     child.expect("Main menu")
     step("stored keys unlocked after a reboot")
-    child.send(ENTER)  # Sign transactions
+    child.send(ENTER)  # Sign a request
     # One transaction, so one screen: the request overview on top, then the
     # transaction. Enter pages down ("Read on") until the end has been on
     # screen, where an ordinary payment from an ordinary keyboard is signed

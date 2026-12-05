@@ -1,12 +1,19 @@
-// One trip to the airgapped device: the wallet builds a request, carries it
-// over by whatever means it offers (a file on a stick, QR codes), and hands
-// back what the device returned. Nothing here knows how the request
+// One trip to the airgapped device: the wallet builds a request (a group of
+// transactions, or a sign-in), carries it over by whatever means it offers
+// (a file on a stick, QR codes), and hands back what the device returned. Nothing here knows how the request
 // travels: see web for files in a browser and qr-dom for QR codes.
 import type { Transaction } from "algosdk";
 import {
+  buildDataFile,
   buildTxnsFile,
+  DATA_FORMAT,
+  type DataFields,
+  type DataFile,
+  fileFormat,
   FormatError,
+  matchSignedData,
   matchSignedToRequest,
+  parseDataFile,
   newRequestId,
   parseTxnsFile,
   serialize,
@@ -15,6 +22,7 @@ import {
   type FileContents,
   type TxnsFile,
   unsignedFileName,
+  verifyDataSignature,
 } from "./format.ts";
 
 /**
@@ -65,7 +73,7 @@ export function lastValidOf(group: readonly Transaction[]): bigint {
  * carries `text` or `bytes` to the device, and passes what comes back to
  * submit(); `result` then resolves with the signed transactions.
  */
-export class SigningRequest {
+export class SigningRequest implements CarriedRequest {
   readonly file: TxnsFile;
   /** The file's text, exactly as written to the stick. */
   readonly text: string;
@@ -161,6 +169,125 @@ export class SigningRequest {
     this.done = true;
     this.reject(reason);
   }
+}
+
+/**
+ * What carrying a request needs, whatever it asks for: its text, the names
+ * of its file before and after signing, and a way to hand back the answer.
+ * The transports in ./web and ./qr-dom take either kind of request.
+ */
+export interface CarriedRequest {
+  readonly id: string;
+  readonly text: string;
+  readonly bytes: Uint8Array;
+  readonly fileName: string;
+  readonly signedFileName: string;
+  readonly settled: boolean;
+  /** Checks what the device returned; throws FormatError if it does not answer the request. */
+  submit(contents: FileContents): unknown;
+  cancel(reason?: Error): void;
+}
+
+/**
+ * A sign-in (ARC-60, AUTH scope) out for signing. The device signs
+ * sha256(data) || sha256(authenticatorData) with the signer's key, after
+ * showing the message. submit() resolves with the signature once it is
+ * checked: every field must come back as it was sent, and an ed25519
+ * signature must verify. `result` then resolves with the same signature.
+ */
+export class DataSigningRequest implements CarriedRequest {
+  readonly file: DataFile;
+  readonly text: string;
+  /** Resolves with the signature; rejects with RejectedError when cancelled. */
+  readonly result: Promise<Uint8Array>;
+  private resolve!: (sig: Uint8Array) => void;
+  private reject!: (err: Error) => void;
+  private done = false;
+
+  constructor(
+    fields: DataFields,
+    options: Omit<RequestOptions, "assets"> = {}
+  ) {
+    const created =
+      options.created === false
+        ? undefined
+        : (options.created ?? new Date().toISOString());
+    this.file = buildDataFile(options.id ?? newRequestId(), fields, {
+      ...(options.origin ? { origin: options.origin } : {}),
+      ...(created ? { created } : {}),
+    });
+    this.text = serialize(this.file);
+    this.result = new Promise((resolve, reject) => {
+      this.resolve = resolve;
+      this.reject = reject;
+    });
+    this.result.catch(() => {});
+  }
+
+  get id() {
+    return this.file.id;
+  }
+
+  get bytes() {
+    return new TextEncoder().encode(this.text);
+  }
+
+  get fileName() {
+    return unsignedFileName(this.id);
+  }
+
+  get signedFileName() {
+    return signedFileName(this.id);
+  }
+
+  get settled() {
+    return this.done;
+  }
+
+  /**
+   * Checks a file from the device against this request and, if it answers
+   * it, completes the request with its signature. Rejects with FormatError,
+   * leaving the request open, if it does not.
+   */
+  async submit(contents: FileContents): Promise<Uint8Array> {
+    if (this.done)
+      throw new FormatError("This request is already closed", "closed");
+    if (fileFormat(contents) !== DATA_FORMAT)
+      throw new FormatError(
+        "This file is not the answer to a sign-in. Pick the file whose name matches the one you saved.",
+        "wrong-format"
+      );
+    const sig = matchSignedData(this.file, parseDataFile(contents));
+    if ((await verifyDataSignature(this.file, sig)) === false)
+      throw new FormatError(
+        "The signature on this sign-in does not verify. Sign it on the device again.",
+        "bad-signature"
+      );
+    if (this.done)
+      throw new FormatError("This request is already closed", "closed");
+    this.done = true;
+    this.resolve(sig);
+    return sig;
+  }
+
+  cancel(reason: Error = new RejectedError()) {
+    if (this.done) return;
+    this.done = true;
+    this.reject(reason);
+  }
+}
+
+/**
+ * Builds a sign-in request from ARC-60's StdSigData and metadata, with the
+ * signer as the address of its key (for a Falcon account, the account's
+ * address). The device signs only AUTH scope, base64 encoding and a SIWA
+ * message in canonical JSON, as Lute checks it.
+ */
+export function createDataRequest(
+  fields: DataFields,
+  options?: Omit<RequestOptions, "assets">
+) {
+  return new DataSigningRequest(fields, options);
 }
 
 /**

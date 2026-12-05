@@ -42,7 +42,8 @@ sealed interface Screen {
     data object Export : Screen
     data object Scan : Screen
     data class Reviewing(val review: Review) : Screen
-    data class Signed(val bytes: ByteArray, val count: Int) : Screen
+    /** [signIn] is true for a sign-in, false for [count] transactions. */
+    data class Signed(val bytes: ByteArray, val count: Int, val signIn: Boolean = false) : Screen
     data object Settings : Screen
     data object ChangePassphrase : Screen
     data object Status : Screen
@@ -291,7 +292,7 @@ class App(
         "Deleting the key",
         { backend.delete(account.addr, passphrase) },
         onError = { e -> refused(e) },
-    ) { refreshed("The key for \"${account.name}\" was deleted from this phone.") }
+    ) { refreshed("The key for \"${account.name}\" was removed from this phone.") }
 
     /**
      * Releases a locked-down phone, once the passphrase is typed: lifts
@@ -401,7 +402,11 @@ class App(
         } else {
             backend.discard(review.id)
             screen = Screen.Home
-            message = "Nothing in this request can be signed here: none of its accounts is on this phone."
+            message = if (review.data != null) {
+                "This sign-in cannot be signed here: the key it asks for is not on this phone."
+            } else {
+                "Nothing in this request can be signed here: none of its accounts is on this phone."
+            }
         }
     }
 
@@ -412,7 +417,7 @@ class App(
     }
 
     fun sign(review: Review) = run("Signing", { backend.sign(review.id, facts()) }) {
-        screen = Screen.Signed(it, review.toSign)
+        screen = Screen.Signed(it, review.toSign, signIn = review.data != null)
     }
 }
 

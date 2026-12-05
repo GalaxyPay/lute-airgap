@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/arc60"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/core"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/entropy"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/format"
@@ -84,9 +85,13 @@ type Signer struct {
 	draft    *draft
 }
 
+// pendingReview is a request reviewed and not yet signed: transactions
+// (req and rv) or a sign-in (msg and data).
 type pendingReview struct {
-	req *format.Request
-	rv  review.File
+	req  *format.Request
+	rv   review.File
+	msg  *arc60.Message
+	data review.Data
 }
 
 // NewSigner opens the signer whose keystore lives in dataDir, the app's
@@ -854,9 +859,12 @@ func parsePhrase(keyType, words string) (keys.Type, []byte, error) {
 
 // ----- review and sign -------------------------------------------------------
 
-// Review parses and reviews a request, and keeps it open for Sign. It
-// returns a ReviewJSON.
+// Review parses and reviews a request, transactions or a sign-in, and
+// keeps it open for Sign. It returns a ReviewJSON, whose kind says which.
 func (s *Signer) Review(request []byte) (string, error) {
+	if format.Kind(request) == format.DataFormat {
+		return s.reviewData(request)
+	}
 	req, err := format.ParseRequest(request)
 	if err != nil {
 		return "", err
@@ -871,6 +879,31 @@ func (s *Signer) Review(request []byte) (string, error) {
 		own[k.Addr] = k.Name
 	}
 	rv := review.Review(req, review.Context{Own: own})
+	id := s.keep(&pendingReview{req: req, rv: rv})
+	return marshal(reviewJSON(id, rv))
+}
+
+func (s *Signer) reviewData(request []byte) (string, error) {
+	req, err := format.ParseData(request)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	m, rv, err := core.ReviewData(s.ks, req)
+	if err != nil {
+		return "", err
+	}
+	id := s.keep(&pendingReview{msg: m, data: rv})
+	return marshal(dataReviewJSON(id, rv))
+}
+
+// keep holds a review open for Sign, dropping one if too many are open.
+// s.mu is held.
+func (s *Signer) keep(p *pendingReview) string {
 	id := newID()
 	if len(s.reviews) >= maxReviews {
 		for k := range s.reviews {
@@ -878,8 +911,8 @@ func (s *Signer) Review(request []byte) (string, error) {
 			break
 		}
 	}
-	s.reviews[id] = &pendingReview{req: req, rv: rv}
-	return marshal(reviewJSON(id, rv))
+	s.reviews[id] = p
+	return id
 }
 
 // Discard closes a review without signing.
@@ -906,6 +939,13 @@ func (s *Signer) Sign(reviewID, facts string) ([]byte, error) {
 		return nil, errNoReview
 	}
 	delete(s.reviews, reviewID)
+	if p.msg != nil {
+		sig, err := core.SignData(s.ks, p.msg, p.data)
+		if err != nil {
+			return nil, err
+		}
+		return format.BuildSignedData(p.msg.Request, sig), nil
+	}
 	if p.rv.SignCount == 0 {
 		return nil, errors.New("nothing in this request can be signed by this device")
 	}

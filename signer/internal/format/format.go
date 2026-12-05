@@ -16,13 +16,15 @@ import (
 
 const (
 	TxnsFormat     = "lute-airgap/txns"
+	DataFormat     = "lute-airgap/data"
 	AccountsFormat = "lute-airgap/accounts"
 	Version        = 1
 
 	// TransferDir is the folder on the transfer stick both sides use.
 	TransferDir = "lute-airgap"
-	// A transaction file, lute-<id>.json, is renamed lute-<id>.signed.json
-	// when it is signed. Readers go by the contents, not the name.
+	// A request file, lute-<id>.json, is renamed lute-<id>.signed.json when
+	// it is signed. Both kinds of request, transactions and data, are named
+	// alike: readers go by the contents, not the name.
 	RequestPrefix  = "lute-"
 	UnsignedSuffix = ".json"
 	SignedSuffix   = ".signed.json"
@@ -77,6 +79,20 @@ var (
 type header struct {
 	Format string `json:"format"`
 	V      int    `json:"v"`
+}
+
+// Kind returns the format string a file declares, such as TxnsFormat or
+// DataFormat, so a reader can pick the parser; "" when it is not a JSON
+// object with one. Nothing else in the file is checked.
+func Kind(data []byte) string {
+	if len(data) > MaxFileBytes {
+		return ""
+	}
+	var h header
+	if json.Unmarshal(data, &h) != nil {
+		return ""
+	}
+	return h.Format
 }
 
 func checkHeader(data []byte, format, what string) error {
