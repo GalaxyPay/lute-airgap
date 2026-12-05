@@ -132,7 +132,10 @@ does this, and `SigningRequest.submit` calls it.
 - `account`, `index`: required for `xhd`, absent otherwise. The account's
   path under its phrase is m/44'/283'/`account`'/0/`index`; both are
   integers from 0 to 2^31 - 1. A wallet may show them, so the user can
-  tell which of a phrase's accounts each is.
+  tell which of a phrase's accounts each is. The signer now makes and
+  restores accounts at `index` 0 only, telling a phrase's accounts apart by
+  `account` alone; signer 0.15 and earlier could choose another index, and
+  such accounts still load and sign, so a wallet must accept any.
 - `falconPk`: required for `falcon25`. The address is a hash of this key, so
   a wallet must derive the address from it and refuse a mismatch, as the npm
   package's `parseAccountsFile` does. A wallet needs the key to shape fee
@@ -281,5 +284,7 @@ The signer stores the 32 bytes of entropy and the path, and derives the
 key when it signs. [xhd.go](../signer/internal/keys/xhd.go) ports the
 library's code, citing its lines; the tests in
 [xhd_test.go](../signer/internal/keys/xhd_test.go) hold it to the bytes two
-versions of the library produce, so a phrase from Lute or Pera gives the
-same accounts on the device.
+versions of the library produce, so a phrase gives the same accounts on
+the device as in Lute or Pera. That is for moving accounts out, in an
+emergency: the user docs tell users to restore on the device only phrases
+that Lute Airgap made, as a phrase that has been online stays exposed.

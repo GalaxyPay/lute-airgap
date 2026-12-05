@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -140,9 +141,9 @@ fun AppRoot(app: App) {
                 is Screen.NameNewKey -> NameEntry(app, "Name the account", "") { app.saveNewKey(s.key, s.answers, it) }
                 is Screen.RestoreWords -> RestoreWords(app, s.type)
                 is Screen.RestoreConfirm -> RestoreConfirm(app, s.type, s.words, s.preview)
+                is Screen.RestorePath -> RestorePath(app, s.words)
                 is Screen.AccountDetail -> AccountDetail(app, s.account)
                 is Screen.DeriveNumbers -> DeriveNumbers(app, s)
-                is Screen.DeriveConfirm -> DeriveConfirm(app, s)
                 is Screen.Rename -> NameEntry(app, "Rename", s.account.name) { app.rename(s.account, it) }
                 is Screen.Delete -> DeleteAccount(app, s.account)
                 is Screen.PhrasePassphrase -> PhrasePassphrase(app, s.account)
@@ -182,9 +183,10 @@ private fun back(s: Screen): ((App) -> Unit)? = when (s) {
     is Screen.Quiz -> { a -> a.go(Screen.ShowWords(s.key)) }
     is Screen.NameNewKey -> { a -> a.go(Screen.Quiz(s.key)) }
     is Screen.RestoreConfirm -> { a -> a.go(Screen.RestoreWords(s.type)) }
+    // RestorePath asks before leaving, with its own BackHandler.
+    is Screen.RestorePath -> { a -> a.go(Screen.RestoreWords("xhd")) }
     is Screen.Rename -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.DeriveNumbers -> { a -> a.go(Screen.AccountDetail(s.parent)) }
-    is Screen.DeriveConfirm -> { a -> a.go(Screen.DeriveNumbers(s.parent, s.next, s.account, s.index)) }
     is Screen.Delete -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.PhrasePassphrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
     is Screen.Phrase -> { a -> a.go(Screen.AccountDetail(s.account)) }
@@ -629,14 +631,21 @@ private fun LuteBanner(version: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ChooseType(app: App, restoring: Boolean) = Page(if (restoring) "Restore an account" else "New account", { app.go(Screen.Home) }) {
-    Text(
-        if (restoring) "Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon25 and as Algo25, so pick the one you used when the account was created."
-        else "What kind of key should protect this account?",
-    )
+    if (restoring) {
+        // Lute Airgap is where phrases are made, not where they are kept
+        // safe after the fact: a phrase that was ever online stays exposed.
+        Text(
+            "Restore only a phrase that Lute Airgap made, on this phone or another device. A phrase from an online wallet is not made safe by moving it here, as it has been online already: create a new account here and move the funds, or rekey, to it instead. Ledger recovery phrases are not supported.",
+            color = CautionAmber,
+        )
+        Text("Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon25 and as Algo25, so pick the one you used when the account was created.")
+    } else {
+        Text("What kind of key should protect this account?")
+    }
     listOf(
         Triple("falcon25", "Falcon25", "A Falcon-1024 key, designed to stay secure against quantum computers. Transactions cost a little more in fees because the signatures are larger. 25 words."),
         Triple("algo25", "Algo25", "The standard Algorand account, an Ed25519 key. Smallest fees, but not quantum-resistant. 25 words."),
-        Triple("xhd", "HD", "Like Algo25, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."),
+        Triple("xhd", "HD", "Like Algo25, but one phrase holds many accounts. Not quantum-resistant. 24 words."),
     ).forEach { (type, label, hint) ->
         Card(Modifier.fillMaxWidth().clickable { if (restoring) app.go(Screen.RestoreWords(type)) else app.newKey(type) }) {
             Column(Modifier.padding(12.dp)) {
@@ -796,13 +805,36 @@ private fun RestoreConfirm(app: App, type: String, words: List<String>, preview:
         NameEntry(app, "Name the account", "") { app.restore(type, words, it) }
         return
     }
-    Page("Is this the account?", { app.go(Screen.RestoreWords(type)) }, PageAction("Yes, save it") { naming = true }) {
+    Page("Save this account?", { app.go(Screen.RestoreWords(type)) }, PageAction("Save it") { naming = true }) {
         Text("Type: ${preview.typeLabel}")
-        if (preview.path.isNotEmpty()) Text("Path: ${preview.path}", fontFamily = Mono)
         Text(preview.addr, fontFamily = Mono)
-        Text(
-            if (preview.hd) "This is the phrase's first account. Save it, then open it and choose Add an account from this phrase for the others."
-            else "If this is not the address you expected, the phrase belongs to the other kind of account. Go back and restore it as that kind.",
+        Text("If this is not the address you expected, the phrase belongs to the other kind of account. Go back and restore it as that kind.")
+    }
+}
+
+/**
+ * An HD phrase just typed: which of its accounts to save, starting at its
+ * first. Leaving asks first, since the words would have to be typed again.
+ */
+@Composable
+private fun RestorePath(app: App, words: List<String>) {
+    var leaving by remember { mutableStateOf(false) }
+    BackHandler { leaving = true }
+    AccountPicker(
+        app, "Restore an account",
+        "Choose the account of this phrase to save. Account 0 is its first. Once one is saved, add the others from it without typing the words again.",
+        start = 0,
+        note = null,
+        onBack = { leaving = true },
+        address = { account -> app.restoreAddress(words, account) },
+    ) { account, name -> app.restore("xhd", words, name, account) }
+    if (leaving) {
+        AlertDialog(
+            onDismissRequest = { leaving = false },
+            title = { Text("Leave without saving?") },
+            text = { Text("The words you typed will have to be typed again.") },
+            dismissButton = { TextButton(onClick = { leaving = false }) { Text("Stay") } },
+            confirmButton = { TextButton(onClick = { app.go(Screen.RestoreWords("xhd")) }) { Text("Leave") } },
         )
     }
 }
@@ -879,67 +911,84 @@ private fun DeleteAccount(app: App, account: Account) {
     ) { app.delete(account, it) }
 }
 
+/** Another account of [Screen.DeriveNumbers.parent]'s phrase, to add. */
+@Composable
+private fun DeriveNumbers(app: App, s: Screen.DeriveNumbers) = AccountPicker(
+    app, "Add an account",
+    "Another account of the phrase of \"${s.parent.name}\". It needs no new words: that phrase restores it too.",
+    start = s.next,
+    note = "Account ${s.next} is the next one not on this phone.",
+    onBack = { app.go(Screen.AccountDetail(s.parent)) },
+    address = { account -> app.deriveAddress(s.parent, account) },
+) { account, name -> app.addDerived(s.parent, account, name) }
+
 /**
- * The account number and address index of another account of [parent]'s
- * phrase. The account number starts at [next], the one Lute's Add account
- * would make next; any can be typed, to reach an account made elsewhere.
+ * Chooses an account of an HD phrase by its number, from [start], moved
+ * one at a time, with its path and address shown as it changes. Continue
+ * names the account, then [onSave] saves it; an account already on this
+ * phone cannot be chosen.
  */
 @Composable
-private fun DeriveNumbers(app: App, s: Screen.DeriveNumbers) {
-    var account by remember(s) { mutableStateOf(s.account) }
-    var index by remember(s) { mutableStateOf(s.index) }
-    Page(
-        "Add an account", { app.go(Screen.AccountDetail(s.parent)) },
-        PageAction("Continue") { app.derivePreview(s.parent, account, index, s.next) },
-    ) {
-        Text("Another account of the phrase of \"${s.parent.name}\". It needs no new words: that phrase restores it too.")
-        Text(
-            "m/44'/283'/$account'/0/$index",
-            fontFamily = Mono,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.testTag("derive-path"),
-        )
-        PathStepper("Account", account, "derive-account") { account = it }
-        PathStepper("Index", index, "derive-index") { index = it }
-        Text(
-            "Account ${s.next} is the next one not on this phone, the one Lute's Add account would make next. Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.",
-            style = MaterialTheme.typography.bodySmall,
-        )
+private fun AccountPicker(
+    app: App,
+    title: String,
+    intro: String,
+    start: Int,
+    note: String?,
+    onBack: () -> Unit,
+    address: suspend (account: Int) -> Account?,
+    onSave: (account: Int, name: String) -> Unit,
+) {
+    var account by remember { mutableStateOf(start) }
+    var naming by remember { mutableStateOf(false) }
+    // The address index is always 0: accounts are told apart by their
+    // number alone, so there is no second number to explain.
+    val path = "m/44'/283'/$account'/0/0"
+    val derived by produceState<Account?>(null, account) { value = address(account) }
+    // Until the new one arrives, the last address belongs to another path:
+    // show none rather than that.
+    val shown = derived?.takeIf { it.path == path }
+    val held = shown != null && shown.name.isNotEmpty()
+    if (naming) {
+        BackHandler { naming = false }
+        NameEntry(app, "Name the account", "") { onSave(account, it) }
+        return
+    }
+    Page(title, onBack, PageAction("Continue", enabled = shown != null && !held) { naming = true }) {
+        Text(intro)
+        AccountStepper(account) { account = it }
+        Text("Path: $path", fontFamily = Mono, modifier = Modifier.testTag("derive-path"))
+        Text("Address", style = MaterialTheme.typography.labelMedium)
+        Text(shown?.addr ?: "", fontFamily = Mono, minLines = 2, modifier = Modifier.testTag("derive-address"))
+        if (held) Text("Already on this phone, named \"${shown!!.name}\".", color = CautionAmber)
+        note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
-/** One number of an HD path, moved one at a time: it stays from 0 to 2^31 - 1. */
+/**
+ * An HD account number between chevrons that move it one at a time: it
+ * stays from 0 to 2^31 - 1.
+ */
 @Composable
-private fun PathStepper(label: String, value: Int, tag: String, onChange: (Int) -> Unit) {
+private fun AccountStepper(value: Int, onChange: (Int) -> Unit) {
+    val tag = "derive-account"
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label, Modifier.weight(1f))
         OutlinedButton(
             onClick = { onChange(value - 1) },
             enabled = value > 0,
             modifier = Modifier.width(64.dp).height(48.dp).testTag("$tag-down"),
-        ) { Text("-1") }
-        Text("$value", fontFamily = Mono, modifier = Modifier.width(56.dp), textAlign = TextAlign.Center)
+        ) { Icon(AppIcons.ChevronLeft, contentDescription = "Previous account") }
+        Text(
+            "Account $value",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
         OutlinedButton(
             onClick = { onChange(value + 1) },
             enabled = value < Int.MAX_VALUE,
             modifier = Modifier.width(64.dp).height(48.dp).testTag("$tag-up"),
-        ) { Text("+1") }
-    }
-}
-
-@Composable
-private fun DeriveConfirm(app: App, s: Screen.DeriveConfirm) {
-    var naming by remember { mutableStateOf(false) }
-    if (naming) {
-        NameEntry(app, "Name the account", "") { app.addDerived(s.parent, s.account, s.index, it) }
-        return
-    }
-    Page("Add this account?", { app.go(Screen.DeriveNumbers(s.parent, s.next, s.account, s.index)) }, PageAction("Yes, save it") { naming = true }) {
-        Text("Type: ${s.preview.typeLabel}")
-        Text("Path: ${s.preview.path}", fontFamily = Mono)
-        Text(s.preview.addr, fontFamily = Mono)
-        Text("From the phrase of \"${s.parent.name}\".")
+        ) { Icon(AppIcons.ChevronRight, contentDescription = "Next account") }
     }
 }
 

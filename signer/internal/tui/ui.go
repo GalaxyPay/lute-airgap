@@ -846,6 +846,18 @@ func (u *UI) Confirm(title string, intro []string, yes, no string) bool {
 	return ok && v
 }
 
+// Offer is Confirm with the answer that goes on first, for a step that
+// gives nothing away and is easily undone, such as saving an account whose
+// phrase was just typed: there, after all that typing, Enter should carry
+// on. Left and Esc still cancel.
+func (u *UI) Offer(title string, intro []string, yes, no string) bool {
+	if no == "" {
+		no = "Cancel"
+	}
+	v, ok := Menu(u, title, []MenuItem[bool]{{Label: yes, Value: true}, {Label: no, Value: false}}, MenuOpts{Intro: intro, Esc: "Cancel", EnterOnly: true})
+	return ok && v
+}
+
 // Words collects count words from wordlist, one at a time. A word is taken
 // when what is typed matches exactly one entry and Space or Enter is
 // pressed. It returns nil on Esc.

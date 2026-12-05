@@ -641,7 +641,8 @@ func (s *Signer) name(name string) string {
 // RestorePreview returns the address the words give for keyType, so the
 // user can check it before saving, as AccountJSON with no name. It fails
 // with a message for the user when the words are not a valid phrase, and
-// with ErrExists when the account is already on this device.
+// with ErrExists when the account is already on this device. The accounts
+// of an "xhd" phrase are shown with RestoreAddress instead, at any path.
 func (s *Signer) RestorePreview(keyType, words string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -653,22 +654,53 @@ func (s *Signer) RestorePreview(keyType, words string) (string, error) {
 		return "", err
 	}
 	defer wipe(seed)
-	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
+	a, held, err := s.at(t, seed, keys.Path{})
 	if err != nil {
 		return "", err
 	}
-	if m, ok := s.ks.Get(addr); ok {
-		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
+	if held {
+		return "", &ExistsError{Name: a.Name}
 	}
-	return marshal(preview(addr, t, keys.Path{}))
+	return marshal(a)
 }
 
-// Restore saves the account the words give for keyType, under name, and
-// returns it as AccountJSON.
-func (s *Signer) Restore(keyType, words, name string) (string, error) {
+// RestoreAddress is account number account of the "xhd" phrase words, as
+// AccountJSON. The account picker that follows typing an HD phrase calls
+// it each time the number changes, so the address shows beside it. When the account is on this device already, Name is its name here.
+func (s *Signer) RestoreAddress(words string, account int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.live(); err != nil {
+		return "", err
+	}
+	p, err := pathOf(account)
+	if err != nil {
+		return "", err
+	}
+	t, seed, err := parsePhrase(string(keys.XHD), words)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(seed)
+	a, _, err := s.at(t, seed, p)
+	if err != nil {
+		return "", err
+	}
+	return marshal(a)
+}
+
+// Restore saves account number account of the phrase words of keyType,
+// under name, and returns it as AccountJSON. Only an "xhd" phrase has an
+// account other than 0. It fails with ErrExists when the
+// account is already on this device.
+func (s *Signer) Restore(keyType, words string, account int, name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	p, err := pathOf(account)
+	if err != nil {
 		return "", err
 	}
 	t, seed, err := parsePhrase(keyType, words)
@@ -676,18 +708,10 @@ func (s *Signer) Restore(keyType, words, name string) (string, error) {
 		return "", err
 	}
 	defer wipe(seed)
-	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
-	if err != nil {
-		return "", err
+	if t != keys.XHD && p != (keys.Path{}) {
+		return "", errors.New("only an HD phrase has more than one account")
 	}
-	if m, ok := s.ks.Get(addr); ok {
-		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
-	}
-	meta, err := s.ks.Add(t, seed, keys.Path{}, s.name(name))
-	if err != nil {
-		return "", err
-	}
-	return marshal(accountJSON(meta))
+	return s.save(t, seed, p, name)
 }
 
 // preview is an account not yet saved, as AccountJSON with no name.
@@ -712,65 +736,95 @@ func (s *Signer) NextAccount(addr string) (int, error) {
 	return int(n), err
 }
 
-// DerivePreview returns, as AccountJSON with no name, the account at
-// account and index of the phrase of the "xhd" account addr, so the user
-// can check it before saving. It fails with ErrExists when that account is
-// already on this device.
-func (s *Signer) DerivePreview(addr string, account, index int) (string, error) {
+// DeriveAddress is account number account of the phrase of the "xhd"
+// account addr, as AccountJSON. The account picker of "Add an account from
+// this phrase" calls it each time the number changes, so the address shows
+// beside it. When the account is on this device already, Name
+// is its name here.
+func (s *Signer) DeriveAddress(addr string, account int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.live(); err != nil {
 		return "", err
 	}
-	p, seed, err := s.sibling(addr, account, index)
+	p, seed, err := s.sibling(addr, account)
 	if err != nil {
 		return "", err
 	}
 	defer wipe(seed)
-	child, _, err := keys.PublicInfo(keys.XHD, seed, p)
+	a, _, err := s.at(keys.XHD, seed, p)
 	if err != nil {
 		return "", err
 	}
-	if m, ok := s.ks.Get(child); ok {
-		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
-	}
-	return marshal(preview(child, keys.XHD, p))
+	return marshal(a)
 }
 
-// AddDerived saves the account DerivePreview showed, under name, and
-// returns it as AccountJSON.
-func (s *Signer) AddDerived(addr string, account, index int, name string) (string, error) {
+// AddDerived saves the account DeriveAddress showed, under name, and
+// returns it as AccountJSON. It fails with ErrExists when the account is
+// already on this device.
+func (s *Signer) AddDerived(addr string, account int, name string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.live(); err != nil {
 		return "", err
 	}
-	p, seed, err := s.sibling(addr, account, index)
+	p, seed, err := s.sibling(addr, account)
 	if err != nil {
 		return "", err
 	}
 	defer wipe(seed)
-	child, _, err := keys.PublicInfo(keys.XHD, seed, p)
+	return s.save(keys.XHD, seed, p, name)
+}
+
+// at is the account at p of seed, as AccountJSON, and whether it is on
+// this device; when it is, Name is its name here. Callers hold mu.
+func (s *Signer) at(t keys.Type, seed []byte, p keys.Path) (AccountJSON, bool, error) {
+	addr, _, err := keys.PublicInfo(t, seed, p)
+	if err != nil {
+		return AccountJSON{}, false, err
+	}
+	a := preview(addr, t, p)
+	m, held := s.ks.Get(addr)
+	if held {
+		a.Name = review.Printable(m.Name, 40)
+	}
+	return a, held, nil
+}
+
+// save adds the account at p of seed under name, unless it is on this
+// device already, and returns it as AccountJSON. Callers hold mu.
+func (s *Signer) save(t keys.Type, seed []byte, p keys.Path, name string) (string, error) {
+	a, held, err := s.at(t, seed, p)
 	if err != nil {
 		return "", err
 	}
-	if m, ok := s.ks.Get(child); ok {
-		return "", &ExistsError{Name: review.Printable(m.Name, 40)}
+	if held {
+		return "", &ExistsError{Name: a.Name}
 	}
-	meta, err := s.ks.Add(keys.XHD, seed, p, s.name(name))
+	meta, err := s.ks.Add(t, seed, p, s.name(name))
 	if err != nil {
 		return "", err
 	}
-	s.touch()
 	return marshal(accountJSON(meta))
 }
 
-// sibling checks the numbers and returns the path and the phrase's seed of
+// pathOf checks an account number and returns its path. The address
+// index is always 0: accounts are told apart by their number alone, so
+// there is no second number to explain. Accounts an earlier version saved
+// at another index still load and sign.
+func pathOf(account int) (keys.Path, error) {
+	if account < 0 || account > 1<<31-1 {
+		return keys.Path{}, errors.New("the account number is a whole number from 0 to 2147483647")
+	}
+	return keys.Path{Account: uint32(account)}, nil
+}
+
+// sibling checks the number and returns the path and the phrase's seed of
 // the "xhd" account addr. Callers hold mu and wipe the seed.
-func (s *Signer) sibling(addr string, account, index int) (keys.Path, []byte, error) {
-	const top = 1<<31 - 1
-	if account < 0 || account > top || index < 0 || index > top {
-		return keys.Path{}, nil, errors.New("account and index are whole numbers from 0 to 2147483647")
+func (s *Signer) sibling(addr string, account int) (keys.Path, []byte, error) {
+	p, err := pathOf(account)
+	if err != nil {
+		return keys.Path{}, nil, err
 	}
 	if m, ok := s.ks.Get(addr); !ok || m.Type != keys.XHD {
 		return keys.Path{}, nil, errors.New("not an HD account")
@@ -779,7 +833,7 @@ func (s *Signer) sibling(addr string, account, index int) (keys.Path, []byte, er
 	if err != nil {
 		return keys.Path{}, nil, err
 	}
-	return keys.Path{Account: uint32(account), Index: uint32(index)}, seed, nil
+	return p, seed, nil
 }
 
 // ExistsError is returned when restoring an account already on the device.

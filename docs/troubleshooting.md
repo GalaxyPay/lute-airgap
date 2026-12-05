@@ -234,11 +234,13 @@ funds to a newly created account.
 **Restoring shows a different address from the one I expect.**
 The same 25 words give a different address for each kind of key. Cancel,
 and restore again as the other kind (Falcon25 or Algo25). A 24-word
-phrase is always _HD_; restoring it gives the phrase's first
-account. For the others, open that account and choose **Add an account
-from this phrase**. Lute shows each HD account's path, such as
-`44'/283'/2'/0/5`: the account number is the third number (here 2) and
-the address index is the last (here 5).
+phrase is always _HD_: restoring it starts at the phrase's first
+account, and **Next account** (an arrow on the phone) moves to the
+others. Ledger recovery phrases are not supported. Lute shows each HD
+account's path, such as
+`44'/283'/2'/0/0`: the account number is the third number (here 2).
+Restore only phrases that Lute Airgap made; see
+[Staying safe](safety.md#what-it-cannot-protect-you-from).
 
 **I lost my recovery phrase but still have the device.**
 While you can still unlock it, open **Accounts**, choose the account, then

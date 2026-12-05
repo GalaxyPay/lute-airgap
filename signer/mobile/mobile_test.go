@@ -67,7 +67,7 @@ func restore(t *testing.T, s *Signer, kt keys.Type) AccountJSON {
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(kt, seed)
-	return decode[AccountJSON](t)(s.Restore(string(kt), mn, ""))
+	return decode[AccountJSON](t)(s.Restore(string(kt), mn, 0, ""))
 }
 
 func TestPolicy(t *testing.T) {
@@ -220,12 +220,12 @@ func TestRestore(t *testing.T) {
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
 	preview := decode[AccountJSON](t)(s.RestorePreview("algo25", "  "+strings.ToUpper(mn)+" "))
-	got := decode[AccountJSON](t)(s.Restore("algo25", mn, ""))
+	got := decode[AccountJSON](t)(s.Restore("algo25", mn, 0, ""))
 	if got.Addr != preview.Addr || got.Name != "Account 1" {
 		t.Fatalf("restored %+v, previewed %+v", got, preview)
 	}
 	var exists *ExistsError
-	if _, err := s.Restore("algo25", mn, ""); !errors.As(err, &exists) {
+	if _, err := s.Restore("algo25", mn, 0, ""); !errors.As(err, &exists) {
 		t.Fatalf("restoring twice: %v", err)
 	}
 	words := strings.Fields(mn)
@@ -588,7 +588,7 @@ func TestRecoveryPhrase(t *testing.T) {
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
-	a := decode[AccountJSON](t)(s.Restore("falcon25", mn, ""))
+	a := decode[AccountJSON](t)(s.Restore("falcon25", mn, 0, ""))
 	if _, err := s.RecoveryPhrase(a.Addr, "wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
 		t.Fatalf("wrong passphrase: %v", err)
 	}
@@ -618,7 +618,7 @@ func TestXHDAccounts(t *testing.T) {
 
 	// The library's published phrase; its account 1 index 0 is published too.
 	const phrase = "salon zoo engage submit smile frost later decide wing sight chaos renew lizard rely canal coral scene hobby scare step bus leaf tobacco slice"
-	first := decode[AccountJSON](t)(s.Restore("xhd", phrase, "HD"))
+	first := decode[AccountJSON](t)(s.Restore("xhd", phrase, 0, "HD"))
 	if first.Path != "m/44'/283'/0'/0/0" || first.Type != "xhd" {
 		t.Fatalf("restored %+v", first)
 	}
@@ -628,31 +628,34 @@ func TestXHDAccounts(t *testing.T) {
 	pub, _ := hex.DecodeString("358d8c4382992849a764438e02b1c45c2ca4e86bbcfe10fd5b963f3610012bc9")
 	var want types.Address
 	copy(want[:], pub)
-	p := decode[AccountJSON](t)(s.DerivePreview(first.Addr, 1, 0))
+	p := decode[AccountJSON](t)(s.DeriveAddress(first.Addr, 1))
 	if p.Addr != want.String() || p.Path != "m/44'/283'/1'/0/0" || p.Name != "" {
 		t.Fatalf("preview %+v, want %s", p, want)
 	}
-	got := decode[AccountJSON](t)(s.AddDerived(first.Addr, 1, 0, ""))
+	got := decode[AccountJSON](t)(s.AddDerived(first.Addr, 1, ""))
 	if got.Addr != want.String() || got.Name != "Account 2" {
 		t.Fatalf("added %+v", got)
 	}
 	var exists *ExistsError
-	if _, err := s.DerivePreview(first.Addr, 1, 0); !errors.As(err, &exists) || exists.Name != "Account 2" {
-		t.Fatalf("previewing a held account: %v", err)
+	if a := decode[AccountJSON](t)(s.DeriveAddress(first.Addr, 1)); a.Addr != want.String() || a.Name != "Account 2" {
+		t.Fatalf("address of a held account %+v", a)
 	}
-	if _, err := s.AddDerived(got.Addr, 1, 0, ""); !errors.As(err, &exists) {
+	if a := decode[AccountJSON](t)(s.DeriveAddress(first.Addr, 2)); a.Path != "m/44'/283'/2'/0/0" || a.Name != "" {
+		t.Fatalf("address of a new account %+v", a)
+	}
+	if _, err := s.AddDerived(got.Addr, 1, ""); !errors.As(err, &exists) {
 		t.Fatalf("adding a held account: %v", err)
 	}
 	if n, _ := s.NextAccount(got.Addr); n != 2 {
 		t.Fatalf("next account after 1: %d", n)
 	}
-	for _, bad := range [][2]int{{-1, 0}, {0, -1}, {1 << 31, 0}, {0, 1 << 31}} {
-		if _, err := s.DerivePreview(first.Addr, bad[0], bad[1]); err == nil {
-			t.Fatalf("numbers %v accepted", bad)
+	for _, bad := range []int{-1, 1 << 31} {
+		if _, err := s.DeriveAddress(first.Addr, bad); err == nil {
+			t.Fatalf("account %d accepted", bad)
 		}
 	}
 	classic := restore(t, s, keys.Algo25)
-	if _, err := s.DerivePreview(classic.Addr, 1, 0); err == nil {
+	if _, err := s.DeriveAddress(classic.Addr, 1); err == nil {
 		t.Fatal("derived from a classic account")
 	}
 	if _, err := s.NextAccount(classic.Addr); err == nil {
@@ -672,7 +675,47 @@ func TestXHDAccounts(t *testing.T) {
 		t.Fatalf("export: %s (%v)", file, err)
 	}
 	s.Lock()
-	if _, err := s.AddDerived(first.Addr, 3, 0, ""); !IsLocked(err) {
+	if _, err := s.AddDerived(first.Addr, 3, ""); !IsLocked(err) {
 		t.Fatalf("locked: %v", err)
+	}
+}
+
+// An HD phrase can be restored at any path, as typing it leads to the path
+// picker: someone after account 1 need not save account 0 first.
+func TestRestoreXHDAtAPath(t *testing.T) {
+	s, _ := newTestSigner(t)
+	const phrase = "salon zoo engage submit smile frost later decide wing sight chaos renew lizard rely canal coral scene hobby scare step bus leaf tobacco slice"
+	pub, _ := hex.DecodeString("358d8c4382992849a764438e02b1c45c2ca4e86bbcfe10fd5b963f3610012bc9")
+	var want types.Address
+	copy(want[:], pub)
+	a := decode[AccountJSON](t)(s.RestoreAddress(phrase, 1))
+	if a.Addr != want.String() || a.Path != "m/44'/283'/1'/0/0" || a.Name != "" {
+		t.Fatalf("address %+v, want %s", a, want)
+	}
+	got := decode[AccountJSON](t)(s.Restore("xhd", phrase, 1, "One"))
+	if got.Addr != want.String() || got.Path != "m/44'/283'/1'/0/0" {
+		t.Fatalf("restored %+v", got)
+	}
+	if a := decode[AccountJSON](t)(s.RestoreAddress(phrase, 1)); a.Name != "One" {
+		t.Fatalf("held account %+v", a)
+	}
+	var exists *ExistsError
+	if _, err := s.Restore("xhd", phrase, 1, ""); !errors.As(err, &exists) {
+		t.Fatalf("restoring a held account: %v", err)
+	}
+	if n, err := s.NextAccount(got.Addr); err != nil || n != 2 {
+		t.Fatalf("next account %d (%v)", n, err)
+	}
+	if _, err := s.RestoreAddress("salon zoo", 0); err == nil {
+		t.Fatal("a short phrase accepted")
+	}
+	if _, err := s.RestoreAddress(phrase, -1); err == nil {
+		t.Fatal("a negative account accepted")
+	}
+	seed := make([]byte, keys.SeedBytes)
+	rand.Read(seed)
+	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
+	if _, err := s.Restore("algo25", mn, 1, ""); err == nil {
+		t.Fatal("a classic phrase restored at account 1")
 	}
 }
