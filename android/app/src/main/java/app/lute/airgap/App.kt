@@ -292,7 +292,7 @@ class App(
         "Deleting the key",
         { backend.delete(account.addr, passphrase) },
         onError = { e -> refused(e) },
-    ) { refreshed("The key for \"${account.name}\" was deleted from this phone.") }
+    ) { refreshed("The key for \"${account.name}\" was removed from this phone.") }
 
     /**
      * Releases a locked-down phone, once the passphrase is typed: lifts

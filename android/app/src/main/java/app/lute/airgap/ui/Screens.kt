@@ -876,7 +876,7 @@ private fun AccountDetail(app: App, account: Account) = Page(account.name, { app
         }
     }
     OutlinedButton(onClick = { app.go(Screen.Delete(account)) }, modifier = Modifier.fillMaxWidth()) {
-        Text("Delete from this phone", color = WarningRed)
+        Text("Remove from this phone", color = WarningRed)
     }
 }
 
@@ -904,9 +904,9 @@ private fun ShownPhrase(app: App, account: Account, words: List<String>) =
 @Composable
 private fun DeleteAccount(app: App, account: Account) {
     PassphrasePage(
-        app, "Delete \"${account.name}\"?",
-        "This deletes the key from this phone. Without its ${app.backend.phraseWords(account.type)}-word recovery phrase, the account and its funds are gone for good. Type your passphrase to delete it.",
-        "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Delete",
+        app, "Remove \"${account.name}\"?",
+        "This deletes the key from this phone. Without its ${app.backend.phraseWords(account.type)}-word recovery phrase, the account and its funds are gone for good. Type your passphrase to remove it.",
+        "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Remove",
         resetKey = app.rejections,
     ) { app.delete(account, it) }
 }
