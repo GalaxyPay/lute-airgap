@@ -46,15 +46,27 @@ interface Backend {
     fun checkQuiz(answers: List<String>)
     fun saveNewKey(answers: List<String>, name: String): Account
     fun discardNewKey()
+    /** The account a 25-word phrase gives, not saved; fails if it is on this phone. */
     fun restorePreview(type: String, words: List<String>): Account
-    fun restore(type: String, words: List<String>, name: String): Account
+    /**
+     * Account number [account] of the HD phrase [words], for the account
+     * picker: when it is on this phone, its name here, else an
+     * empty name. Fails if the words are not a phrase.
+     */
+    fun restoreAddress(words: List<String>, account: Int): Account
+    /** Saves account number [account] (0 but for "xhd") of the phrase [words]. */
+    fun restore(type: String, words: List<String>, account: Int, name: String): Account
     /** How many words a phrase of [type] has: 25, or 24 for "xhd". */
     fun phraseWords(type: String): Int
     /** The account number to offer next under the phrase of the "xhd" account [addr]. */
     fun nextAccount(addr: String): Int
-    /** The account at [account] and [index] of the phrase of the "xhd" account [addr], not saved. */
-    fun derivePreview(addr: String, account: Int, index: Int): Account
-    fun addDerived(addr: String, account: Int, index: Int, name: String): Account
+    /**
+     * Account number [account] of the phrase of the "xhd" account [addr],
+     * for the account picker: when it is on this phone, its
+     * name here, else an empty name.
+     */
+    fun deriveAddress(addr: String, account: Int): Account
+    fun addDerived(addr: String, account: Int, name: String): Account
 
     fun review(request: ByteArray): Review
     fun discard(reviewId: String)
@@ -131,14 +143,16 @@ class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Back
     override fun discardNewKey() = signer.discardNewKey()
     override fun restorePreview(type: String, words: List<String>) =
         Account.parse(org.json.JSONObject(signer.restorePreview(type, words.joinToString(" "))))
-    override fun restore(type: String, words: List<String>, name: String) =
-        Account.parse(org.json.JSONObject(signer.restore(type, words.joinToString(" "), name)))
+    override fun restoreAddress(words: List<String>, account: Int) =
+        Account.parse(org.json.JSONObject(signer.restoreAddress(words.joinToString(" "), account.toLong())))
+    override fun restore(type: String, words: List<String>, account: Int, name: String) =
+        Account.parse(org.json.JSONObject(signer.restore(type, words.joinToString(" "), account.toLong(), name)))
     override fun phraseWords(type: String) = Mobile.phraseWords(type).toInt()
     override fun nextAccount(addr: String) = signer.nextAccount(addr).toInt()
-    override fun derivePreview(addr: String, account: Int, index: Int) =
-        Account.parse(org.json.JSONObject(signer.derivePreview(addr, account.toLong(), index.toLong())))
-    override fun addDerived(addr: String, account: Int, index: Int, name: String) =
-        Account.parse(org.json.JSONObject(signer.addDerived(addr, account.toLong(), index.toLong(), name)))
+    override fun deriveAddress(addr: String, account: Int) =
+        Account.parse(org.json.JSONObject(signer.deriveAddress(addr, account.toLong())))
+    override fun addDerived(addr: String, account: Int, name: String) =
+        Account.parse(org.json.JSONObject(signer.addDerived(addr, account.toLong(), name)))
 
     override fun review(request: ByteArray) = Review.parse(signer.review(request))
     override fun discard(reviewId: String) = signer.discard(reviewId)

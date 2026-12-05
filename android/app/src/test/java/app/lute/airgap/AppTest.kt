@@ -82,19 +82,30 @@ private class FakeBackend : Backend {
     }
     override fun discardNewKey() {}
     override fun restorePreview(type: String, words: List<String>): Account { live(); return Account("ADDR", type, type, "") }
-    override fun restore(type: String, words: List<String>, name: String): Account { live(); return Account("ADDR", type, type, name) }
+    val restored = mutableListOf<Int>()
+    override fun restoreAddress(words: List<String>, account: Int): Account {
+        live()
+        if (words.size != 24) throw Exception("type all 24 words")
+        return Account("HD$account", "xhd", "HD", "", "m/44'/283'/$account'/0/0")
+    }
+    override fun restore(type: String, words: List<String>, account: Int, name: String): Account {
+        live()
+        restored += account
+        return Account("ADDR", type, type, name)
+    }
     override fun phraseWords(type: String) = if (type == "xhd") 24 else 25
     override fun nextAccount(addr: String): Int { live(); return 1 }
-    val derived = mutableListOf<Pair<Int, Int>>()
-    override fun derivePreview(addr: String, account: Int, index: Int): Account {
+    val derived = mutableListOf<Int>()
+    override fun deriveAddress(addr: String, account: Int): Account {
         live()
-        if (account == 0 && index == 0) throw Exception("that account is already on this device, named \"HD\"")
-        return Account("CHILD", "xhd", "HD", "", "m/44'/283'/$account'/0/$index")
+        val held = account == 0
+        return Account(if (held) "ADDR" else "CHILD$account", "xhd", "HD", if (held) "HD" else "", "m/44'/283'/$account'/0/0")
     }
-    override fun addDerived(addr: String, account: Int, index: Int, name: String): Account {
+    override fun addDerived(addr: String, account: Int, name: String): Account {
         live()
-        derived += account to index
-        return Account("CHILD", "xhd", "HD", name.ifEmpty { "Account 2" }, "m/44'/283'/$account'/0/$index")
+        if (account == 0) throw Exception("that account is already on this device, named \"HD\"")
+        derived += account
+        return Account("CHILD", "xhd", "HD", name.ifEmpty { "Account 2" }, "m/44'/283'/$account'/0/0")
     }
     override fun review(request: ByteArray): Review { live(); reviewed += request.decodeToString(); return nextReview }
     override fun discard(reviewId: String) { discarded += reviewId }
@@ -168,8 +179,8 @@ class AppTest {
     @Test fun lockingFromAnyScreenGoesToUnlock() {
         unlocked()
         app.go(Screen.Settings)
-        app.lock("Locked because Lute Airgap was left.")
-        assertEquals("Locked because Lute Airgap was left.", (app.screen as Screen.Unlock).note)
+        app.lock()
+        assertEquals(null, (app.screen as Screen.Unlock).note)
         assertTrue(app.accounts.isEmpty())
     }
 
@@ -281,12 +292,12 @@ class AppTest {
         assertEquals("dark", settings.theme)
     }
 
-    @Test fun leavingDuringACallKeepsTheReasonForLocking() {
+    @Test fun leavingDuringACallDoesNotBlameInactivity() {
         unlocked()
-        backend.duringChange = { app.lock("Locked because Lute Airgap was left.") }
+        backend.duringChange = { app.lock() }
         app.changePassphrase("right passphrase", "another passphrase")
         settle()
-        assertEquals("Locked because Lute Airgap was left.", (app.screen as Screen.Unlock).note)
+        assertEquals(null, (app.screen as Screen.Unlock).note)
     }
 
     @Test fun aCallFindingKeysLockedGoesToUnlock() {
@@ -328,19 +339,37 @@ class AppTest {
         app.startDerive(parent)
         settle()
         assertEquals(Screen.DeriveNumbers(parent, 1), app.screen)
-        app.derivePreview(parent, 0, 0)
-        settle()
-        assertEquals(Screen.DeriveNumbers(parent, 1), app.screen)
-        assertEquals("That account is already on this device, named \"HD\".", app.message)
-        app.derivePreview(parent, 1, 0)
-        settle()
-        val confirm = app.screen as Screen.DeriveConfirm
-        assertEquals("m/44'/283'/1'/0/0", confirm.preview.path)
-        app.addDerived(parent, 1, 0, "")
+        assertEquals("HD", runBlocking { app.deriveAddress(parent, 0) }!!.name)
+        assertEquals("", runBlocking { app.deriveAddress(parent, 1) }!!.name)
+        // Saved straight from the picker: no question first.
+        app.addDerived(parent, 1, "")
         settle()
         assertEquals(Screen.Home, app.screen)
-        assertEquals(listOf(1 to 0), backend.derived)
+        assertEquals(listOf(1), backend.derived)
         assertEquals("Account \"Account 2\" added. To use it in Lute, send your accounts to Lute.", app.message)
+    }
+
+    @Test fun anHDPhraseGoesToTheAccountPicker() {
+        unlocked()
+        val words = (1..24).map { "word$it" }
+        app.restorePreview("xhd", words.take(23))
+        settle()
+        assertEquals("Type all 24 words.", app.message)
+        app.restorePreview("xhd", words)
+        settle()
+        assertEquals(Screen.RestorePath(words), app.screen)
+        assertEquals("m/44'/283'/3'/0/0", runBlocking { app.restoreAddress(words, 3) }!!.path)
+        app.restore("xhd", words, "", 3)
+        settle()
+        assertEquals(Screen.Home, app.screen)
+        assertEquals(listOf(3), backend.restored)
+    }
+
+    @Test fun aClassicPhraseIsConfirmed() {
+        unlocked()
+        app.restorePreview("algo25", (1..25).map { "word$it" })
+        settle()
+        assertTrue(app.screen is Screen.RestoreConfirm)
     }
 
     @Test fun aRefusedPassphraseClearsTheEntry() {

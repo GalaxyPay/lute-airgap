@@ -23,8 +23,7 @@ Choose **Create a new account**.
 1. **Pick the kind of key**, named as Lute names it. _Falcon25_ is the
    post-quantum option (Falcon-1024). _Algo25_ is the classic Algorand
    account (Ed25519) with the lowest fees. _HD_ is the same kind of key
-   as Algo25, made the way Lute's and Pera's HD wallets make theirs: one
-   24-word phrase holds many accounts.
+   as Algo25, but one 24-word phrase holds many accounts.
 2. **Write down the words** (25, or 24 for HD), in order, with their
    numbers, and note the kind of key next to them. This paper is the
    account. Anyone who reads it can take the funds; if you lose both it
@@ -69,7 +68,7 @@ to it straight away.
    request** instead: move the downloaded file into that folder yourself.
    Brave can save to a folder once it is turned on; see
    [If something goes wrong](troubleshooting.md#the-transfer-stick).)
-3. Leave Lute open on that screen and eject the stick.
+3. Click **Next**, leave Lute open on that screen and eject the stick.
 
 **On the offline computer** (start it from the key stick and unlock it if
 it is not already running):
@@ -108,9 +107,10 @@ it is not already running):
 **Back in Lute:**
 
 1. Plug in the transfer stick.
-2. Click **Load signed file**. Lute reads it from the folder you saved the
-   request to, and deletes it from the stick. If it cannot find it there,
-   it asks you to pick the file ending in `.signed.json`.
+2. Click **Next** to reach the last step, then **Load signed file**. Lute
+   reads it from the folder you saved the request to, and deletes it from
+   the stick. If it cannot find it there, it asks you to pick the file
+   ending in `.signed.json`.
 3. Lute sends the transaction.
 
 A request is only valid for a limited time, about 45 minutes; Lute shows
@@ -146,20 +146,30 @@ expected.
 
 ## Restoring an account
 
+Restoring is for a recovery phrase that Lute Airgap made, on this stick
+or another device: to replace a lost stick, or to have an account on both
+the stick and the [phone app](use-the-phone.md#restoring-an-account). Do
+not restore a phrase made by an online wallet, such as Lute or Pera.
+Moving it here does not make it safe, because it has already been on a
+device that goes online. Create a new account here and move the funds, or
+rekey the old account, to it instead. Ledger recovery phrases are not
+supported. See
+[Staying safe](safety.md#what-it-cannot-protect-you-from).
+
 If the key stick is lost, damaged or you forget the passphrase, make a new
 key stick, then choose **Restore an account** and type the 24 or 25 words.
 Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the screen shows the address
-so you can check. The same words also restore the account in the
-[phone app](use-the-phone.md#restoring-an-account).
+so you can check.
 
-A 24-word phrase restores its first account. To add another account of the
-same phrase, choose the account under **Accounts**, then **Add an account
-from this phrase**. The stick shows the path of the next account; choose
-**Account +1**, **Index +1** and their **-1** to move to the account you
-want, then **Use this path**, check the address, and save. Lute shows each HD account's path, such as
-`44'/283'/2'/0/5`: the account number is the third number (here 2) and the
-address index is the last (here 5).
+After a 24-word phrase, the stick shows the address of the phrase's first
+account, account 0. For another account of the phrase, choose **Next
+account** or **Previous account** until its address shows, then **Use
+this account** and name it. To add more accounts of the same phrase later, choose the
+saved account under **Accounts**, then **Add an account from this
+phrase**, which starts at the next account. Lute shows each HD account's
+path, such as `44'/283'/2'/0/0`: the account number is the third number
+(here 2).
 
 A recovery phrase also works in Lute itself (Add account, then _Falcon25
 account_, _Algo25 account_ or an HD wallet, Import). Doing that puts the

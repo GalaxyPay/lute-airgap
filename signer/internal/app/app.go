@@ -1231,7 +1231,7 @@ func (a *app) accountFlow(addr string) error {
 		}
 		if k.Type == keys.XHD {
 			actions = append(actions, tui.MenuItem[string]{Label: "Add an account from this phrase", Value: "derive",
-				Hint: "Another account of the same 24 words, as Lute's Add account makes"})
+				Hint: "Another account of the same 24 words, with no new words to write down"})
 		}
 		actions = append(actions, tui.MenuItem[string]{Label: "Remove from this device", Value: "remove"})
 		action, ok := tui.Menu(ui, "Account", actions, tui.MenuOpts{Intro: a.accountLines(k)})
@@ -1322,7 +1322,13 @@ func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
 	ui := a.ui
 	intro := ui.Para("What kind of key should protect this account?", nil)
 	if restoring {
-		intro = ui.Para("Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon25 and as Algo25, so pick the one you used when the account was created.", nil)
+		// Lute Airgap is where phrases are made, not where they are kept
+		// safe after the fact: a phrase that was ever online stays exposed.
+		intro = join(
+			ui.Para("Restore only a phrase that Lute Airgap made, on this device or another. A phrase from an online wallet is not made safe by moving it here, as it has been online already: create a new account here and move the funds, or rekey, to it instead. Ledger recovery phrases are not supported.", tui.Yellow),
+			blank,
+			ui.Para("Which kind of account does the phrase belong to? HD phrases have 24 words. The same 25 words give a different address as Falcon25 and as Algo25, so pick the one you used when the account was created.", nil),
+		)
 	}
 	return tui.Menu(ui, title, []tui.MenuItem[keys.Type]{
 		{Label: keys.Falcon25.Label(), Value: keys.Falcon25,
@@ -1330,7 +1336,7 @@ func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
 		{Label: keys.Algo25.Label(), Value: keys.Algo25,
 			Hint: "The standard Algorand account, an Ed25519 key. Smallest fees, but not quantum-resistant. 25 words."},
 		{Label: keys.XHD.Label(), Value: keys.XHD,
-			Hint: "Like Algo25, but one phrase holds many accounts, as Lute's and Pera's HD wallets do. Not quantum-resistant. 24 words."},
+			Hint: "Like Algo25, but one phrase holds many accounts. Not quantum-resistant. 24 words."},
 	}, tui.MenuOpts{Intro: intro})
 }
 
@@ -1388,11 +1394,18 @@ func (a *app) quizPhrase(words []string) bool {
 
 func (a *app) created(meta keystore.Meta) {
 	ui := a.ui
+	// An HD phrase's first account, just created or restored: its other
+	// accounts need no new words, but only the account's own menu says so.
+	var more []string
+	if meta.Type == keys.XHD && meta.Path != nil && *meta.Path == (keys.Path{}) {
+		more = join(blank, ui.Para("For more accounts of the same 24 words, choose Accounts, pick this one, then \"Add an account from this phrase\".", nil))
+	}
 	ui.Step("Account ready", join(
 		[]string{tui.Green("The key is saved on this stick."), ""},
 		a.accountLines(meta),
 		blank,
 		ui.Para("To use it, choose Accounts, then \"Send accounts to Lute\", then add an Airgap account in Lute from the file it writes.", nil),
+		more,
 	), "")
 }
 
@@ -1485,35 +1498,58 @@ func (a *app) restoreFlow() error {
 		}
 	}
 	defer wipe(seed)
-	ui.Busy("Restoring", "Deriving the account from the phrase...")
-	addr, _, err := keys.PublicInfo(t, seed, keys.Path{})
-	if err != nil {
-		return err
-	}
-	if k, exists := a.ks.Get(addr); exists {
-		ui.Toast(fmt.Sprintf("That account is already on this device, named %q. Nothing was changed.", review.Printable(k.Name, 40)), nil)
-		return nil
-	}
-	typeLines := []string{"Type   " + t.Label()}
-	hint := "If this is not the address you expected, the phrase belongs to the other kind of account. Cancel and restore it as that kind."
+	p := keys.Path{}
 	if t == keys.XHD {
-		typeLines = append(typeLines, "Path   "+keys.Path{}.String())
-		hint = "This is the phrase's first account. Save it, then choose \"Add an account from this phrase\" on it for the others."
+		// No yes-or-no question here: someone after another account of the
+		// phrase would answer no and lose the words they just typed. The
+		// picker starts at the first account and steps to any other.
+		var ok bool
+		var err error
+		for {
+			p, ok, err = a.pickAccount("Restore an account", join(
+				ui.Para("Choose the account of this phrase to save. Account 0 is its first. Once one is saved, add the others from it without typing the words again.", nil),
+			), 0, seed)
+			if err != nil {
+				return err
+			}
+			if ok || ui.Confirm("Leave without saving?", ui.Para("The words you typed will have to be typed again.", nil), "Leave", "Stay") {
+				break
+			}
+		}
+		if !ok {
+			return nil
+		}
+	} else {
+		ui.Busy("Restoring", "Deriving the account from the phrase...")
+		addr, _, err := keys.PublicInfo(t, seed, p)
+		if err != nil {
+			return err
+		}
+		if k, exists := a.ks.Get(addr); exists {
+			ui.Toast(fmt.Sprintf("That account is already on this device, named %q. Nothing was changed.", review.Printable(k.Name, 40)), nil)
+			return nil
+		}
+		// Saving is first: the words were just typed, so Enter carries on.
+		if !ui.Offer("Save this account?", join(
+			[]string{"Type   " + t.Label(), ""},
+			a.addressBlock(addr),
+			blank,
+			ui.Para("If this is not the address you expected, the phrase belongs to the other kind of account. Cancel and restore it as that kind.", nil),
+		), "Save it", "") {
+			return nil
+		}
 	}
-	if !ui.Confirm("Is this the account?", join(
-		append(typeLines, ""),
-		a.addressBlock(addr),
-		blank,
-		ui.Para(hint, nil),
-	), "Yes, save it", "") {
-		return nil
-	}
+	return a.saveAccount(t, seed, p)
+}
+
+// saveAccount names the account at p of seed and saves it.
+func (a *app) saveAccount(t keys.Type, seed []byte, p keys.Path) error {
 	name, ok := a.askName(a.defaultName())
 	if !ok || name == "" {
 		name = a.defaultName()
 	}
-	ui.Busy("Saving", "Encrypting and saving the key...")
-	meta, err := a.ks.Add(t, seed, keys.Path{}, name)
+	a.ui.Busy("Saving", "Encrypting and saving the key...")
+	meta, err := a.ks.Add(t, seed, p, name)
 	if err != nil {
 		return err
 	}
@@ -1522,109 +1558,95 @@ func (a *app) restoreFlow() error {
 }
 
 // deriveFlow adds another account of an HD account's phrase. It starts at
-// the next account number, as Lute's Add account does, and reaches any
-// account and index, so an account made elsewhere can be added.
+// the next account number not on this device and reaches any other.
 func (a *app) deriveFlow(k keystore.Meta) error {
 	ui := a.ui
 	next, err := a.ks.NextAccount(k.Addr)
 	if err != nil {
 		return err
 	}
-	p, ok := a.pickPath(k, next)
-	if !ok {
-		return nil
-	}
-	ui.Busy("Add an account", "Deriving the account from the phrase...")
 	seed, err := a.ks.Seed(k.Addr)
 	if err != nil {
 		return err
 	}
 	defer wipe(seed)
-	addr, _, err := keys.PublicInfo(keys.XHD, seed, p)
-	if err != nil {
-		return err
-	}
-	if have, exists := a.ks.Get(addr); exists {
-		ui.Toast(fmt.Sprintf("That account is already on this device, named %q. Nothing was changed.", review.Printable(have.Name, 40)), nil)
-		return nil
-	}
-	if !ui.Confirm("Add this account?", join(
-		[]string{"Type   " + keys.XHD.Label(), "Path   " + p.String(), ""},
-		a.addressBlock(addr),
+	p, ok, err := a.pickAccount("Add an account", join(
+		ui.Para("Another account of the phrase of "+review.Printable(k.Name, 40)+". It needs no new words: that phrase restores it too.", nil),
 		blank,
-		ui.Para("It needs no new words: the recovery phrase of "+review.Printable(k.Name, 40)+" restores it too.", nil),
-	), "Yes, save it", "") {
-		return nil
-	}
-	name, ok := a.askName(a.defaultName())
-	if !ok || name == "" {
-		name = a.defaultName()
-	}
-	ui.Busy("Saving", "Encrypting and saving the key...")
-	meta, err := a.ks.Add(keys.XHD, seed, p, name)
-	if err != nil {
+		ui.Para(fmt.Sprintf("Account %d is the next one not on this device.", next), tui.Dim),
+	), next, seed)
+	if err != nil || !ok {
 		return err
 	}
-	a.created(meta)
-	return nil
+	return a.saveAccount(keys.XHD, seed, p)
 }
 
-// pathStep is one button of pickPath.
-type pathStep int
+// accountStep is one button of pickAccount.
+type accountStep int
 
 const (
-	accountUp pathStep = iota
+	accountUp accountStep = iota
 	accountDown
-	indexUp
-	indexDown
-	pathDone
+	accountDone
 )
 
-// pickPath chooses where under the phrase of k the new account lies. It
-// starts at account next, index 0, and shows the whole path while buttons
-// move the account number or the index one at a time, so nothing is typed.
-func (a *app) pickPath(k keystore.Meta, next uint32) (keys.Path, bool) {
+// pickAccount chooses an account of the HD phrase whose seed is seed, and
+// returns its path. It starts at account start and shows the account's
+// number, path and address while buttons move the number one at a time,
+// so nothing is typed. An account already on this device cannot be
+// chosen. ok is false on Esc.
+//
+// The path's last level, the address index, is always 0: accounts are
+// told apart by their number alone, as an index needs explaining and
+// Lute Airgap makes every account it holds.
+func (a *app) pickAccount(title string, intro []string, start uint32, seed []byte) (keys.Path, bool, error) {
 	ui := a.ui
-	p := keys.Path{Account: next}
-	sel := pathDone
+	p := keys.Path{Account: start}
+	sel := accountDone
 	for {
-		var items []tui.MenuItem[pathStep]
-		add := func(label string, v pathStep, show bool) {
+		addr, _, err := keys.PublicInfo(keys.XHD, seed, p)
+		if err != nil {
+			return keys.Path{}, false, err
+		}
+		var held []string
+		have, exists := a.ks.Get(addr)
+		if exists {
+			held = ui.Para(fmt.Sprintf("Already on this device, named %q.", review.Printable(have.Name, 40)), tui.Yellow)
+		}
+		var items []tui.MenuItem[accountStep]
+		add := func(label string, v accountStep, show bool) {
 			if show {
-				items = append(items, tui.MenuItem[pathStep]{Label: label, Value: v})
+				items = append(items, tui.MenuItem[accountStep]{Label: label, Value: v})
 			}
 		}
-		// Both levels stop below 2^31, as Path.Valid says.
-		canRaise := func(n uint32) bool { return (keys.Path{Account: n + 1}).Valid() }
-		add("Account +1", accountUp, canRaise(p.Account))
-		add("Account -1", accountDown, p.Account > 0)
-		add("Index +1", indexUp, canRaise(p.Index))
-		add("Index -1", indexDown, p.Index > 0)
-		add("Use this path", pathDone, true)
+		// The number stops below 2^31, as Path.Valid says.
+		add("Next account", accountUp, (keys.Path{Account: p.Account + 1}).Valid())
+		add("Previous account", accountDown, p.Account > 0)
+		add("Use this account", accountDone, !exists)
 		// The highlight stays on the button just pressed, so Enter presses
-		// it again; at 0, where -1 is gone, it moves to +1.
+		// it again; at 0, where "Previous account" is gone, it moves to
+		// "Next account", and so it does on an account already here, where
+		// "Use this account" is gone.
 		want := sel
-		if want == accountDown && p.Account == 0 {
+		if (want == accountDown && p.Account == 0) || (want == accountDone && exists) {
 			want = accountUp
 		}
-		if want == indexDown && p.Index == 0 {
-			want = indexUp
-		}
-		initial := len(items) - 1
+		initial := 0
 		for i, it := range items {
 			if it.Value == want {
 				initial = i
 			}
 		}
 		lines := join(
-			ui.Para("Another account of the phrase of "+review.Printable(k.Name, 40)+". It needs no new words: that phrase restores it too.", nil),
+			intro,
 			blank,
-			[]string{"Path   " + tui.Cyan(p.String()), ""},
-			ui.Para(fmt.Sprintf("Account %d is the next one not on this device, the one Lute's Add account would make next. Lute and Pera use index 0 unless you add more addresses to an account; keep 0 unless you know otherwise.", next), tui.Dim),
+			[]string{"Account   " + tui.Cyan(fmt.Sprint(p.Account)), "Path      " + p.String(), ""},
+			a.addressBlock(addr),
+			held,
 		)
-		v, ok := tui.Menu(ui, "Add an account", items, tui.MenuOpts{Intro: lines, Initial: initial, Esc: "Cancel", EnterOnly: true})
+		v, ok := tui.Menu(ui, title, items, tui.MenuOpts{Intro: lines, Initial: initial, Esc: "Cancel", EnterOnly: true})
 		if !ok {
-			return keys.Path{}, false
+			return keys.Path{}, false, nil
 		}
 		sel = v
 		switch v {
@@ -1632,12 +1654,8 @@ func (a *app) pickPath(k keystore.Meta, next uint32) (keys.Path, bool) {
 			p.Account++
 		case accountDown:
 			p.Account--
-		case indexUp:
-			p.Index++
-		case indexDown:
-			p.Index--
-		case pathDone:
-			return p, true
+		case accountDone:
+			return p, true, nil
 		}
 	}
 }

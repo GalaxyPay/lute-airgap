@@ -37,6 +37,13 @@ is the
 - **Someone who gets your recovery phrase.** The words on paper are the
   account. Anyone who reads or photographs them can take the funds, with
   no device and no passphrase.
+- **An account that started online.** Lute Airgap protects the accounts it
+  creates. Typing in a recovery phrase made by an online wallet (Lute, Pera
+  or any other) does not make that account safe: the phrase has already
+  been on a device that goes online, which may have kept a copy. To protect
+  those funds, create a new account on Lute Airgap and move the funds to
+  it, or rekey the old account to it, so that only the new account's key
+  can sign for it.
 - **Someone who tampers with your offline device** and hands it back to
   you. A changed stick or phone could show you one thing and do another.
   See [Keep the device under your control](#keep-the-device-under-your-control).

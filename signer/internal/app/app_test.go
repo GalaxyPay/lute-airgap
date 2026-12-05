@@ -713,8 +713,14 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 		{when: "Type it again", keys: typed(pass + enter)},
 		{when: "Key storage created", keys: typed(enter)},
 		{when: "Main menu", keys: pick("Restore an account"), repeat: true},
-		// Esc on the words goes back to the choice of kind.
-		{when: "Which kind of account", keys: typed(enter)},
+		// Esc on the words goes back to the choice of kind, which says
+		// what restoring is for.
+		{when: "Which kind of account", keys: func(screen string) string {
+			if !strings.Contains(strings.Join(strings.Fields(screen), ""), "RestoreonlyaphrasethatLuteAirgapmade") {
+				t.Error("restoring does not say it is for Lute Airgap's own phrases")
+			}
+			return enter
+		}},
 		{when: "Word 1 of 25", keys: typed(esc)},
 		{when: "Which kind of account", keys: pick("Algo25"), repeat: true},
 		{when: "Word ", repeat: true, keys: func(screen string) string {
@@ -727,7 +733,8 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 			return w + " "
 		}},
 		{when: "All words entered", keys: typed(enter)},
-		{when: "Is this the account?", keys: typed(down + enter)},
+		// Saving is first here, so Enter carries on after the typing.
+		{when: "Save this account?", keys: typed(enter)},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
 		{when: "Main menu", keys: typed(quit)},
@@ -754,6 +761,8 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 	}
 	first, _, _ := keys.PublicInfo(keys.XHD, seed, keys.Path{})
 	second, _, _ := keys.PublicInfo(keys.XHD, seed, keys.Path{Account: 1})
+	// Shown only by the path picker, beside account 2's path.
+	third, _, _ := keys.PublicInfo(keys.XHD, seed, keys.Path{Account: 2})
 
 	term, _ := run(t, root, append(append([]step{}, firstSetup...), []step{
 		{when: "Choose a passphrase", keys: typed(pass + enter)},
@@ -770,17 +779,29 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 			return w + " "
 		}},
 		{when: "All words entered", keys: typed(enter)},
-		{when: "first account", keys: typed(down + enter)},
+		// Typing an HD phrase leads to the path picker: Esc there asks
+		// first, so the words are not lost to a stray key.
+		{when: "Choose the account of this phrase", keys: typed(esc)},
+		{when: "Leave without saving?", keys: typed(enter)},
+		{when: "Choose the account of this phrase", keys: pick("Use this account"), repeat: true},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
 		{when: "Main menu", keys: pick("Accounts (1)"), repeat: true},
 		{when: "Create a new account", keys: pick("Account 1"), repeat: true},
 		{when: "Remove from this device", keys: pick("Add an account from this phrase"), repeat: true},
+		// Down to account 0, already here, which cannot be used: Enter
+		// moves the highlight to Next account, back to 1.
+		{when: "Account 1 is the next one", keys: typed(home + down + enter)},
+		{when: "Already on this device", keys: func(screen string) string {
+			if strings.Contains(screen, "Use this account") {
+				t.Error("an account already here can be used")
+			}
+			return enter
+		}},
 		// Up to account 2 and back to 1 with the buttons, then use it.
 		{when: "Account 1 is the next one", keys: typed(home + enter)},
 		{when: "m/44'/283'/2'/0/0", keys: typed(down + enter)},
-		{when: "Account 1 is the next one", keys: pick("Use this path"), repeat: true},
-		{when: "Add this account?", keys: typed(down + enter)},
+		{when: "Account 1 is the next one", keys: pick("Use this account"), repeat: true},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
 		{when: "Remove from this device", keys: typed(esc)},
@@ -789,7 +810,7 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 		{when: "Main menu", keys: typed(quit)},
 	}...))
 	shown := strings.Join(strings.Fields(term.shown()), "")
-	for _, want := range []string{first, second, "m/44'/283'/1'/0/0", "m/44'/283'/2'/0/0"} {
+	for _, want := range []string{first, second, third, "m/44'/283'/1'/0/0", "m/44'/283'/2'/0/0", "Formoreaccountsofthesame24words"} {
 		if !strings.Contains(shown, want) {
 			t.Fatalf("%s never shown", want)
 		}

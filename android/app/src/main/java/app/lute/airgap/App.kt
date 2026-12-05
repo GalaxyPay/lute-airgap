@@ -15,6 +15,11 @@ sealed interface Screen {
 
     data object Welcome : Screen { override val needsKeys = false }
     data object NewPassphrase : Screen { override val needsKeys = false }
+    /**
+     * [note] says why the keys did not open: a wrong passphrase, the airgap.
+     * Never why they locked: leaving the app or the auto-lock needs no
+     * explaining.
+     */
     data class Unlock(val note: String? = null) : Screen { override val needsKeys = false }
 
     data object Home : Screen
@@ -23,12 +28,13 @@ sealed interface Screen {
     data class Quiz(val key: NewKey) : Screen
     data class NameNewKey(val key: NewKey, val answers: List<String>) : Screen
     data class RestoreWords(val type: String) : Screen
+    /** A 25-word phrase's account, to save or not. */
     data class RestoreConfirm(val type: String, val words: List<String>, val preview: Account) : Screen
+    /** An HD phrase just typed: which of its accounts to save. */
+    data class RestorePath(val words: List<String>) : Screen
     data class AccountDetail(val account: Account) : Screen
-    /** The numbers of another account of [parent]'s phrase, starting at [next]. */
-    /** [next] is the account number Lute would make next; [account] and [index] are where the buttons start. */
-    data class DeriveNumbers(val parent: Account, val next: Int, val account: Int = next, val index: Int = 0) : Screen
-    data class DeriveConfirm(val parent: Account, val account: Int, val index: Int, val preview: Account, val next: Int = account) : Screen
+    /** Which other account of [parent]'s phrase to add; [next] is the account number Lute would make next. */
+    data class DeriveNumbers(val parent: Account, val next: Int) : Screen
     data class Rename(val account: Account) : Screen
     data class Delete(val account: Account) : Screen
     data class PhrasePassphrase(val account: Account) : Screen
@@ -113,9 +119,9 @@ class App(
             busy = null
             result.fold(then) { e ->
                 when {
-                    // Already at Unlock, the reason given there stands
-                    // (the app was left, say).
-                    backend.isLocked(e) -> if (screen !is Screen.Unlock) lockedOut("Locked after a period of inactivity.")
+                    // Already at Unlock (the app was left, say), a note
+                    // there about a failed unlock stands.
+                    backend.isLocked(e) -> if (screen !is Screen.Unlock) lockedOut()
                     onError != null -> onError(e)
                     else -> message = e.text()
                 }
@@ -145,14 +151,15 @@ class App(
         screen = Screen.Home
     }
 
-    fun lock(note: String? = null) {
+    fun lock() {
         backend.lock()
-        if (screen.needsKeys || screen is Screen.Unlock) lockedOut(note)
+        if (screen.needsKeys || screen is Screen.Unlock) lockedOut()
     }
 
-    private fun lockedOut(note: String?) {
+    /** To Unlock, with no note: why the keys locked needs no explaining. */
+    private fun lockedOut() {
         accounts = emptyList()
-        screen = if (backend.hasKeystore()) Screen.Unlock(note) else Screen.Welcome
+        screen = if (backend.hasKeystore()) Screen.Unlock() else Screen.Welcome
     }
 
     /** Any touch on the screen keeps the keys open. */
@@ -161,13 +168,13 @@ class App(
         try {
             backend.touch()
         } catch (e: Exception) {
-            if (backend.isLocked(e)) lockedOut("Locked after a period of inactivity.")
+            if (backend.isLocked(e)) lockedOut()
         }
     }
 
     /** Called now and then: notices the auto-lock without counting as activity. */
     fun poll() {
-        if (screen.needsKeys && busy == null && !backend.unlocked()) lockedOut("Locked after a period of inactivity.")
+        if (screen.needsKeys && busy == null && !backend.unlocked()) lockedOut()
     }
 
     /** Called when the airplane mode or radios change. */
@@ -185,7 +192,8 @@ class App(
         if (!screen.needsKeys) return
         scope.launch {
             val error = withContext(Dispatchers.Default) { runCatching { backend.checkAirgap(facts()) }.exceptionOrNull() }
-            if (error != null) lockedOut(error.text())
+            // Unlocking again fails, and says why, until the airgap is back.
+            if (error != null) lockedOut()
         }
     }
 
@@ -232,13 +240,26 @@ class App(
         refreshed("Account \"${it.name}\" is ready. To use it in Lute, send your accounts to Lute.")
     }
 
+    /**
+     * The words just typed: a 25-word phrase's account to confirm, or an HD
+     * phrase's account picker. No yes-or-no question for an HD phrase: someone
+     * after another of its accounts would answer no and lose the words.
+     */
     fun restorePreview(type: String, words: List<String>) =
-        run("Deriving the account", { backend.restorePreview(type, words) }) {
-            screen = Screen.RestoreConfirm(type, words, it)
+        if (type == "xhd") {
+            run("Checking the phrase", { backend.restoreAddress(words, 0) }) { screen = Screen.RestorePath(words) }
+        } else {
+            run("Deriving the account", { backend.restorePreview(type, words) }) {
+                screen = Screen.RestoreConfirm(type, words, it)
+            }
         }
 
-    fun restore(type: String, words: List<String>, name: String) =
-        run("Encrypting and saving the key", { backend.restore(type, words, name) }) {
+    /** For the account picker of an HD phrase just typed: as [deriveAddress]. */
+    suspend fun restoreAddress(words: List<String>, account: Int): Account? =
+        withContext(Dispatchers.Default) { runCatching { backend.restoreAddress(words, account) }.getOrNull() }
+
+    fun restore(type: String, words: List<String>, name: String, account: Int = 0) =
+        run("Encrypting and saving the key", { backend.restore(type, words, account, name) }) {
             refreshed("Account \"${it.name}\" restored.")
         }
 
@@ -247,13 +268,17 @@ class App(
         screen = Screen.DeriveNumbers(parent, it)
     }
 
-    fun derivePreview(parent: Account, account: Int, index: Int, next: Int = account) =
-        run("Deriving the account", { backend.derivePreview(parent.addr, account, index) }) {
-            screen = Screen.DeriveConfirm(parent, account, index, it, next)
-        }
+    /**
+     * Account number [account] of [parent]'s phrase, for the account
+     * picker to show as the number changes; null if it cannot be
+     * worked out (the keys locked, say: [poll] notices that). Not a busy
+     * call, so the screen does not flash at every press.
+     */
+    suspend fun deriveAddress(parent: Account, account: Int): Account? =
+        withContext(Dispatchers.Default) { runCatching { backend.deriveAddress(parent.addr, account) }.getOrNull() }
 
-    fun addDerived(parent: Account, account: Int, index: Int, name: String) =
-        run("Encrypting and saving the key", { backend.addDerived(parent.addr, account, index, name) }) {
+    fun addDerived(parent: Account, account: Int, name: String) =
+        run("Encrypting and saving the key", { backend.addDerived(parent.addr, account, name) }) {
             refreshed("Account \"${it.name}\" added. To use it in Lute, send your accounts to Lute.")
         }
 
@@ -319,7 +344,7 @@ class App(
 
     /** Back from Release or Update: to Status if the keys are open, else Unlock. */
     fun backToStatus() {
-        if (backend.unlocked()) screen = Screen.Status else lockedOut(null)
+        if (backend.unlocked()) screen = Screen.Status else lockedOut()
     }
 
     fun changePassphrase(current: String, next: String) = run(

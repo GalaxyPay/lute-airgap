@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
         unregisterReceiver(radios)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         // Leaving the app locks the keys, whatever the auto-lock.
-        app.lock("Locked because Lute Airgap was left.")
+        app.lock()
         super.onStop()
     }
 
