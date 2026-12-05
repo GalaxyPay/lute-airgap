@@ -62,6 +62,9 @@ interface Device {
 
     fun endReadingStick() {}
 
+    /** True from beginReadingStick until endReadingStick: the picker may be open. */
+    val readingStick: Boolean get() = false
+
     /** Installs a checked update over this app (Update.kt). */
     fun install(apk: ByteArray) {}
 }
@@ -106,6 +109,8 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
 
     /** Set while an update is read from a stick; see beginReadingStick. */
     @Volatile private var picker: String? = null
+
+    override val readingStick get() = picker != null
 
     override fun lockDown() {
         if (!owner) return
