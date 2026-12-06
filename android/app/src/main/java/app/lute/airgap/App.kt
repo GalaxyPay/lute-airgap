@@ -55,7 +55,8 @@ sealed interface Screen {
     /** Why the phone is locked down; reached from Unlock's help icon. */
     data object LockHelp : Screen { override val needsKeys = false }
     // Updating uses no keys, and the picker takes the app to the
-    // background, which locks them.
+    // background, which locks them. The screen going off still goes to
+    // Unlock (App.screenOff).
     data object Update : Screen { override val needsKeys = false }
     class UpdateReady(val update: UpdateInfo) : Screen { override val needsKeys = false }
     /** Handed to Android; the new version replaces the app when it is done. */
@@ -155,6 +156,18 @@ class App(
     fun lock() {
         backend.lock()
         if (screen.needsKeys || screen is Screen.Unlock) lockedOut()
+    }
+
+    /**
+     * The screen went off. The keys lock, as when the app is left, and
+     * every screen but Installing goes back to Unlock: the update screens
+     * and Release too, which [lock] keeps because the file picker leaves
+     * the app. A stick being read for an update is given back.
+     */
+    fun screenOff() {
+        device.endReadingStick()
+        backend.lock()
+        if (screen !is Screen.Installing && backend.hasKeystore()) lockedOut()
     }
 
     /** To Unlock, with no note: why the keys locked needs no explaining. */
@@ -322,7 +335,10 @@ class App(
             }
             backend.checkUpdate(data)
         },
-    ) { screen = Screen.UpdateReady(it) }
+    ) {
+        // Not if the screen went off while the file was read.
+        if (screen is Screen.Update) screen = Screen.UpdateReady(it)
+    }
 
     /** The picker closed without a file. */
     fun noUpdateChosen() = device.endReadingStick()

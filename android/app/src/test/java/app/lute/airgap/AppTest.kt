@@ -266,6 +266,25 @@ class AppTest {
         assertTrue(device.installed.isEmpty())
     }
 
+    @Test fun theScreenGoingOffLeavesTheUpdateScreens() {
+        val device = StickDevice()
+        val owned = App(backend, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings, device)
+        backend.open = true
+        owned.go(Screen.Update)
+        // Opening the picker leaves the app, which keeps Update.
+        owned.lock()
+        assertEquals(Screen.Update, owned.screen)
+        owned.screenOff()
+        assertTrue(owned.screen is Screen.Unlock)
+        assertEquals("the stick is given back", -1, device.reading)
+        owned.go(Screen.Release)
+        owned.screenOff()
+        assertTrue(owned.screen is Screen.Unlock)
+        owned.go(Screen.Installing("9.9.9"))
+        owned.screenOff()
+        assertEquals("nothing to do but wait", Screen.Installing("9.9.9"), owned.screen)
+    }
+
     @Test fun theRecoveryPhraseNeedsThePassphraseAgain() {
         unlocked()
         val account = app.accounts.firstOrNull() ?: Account("ADDR", "algo25", "Ed25519", "Savings")

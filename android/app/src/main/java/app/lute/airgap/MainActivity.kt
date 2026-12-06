@@ -39,6 +39,29 @@ class MainActivity : ComponentActivity() {
         override fun onLost(network: Network) = runOnUiThread { app.airgapChanged() }
     }
 
+    /**
+     * Registered from onCreate to onDestroy, not only while started: the
+     * file picker for an update runs over this activity, which is stopped
+     * then, and in tier 2 there is no Home button to leave the picker. The
+     * screen going off brings this activity back over the picker, which
+     * closes it, and goes to Unlock.
+     */
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (device.readingStick) {
+                // Allowed with the screen off: a device owner may start
+                // activities from the background.
+                runCatching {
+                    startActivity(
+                        Intent(this@MainActivity, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    )
+                }
+            }
+            app.screenOff()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // No screenshots, screen recording or app-switcher thumbnails.
@@ -57,6 +80,9 @@ class MainActivity : ComponentActivity() {
         app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings, device)
         setContent { AirgapTheme(app.theme) { AppRoot(app) } }
         InstallEvents.listener = { text -> runOnUiThread { app.installFailed(text) } }
+        ContextCompat.registerReceiver(
+            this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         // Touches are ignored while another app draws over this one, so an
         // overlay cannot trick the user into sliding to sign.
         findViewById<View>(android.R.id.content).filterTouchesWhenObscured = true
@@ -75,6 +101,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         InstallEvents.listener = null
+        unregisterReceiver(screenOff)
         super.onDestroy()
     }
 
