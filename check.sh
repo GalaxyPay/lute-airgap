@@ -31,7 +31,7 @@ v=$(tr -d ' \r\n' <signer/VERSION)
 # A change to only the npm package or documentation releases no image or
 # app, so it needs no new version (.github/version-exempt.sh).
 git fetch -q origin main
-if git diff --name-only origin/main...HEAD | bash .github/version-exempt.sh >/dev/null; then
+if git diff --name-only --no-renames origin/main...HEAD | bash .github/version-exempt.sh >/dev/null; then
 	echo "v$v (no new version needed: only the npm package or documentation changed)"
 else
 	if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then

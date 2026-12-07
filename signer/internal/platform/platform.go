@@ -4,6 +4,7 @@
 package platform
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -46,8 +48,12 @@ type Platform interface {
 	// person at a real keyboard can do.
 	TrustKeyboards()
 	// KeyboardSuspect gives a reason to doubt that the keys being typed
-	// come from the user, or "" when there is none.
+	// come from the user, or "" when there is none. A doubt stays until
+	// the passphrase is typed again.
 	KeyboardSuspect() string
+	// NoticeKeys is called as keys arrive, so that a keyboard that types
+	// and then goes away is noticed.
+	NoticeKeys()
 	// InstallSystem replaces the system file on this stick's boot
 	// partition with image, which the caller has already verified. The
 	// keys partition is not touched. On error the old system is still the
@@ -146,8 +152,15 @@ const (
 // through system calls, so the signer never starts another program.
 type Appliance struct {
 	mounted []string
+
+	// mu guards what follows: the console's reader calls NoticeKeys.
+	mu sync.Mutex
 	// trusted holds the keyboards present when the passphrase was typed.
 	trusted map[string]bool
+	// doubt is the first reason found, since then, to doubt the keyboard.
+	doubt string
+	// devices lists keyboards and disks; nil means sysfs. Tests set it.
+	devices func() (keyboards, disks []string)
 }
 
 func (*Appliance) Appliance() bool { return true }
@@ -212,7 +225,57 @@ func (*Appliance) DataDir() (string, error) {
 	if _, ok := mountedAt(dataMount); !ok {
 		return "", errors.New("The key storage partition of this stick could not be opened. The stick may be damaged or was not written completely. Create it again from the official image.")
 	}
+	if err := oneKeysPartition(keysPartitions()); err != nil {
+		return "", err
+	}
 	return dataMount, nil
+}
+
+// keysLabel is the label of the keys partition (post-image.sh), by which
+// init finds it and mounts it at /data.
+const keysLabel = "LUTEKEYS"
+
+// keysPartitions lists the block devices holding an ext4 file system
+// labeled keysLabel. Only the superblock is read, from the raw device:
+// nothing is mounted or parsed beyond it.
+func keysPartitions() []string {
+	var out []string
+	for _, name := range list("/sys/class/block") {
+		if notMedia.MatchString(name) {
+			continue
+		}
+		f, err := os.Open("/dev/" + name)
+		if err != nil {
+			continue
+		}
+		sb := make([]byte, 1024)
+		_, err = f.ReadAt(sb, 1024)
+		f.Close()
+		if err == nil && ext4Label(sb) == keysLabel {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// ext4Label is the volume label in an ext2, ext3 or ext4 superblock, or ""
+// for anything else.
+func ext4Label(sb []byte) string {
+	if len(sb) < 136 || binary.LittleEndian.Uint16(sb[56:]) != 0xEF53 {
+		return ""
+	}
+	return strings.TrimRight(string(sb[120:136]), "\x00")
+}
+
+// oneKeysPartition refuses when more than one disk offers a keys partition.
+// Init mounts whichever it finds first, so a transfer stick carrying one
+// could be taken for this stick's own: a keystore set up or restored there
+// would then travel to the online computer.
+func oneKeysPartition(found []string) error {
+	if len(found) > 1 {
+		return fmt.Errorf("More than one stick with a Lute Airgap key partition is attached (%s), so this stick's own cannot be told apart. Unplug every stick but this one, then start again.", strings.Join(found, ", "))
+	}
+	return nil
 }
 
 // bootDisk is the disk this system keeps its keys on, which is never a
@@ -331,10 +394,42 @@ func (a *Appliance) ReleaseTransfer() {
 // device or hub as a storage stick. Both are heuristics, and both err
 // towards asking the user for more.
 
-const keyEnter = 28 // KEY_ENTER in <linux/input-event-codes.h>
+// notTyping are key codes (<linux/input-event-codes.h>) that the console
+// turns into no text at all: power, sleep and wake buttons, volume, and
+// brightness and display keys. A device with only these is a button.
+var notTyping = map[int]bool{
+	113: true, 114: true, 115: true, // KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP
+	116: true, 142: true, 143: true, 205: true, // KEY_POWER, KEY_SLEEP, KEY_WAKEUP, KEY_SUSPEND
+	224: true, 225: true, 227: true, // KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_SWITCHVIDEOMODE
+	244: true, 245: true, // KEY_BRIGHTNESS_ZERO, KEY_DISPLAY_OFF
+}
 
-// keyboards returns the sysfs device path of every input device able to
-// send Enter. Buttons such as power and lid cannot, and are left out.
+// canType reads a capabilities/key bitmap, printed as hex words of 64 bits
+// with the most significant first, and is true if the device has any key
+// the console can turn into input other than those in notTyping. Enter
+// alone would not do: keypad Enter, Ctrl+M, Ctrl+J and Alt with keypad
+// digits all type a carriage return too. Codes from 256 up are mouse,
+// joystick and touch buttons, which the console ignores. A bitmap that
+// cannot be read counts as a keyboard.
+func canType(bitmap string) bool {
+	words := strings.Fields(bitmap)
+	for i := 0; i < len(words) && i < 4; i++ {
+		w, err := strconv.ParseUint(words[len(words)-1-i], 16, 64)
+		if err != nil {
+			return true
+		}
+		for b := 0; b < 64; b++ {
+			code := i*64 + b
+			if code > 0 && w>>b&1 == 1 && !notTyping[code] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// keyboards returns the sysfs device path of every input device that can
+// type. Buttons such as power and sleep cannot, and are left out.
 func keyboards() []string {
 	var out []string
 	for _, name := range list("/sys/class/input") {
@@ -342,13 +437,7 @@ func keyboards() []string {
 			continue
 		}
 		dir := filepath.Join("/sys/class/input", name)
-		// The bitmap is printed as hex words, most significant first.
-		words := strings.Fields(read(filepath.Join(dir, "capabilities/key")))
-		if len(words) == 0 {
-			continue
-		}
-		low, err := strconv.ParseUint(words[len(words)-1], 16, 64)
-		if err != nil || low&(1<<keyEnter) == 0 {
+		if !canType(read(filepath.Join(dir, "capabilities/key"))) {
 			continue
 		}
 		if real, err := filepath.EvalSymlinks(dir); err == nil {
@@ -356,6 +445,20 @@ func keyboards() []string {
 		}
 	}
 	return out
+}
+
+// devices lists the keyboards, and the disks other than the boot stick.
+func devices() (keyboardPaths, disks []string) {
+	boot := bootDisk()
+	for _, disk := range list("/sys/block") {
+		if notMedia.MatchString(disk) || disk == boot {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks("/sys/block/" + disk); err == nil {
+			disks = append(disks, real)
+		}
+	}
+	return keyboards(), disks
 }
 
 var (
@@ -381,11 +484,50 @@ func usbPlace(path string) (device, hub string) {
 	return "", ""
 }
 
+// TrustKeyboards also forgets any doubt found before: whoever typed the
+// passphrase is at a real keyboard.
 func (a *Appliance) TrustKeyboards() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	keyboards, _ := a.sample()
 	a.trusted = map[string]bool{}
-	for _, k := range keyboards() {
+	for _, k := range keyboards {
 		a.trusted[k] = true
 	}
+	a.doubt = ""
+}
+
+// NoticeKeys is called as keys arrive. A device that types has to be
+// attached while it types, even if it is gone by the time the screen asks
+// for a decision, so this is when it is caught.
+func (a *Appliance) NoticeKeys() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.look()
+}
+
+// KeyboardSuspect gives the first doubt found since the passphrase was
+// typed: it stays until then, though whatever raised it has gone.
+func (a *Appliance) KeyboardSuspect() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.look()
+	return a.doubt
+}
+
+// look records a doubt, if there is one now and none yet. Callers hold mu.
+func (a *Appliance) look() {
+	if a.doubt == "" {
+		keyboards, disks := a.sample()
+		a.doubt = suspect(keyboards, disks, a.trusted)
+	}
+}
+
+func (a *Appliance) sample() (keyboards, disks []string) {
+	if a.devices != nil {
+		return a.devices()
+	}
+	return devices()
 }
 
 // suspect is the decision, apart from sysfs so it can be tested.
@@ -411,20 +553,6 @@ func suspect(keyboards, disks []string, trusted map[string]bool) string {
 		}
 	}
 	return ""
-}
-
-func (a *Appliance) KeyboardSuspect() string {
-	boot := bootDisk()
-	var disks []string
-	for _, disk := range list("/sys/block") {
-		if notMedia.MatchString(disk) || disk == boot {
-			continue
-		}
-		if real, err := filepath.EvalSymlinks("/sys/block/" + disk); err == nil {
-			disks = append(disks, real)
-		}
-	}
-	return suspect(keyboards(), disks, a.trusted)
 }
 
 const bootMount = "/run/boot"
@@ -544,6 +672,8 @@ func (*Dev) ReleaseTransfer() {}
 func (*Dev) TrustKeyboards() {}
 
 func (*Dev) KeyboardSuspect() string { return "" }
+
+func (*Dev) NoticeKeys() {}
 
 // InstallSystem writes to the boot folder under Root.
 func (d *Dev) InstallSystem(image []byte) error {

@@ -19,8 +19,12 @@ on:
   push:
     branches: [main]
 
+# Read-only by default. The build jobs run third-party code (npm, Buildroot
+# and Gradle downloads) before they sign, so they get no write access and
+# keep no token on disk; only version (to see draft releases) and publish
+# (to tag and draft) can write.
 permissions:
-  contents: write
+  contents: read
 
 # Two quick merges must not both try to release the same version.
 concurrency:
@@ -30,11 +34,13 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.v.outputs.version }}
       new: ${{ steps.v.outputs.new }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,7 +65,9 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Tests run locally during development; this is the gate before a
       # release, so nothing is built or signed unless they pass.
       - name: Build the Go container
@@ -100,7 +108,7 @@ jobs:
           # The update is published as one file, which the device reads as
           # it is: the system file and its signature in a tar.
           bash os/pack-update.sh "os/output/$efi" "os/output/lute-airgap-stick-update-$v.tar"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image
           if-no-files-found: error
@@ -118,7 +126,9 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: APK signing certificate is recorded
         run: test -s release/lute-airgap-apk.sha256
       - name: Signer tests
@@ -145,7 +155,7 @@ jobs:
           bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY             -kind lute-airgap-android -version "$v" "$apk"
           bash signer/release-tool.sh verify -public release/lute-airgap.pub             -kind lute-airgap-android -version "$v" "$apk"
           bash os/pack-update.sh "$apk" "android/app/out/lute-airgap-android-update-$v.tar"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android
           if-no-files-found: error
@@ -157,11 +167,13 @@ jobs:
   publish:
     needs: [version, image, android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true

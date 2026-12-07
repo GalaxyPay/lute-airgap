@@ -162,7 +162,8 @@ func ParseRequest(data []byte) (*Request, error) {
 		}
 		var tx types.Transaction
 		if err := msgpack.Decode(b, &tx); err != nil {
-			return nil, errf("Transaction %d cannot be decoded: %v", n, err)
+			// %q: the decoder's message can quote the file's own bytes.
+			return nil, errf("Transaction %d cannot be decoded: %q", n, err.Error())
 		}
 		// A non-canonical encoding, or one with fields this software does
 		// not know, would be signed as something other than what was sent.

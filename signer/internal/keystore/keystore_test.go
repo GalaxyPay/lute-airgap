@@ -17,6 +17,65 @@ var fastKDF = KDF{Name: "argon2id", M: 1024, T: 1, P: 1}
 
 func seed(fill byte) []byte { return bytes.Repeat([]byte{fill}, 32) }
 
+// dirNames lists a folder's files, sorted, space-separated.
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
+}
+
+// A backup left by an older version is deleted once the owner unlocks.
+func TestOldBackupIsDeleted(t *testing.T) {
+	dir := t.TempDir()
+	ks, _ := Create(dir, "a passphrase", fastKDF)
+	ks.Lock()
+	raw, _ := os.ReadFile(filepath.Join(dir, File))
+	os.WriteFile(filepath.Join(dir, File+".bak"), raw, 0o600)
+	if _, err := Open(dir, "not the passphrase"); !errors.Is(err, ErrWrongPassphrase) {
+		t.Fatal(err)
+	}
+	if names := dirNames(t, dir); names != File+" "+File+".bak" {
+		t.Fatalf("deleted on a wrong passphrase: %s", names)
+	}
+	if _, err := Open(dir, "a passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	if names := dirNames(t, dir); names != File {
+		t.Fatalf("left in the folder: %s", names)
+	}
+}
+
+// A damaged file says so: a wrapped key that is not well formed is not a
+// wrong passphrase, and a cost no version chooses is refused before it is
+// tried.
+func TestDamagedKeystore(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		damage func(d *data)
+	}{
+		{"wrapped key not base64", func(d *data) { d.MK.CT = "not base64!" }},
+		{"wrapped key nonce cut", func(d *data) { d.MK.IV = d.MK.IV[:8] }},
+		{"terabytes of memory", func(d *data) { d.KDF.M = 1 << 31 }},
+		{"days of passes", func(d *data) { d.KDF.T = 1 << 20 }},
+	} {
+		dir := t.TempDir()
+		ks, _ := Create(dir, "a passphrase", fastKDF)
+		c.damage(&ks.data)
+		ks.save()
+		_, err := Open(dir, "a passphrase")
+		if err == nil || errors.Is(err, ErrWrongPassphrase) || !strings.Contains(err.Error(), "damaged") {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 func TestStoreReopenAndWrongPassphrase(t *testing.T) {
 	dir := t.TempDir()
 	ks, err := Create(dir, "correct horse", fastKDF)
@@ -99,11 +158,31 @@ func TestChangePassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A copy taken before the change, by someone who will later learn the
+	// old passphrase.
+	copied, _ := Open(dir, "first passphrase")
+	oldMK := append([]byte{}, copied.mk...)
 	if err := ks.ChangePassphrase("second passphrase", fastKDF); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(dir, "first passphrase"); !errors.Is(err, ErrWrongPassphrase) {
 		t.Fatalf("old passphrase still opens: %v", err)
+	}
+	// Nothing in the folder opens with the old passphrase...
+	if names := dirNames(t, dir); names != File {
+		t.Fatalf("left in the folder: %s", names)
+	}
+	// ...and the master key it gave opens no record now: it was replaced.
+	if bytes.Equal(oldMK, ks.mk) {
+		t.Fatal("the master key was not replaced")
+	}
+	for _, r := range ks.data.Keys {
+		if _, err := open(oldMK, r.Seed, keyAAD(r.Type, r.Addr)); err == nil {
+			t.Fatal("a record still opens with the old master key")
+		}
+	}
+	if got, _ := ks.Seed(meta.Addr); !bytes.Equal(got, seed(2)) {
+		t.Fatal("the open keystore lost its seed")
 	}
 	again, err := Open(dir, "second passphrase")
 	if err != nil {
@@ -157,8 +236,9 @@ func TestRenameRemoveAndLock(t *testing.T) {
 	if err := ks.Remove(m.Addr); err != nil || len(ks.List()) != 0 {
 		t.Fatalf("remove: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, File+".bak")); err != nil {
-		t.Fatal("no previous generation kept")
+	// The removed key is nowhere on disk: no previous generation is kept.
+	if names := dirNames(t, dir); names != File {
+		t.Fatalf("left in the folder: %s", names)
 	}
 	ks.Lock()
 	if !bytes.Equal(ks.mk, make([]byte, 32)) {

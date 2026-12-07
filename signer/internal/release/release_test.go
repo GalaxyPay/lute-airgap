@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/blake2b"
 )
 
 func TestSignAndCheck(t *testing.T) {
@@ -38,6 +40,17 @@ func TestSignAndCheck(t *testing.T) {
 	forged := strings.Replace(string(sig), "0.4.0", "9.9.9", 1)
 	if _, _, err := Check(keys, KindUpdate, msg, []byte(forged)); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("edited version: %v", err)
+	}
+	// The algorithm bytes are not signed. Relabeled "Ed" (legacy: the file
+	// itself is signed), the signature would vouch for the file's hash as
+	// if it were the file.
+	lines := strings.Split(string(sig), "\n")
+	raw, _ := b64.DecodeString(lines[1])
+	raw[1] = 'd'
+	lines[1] = b64.EncodeToString(raw)
+	hash := blake2b.Sum512(msg)
+	if _, _, err := Check(keys, KindUpdate, hash[:], []byte(strings.Join(lines, "\n"))); err == nil {
+		t.Fatal("a relabeled signature passed for the file's hash")
 	}
 }
 

@@ -179,10 +179,55 @@ func TestWarningSeverity(t *testing.T) {
 	if got := severities(back); got["REKEY"] != review.Caution {
 		t.Fatalf("rekey back to its own key: %v", got)
 	}
+	// An account made elsewhere and rekeyed to a key here: the key here
+	// signs it back to the account's original key, which this device does
+	// not hold. That gives the account away.
+	elsewhere := testutil.RandomAddress()
+	handBack := testutil.Pay(elsewhere, elsewhere, 0)
+	handBack.RekeyTo = testutil.Addr(elsewhere)
+	r := reviewOf(t, nil, testutil.Item{Txn: handBack, Signer: me})
+	if w := r.Txns[0].Warnings; len(w) != 1 || w[0].Severity != review.Danger || !strings.Contains(w[0].Text, "not on this device") {
+		t.Fatalf("rekey back to a key not here: %v", w)
+	}
+	// The same with the account's own key on this device is only a caution.
+	own := review.Context{Own: map[string]string{me: "Savings", elsewhere: "Old"}}
+	req, err := format.ParseRequest(testutil.Unsigned("req12346", []testutil.Item{{Txn: handBack, Signer: me}}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := review.Review(req, own).Txns[0].Warnings; len(w) != 1 || w[0].Severity != review.Caution {
+		t.Fatalf("rekey back to a key that is here: %v", w)
+	}
 	closing := testutil.Pay(me, them, 1)
 	closing.CloseRemainderTo = testutil.Addr(them)
 	if got := severities(closing); got["CLOSES THE ACCOUNT"] != review.Danger {
 		t.Fatalf("close: %v", got)
+	}
+}
+
+// Fees just under the per-transaction limit, many of them: no transaction
+// is flagged on its own, so the request is.
+func TestHighTotalFee(t *testing.T) {
+	var items []testutil.Item
+	for i := range 3 {
+		tx := testutil.Pay(me, them, uint64(i))
+		tx.Fee = 999_999
+		items = append(items, testutil.Item{Txn: tx, Signer: me})
+	}
+	r := reviewOf(t, nil, items...)
+	if len(r.Warnings) != 1 || r.Warnings[0].Severity != review.Danger || !strings.Contains(r.Warnings[0].Text, "2.999997 ALGO") {
+		t.Fatalf("warnings: %v", r.Warnings)
+	}
+	for _, tx := range r.Txns {
+		if len(tx.Warnings) != 0 {
+			t.Fatalf("a transaction was flagged on its own: %v", tx.Warnings)
+		}
+	}
+	// Two fees that would wrap around to a small total add up to the most.
+	a, b := testutil.Pay(me, them, 1), testutil.Pay(me, them, 2)
+	a.Fee, b.Fee = 1<<63, 1<<63
+	if r := reviewOf(t, nil, testutil.Item{Txn: a, Signer: me}, testutil.Item{Txn: b, Signer: me}); r.FeeToSign != 1<<64-1 {
+		t.Fatalf("total %d", r.FeeToSign)
 	}
 }
 

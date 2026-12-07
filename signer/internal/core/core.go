@@ -211,6 +211,10 @@ type Update struct {
 func UnpackUpdate(data []byte, ext string) (payload, sig []byte, err error) {
 	files := map[string][]byte{}
 	r := tar.NewReader(bytes.NewReader(data))
+	// What the files hold cannot be more than the tar itself, except in a
+	// sparse file, whose holes the reader fills with zeros: a few bytes
+	// that would become gigabytes in memory.
+	left := int64(len(data))
 	for {
 		h, err := r.Next()
 		if err == io.EOF {
@@ -226,13 +230,24 @@ func UnpackUpdate(data []byte, ext string) (payload, sig []byte, err error) {
 		default:
 			return nil, nil, ErrNotUpdate
 		}
+		for k := range h.PAXRecords {
+			if strings.HasPrefix(k, "GNU.sparse.") {
+				return nil, nil, ErrNotUpdate
+			}
+		}
+		if h.Size > left {
+			return nil, nil, ErrNotUpdate
+		}
 		name := path.Base(h.Name)
 		if _, dup := files[name]; dup {
 			return nil, nil, ErrNotUpdate
 		}
-		if files[name], err = io.ReadAll(r); err != nil {
+		content, err := io.ReadAll(io.LimitReader(r, left+1))
+		if err != nil || int64(len(content)) > left {
 			return nil, nil, ErrNotUpdate
 		}
+		files[name] = content
+		left -= int64(len(content))
 	}
 	if len(files) != 2 {
 		return nil, nil, ErrNotUpdate

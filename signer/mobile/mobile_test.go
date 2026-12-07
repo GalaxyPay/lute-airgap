@@ -151,14 +151,11 @@ func TestAutoLock(t *testing.T) {
 		t.Fatal("polling Unlocked kept the keys open")
 	}
 
-	s.Unlock(pass, offline)
-	s.SetAutoLock(0)
-	c.t = c.t.Add(24 * time.Hour)
-	if err := s.Touch(); err != nil {
-		t.Fatal("locked with auto-lock off")
-	}
-	if err := s.SetAutoLock(30); err == nil {
-		t.Fatal("accepted an auto-lock under a minute")
+	// Auto-lock cannot be turned off, nor set past ten minutes.
+	for _, seconds := range []int64{0, 30, 601, 86400} {
+		if err := s.SetAutoLock(seconds); err == nil {
+			t.Fatalf("accepted an auto-lock of %d seconds", seconds)
+		}
 	}
 }
 
@@ -573,9 +570,11 @@ func TestNoLockHeldWhileDeriving(t *testing.T) {
 	if err := s.ChangePassphrase(pass, "another passphrase"); !IsLocked(err) {
 		t.Fatalf("ChangePassphrase: %v", err)
 	}
+	d.during = nil
 	if err := s.Unlock(pass, offline); err != nil {
 		t.Fatalf("the passphrase changed after all: %v", err)
 	}
+	d.during = func() { s.Lock() }
 	if err := s.Delete("NOSUCHADDRESS", pass); !IsLocked(err) {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -592,6 +591,61 @@ func TestNoLockHeldWhileDeriving(t *testing.T) {
 	}
 	if err := s.Delete("NOSUCHADDRESS", pass); !IsLocked(err) {
 		t.Fatalf("Delete after a relock: %v", err)
+	}
+}
+
+// The screen goes off, or the app is left, while the passphrase is being
+// checked: the lock wins, and the keys do not open behind it.
+func TestLockDuringUnlockWins(t *testing.T) {
+	s, _ := newTestSigner(t)
+	s.Lock()
+	d := &elsewhere{}
+	s.SetKeyDeriver(d)
+	d.during = func() { s.Lock() }
+	if err := s.Unlock(pass, offline); !IsLocked(err) {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if s.Unlocked() {
+		t.Fatal("the keys opened after a lock")
+	}
+	// The next try, with no lock in the way, opens them.
+	d.during = nil
+	if err := s.Unlock(pass, offline); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same for Setup: the keystore is made, but left locked.
+	s = NewSigner(t.TempDir(), 0)
+	s.kdf = fastKDF
+	s.SetKeyDeriver(&elsewhere{during: func() { s.Lock() }})
+	if err := s.Setup(pass, offline); !IsLocked(err) {
+		t.Fatalf("Setup: %v", err)
+	}
+	if s.Unlocked() || !s.HasKeystore() {
+		t.Fatalf("after Setup: unlocked %v, keystore %v", s.Unlocked(), s.HasKeystore())
+	}
+}
+
+// Facts with a blocking one left out do not pass: missing is not "no".
+func TestMissingFactsBlock(t *testing.T) {
+	var all map[string]any
+	if err := json.Unmarshal([]byte(offline), &all); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireAirgap(offline); err != nil {
+		t.Fatalf("all facts: %v", err)
+	}
+	for _, k := range blockingFacts {
+		some := map[string]any{}
+		for kk, v := range all {
+			if kk != k {
+				some[kk] = v
+			}
+		}
+		raw, _ := json.Marshal(some)
+		if requireAirgap(string(raw)) == nil {
+			t.Errorf("passed without %s", k)
+		}
 	}
 }
 

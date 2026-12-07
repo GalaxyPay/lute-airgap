@@ -65,6 +65,38 @@ func TestSignInReview(t *testing.T) {
 	}
 }
 
+// Every field the message may carry is shown whole: terms past the first
+// few hundred characters of a statement are signed, so they are shown.
+func TestSignInFieldsAreShownWhole(t *testing.T) {
+	str := func(v string) *string { return &v }
+	statement := strings.Repeat("benign ", 100) + "AND THE HIDDEN TERMS"
+	uri := "https://example.com/" + strings.Repeat("u", 2000)
+	s := arc60.SIWA{
+		Domain: str("example.com"), AccountAddress: str(me), URI: str(uri), Statement: str(statement),
+		Version: str("1"), ChainID: str("algorand:wGHE2Pwdvd7S12BL5FaOP20EGYesN73k"), Type: str("ed25519"),
+		IssuedAt: str("2026-01-01T00:00:00Z"),
+	}
+	auth := sha256.Sum256([]byte("example.com"))
+	m, err := arc60.Check(&format.DataRequest{
+		ID: "data1235", Signer: me, Data: arc60.Canonical(&s), Domain: "example.com",
+		AuthenticatorData: auth[:], Scope: 1, Encoding: "base64",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range review.ReviewData(m, ctx).Fields {
+		if strings.HasSuffix(f.Value, "...") {
+			t.Errorf("%s is cut short", f.Label)
+		}
+		if f.Label == "Statement" && !strings.Contains(f.Value, "HIDDEN TERMS") {
+			t.Error("the end of the statement is not shown")
+		}
+		if f.Label == "URI" && f.Value != uri {
+			t.Error("the URI is not shown whole")
+		}
+	}
+}
+
 func TestSignInReviewUnknownChainAndKey(t *testing.T) {
 	rv := review.ReviewData(dataMessage(t, them, "283", 0), ctx)
 	if rv.Status != review.NoKey {

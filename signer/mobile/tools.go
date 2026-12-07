@@ -95,8 +95,18 @@ func NewQRDecoder() *QRDecoder { return &QRDecoder{qrstream.NewDecoder(format.Ma
 // Add takes the text of one scanned QR code. Codes that are not Lute
 // Airgap's, or were misread, are ignored with an error the scanner can
 // count but need not show.
-func (q *QRDecoder) Add(text string) error {
-	_, err := q.d.Add(text)
+//
+// The codes come from the online computer. Should one ever make the decoder
+// panic, it starts over and the code counts as misread: a panic here would
+// otherwise end the app.
+func (q *QRDecoder) Add(text string) (err error) {
+	defer func() {
+		if recover() != nil {
+			q.d = qrstream.NewDecoder(format.MaxFileBytes)
+			err = qrstream.ErrBadFrame
+		}
+	}()
+	_, err = q.d.Add(text)
 	return err
 }
 

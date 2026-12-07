@@ -2,6 +2,7 @@ package app.lute.airgap
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
@@ -38,9 +39,14 @@ object Facts {
             .toString()
     }
 
-    /** Whether the phone is on any network, which other apps could use. */
-    private fun connected(context: Context): Boolean =
-        context.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+    /**
+     * Whether the phone is on any network, which other apps could use. If
+     * that cannot be asked, it counts as connected: the keys stay locked.
+     */
+    private fun connected(context: Context): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+        return cm.activeNetwork != null
+    }
 
     private fun setting(context: Context, name: String) = Settings.Global.getInt(context.contentResolver, name, 0)
 
@@ -70,11 +76,38 @@ object Facts {
     /**
      * Enabled accessibility services that are not part of the phone's
      * system image. Any of them could read the screen and slide to sign.
+     *
+     * Two sources, together: the services running now, and the setting
+     * that lists every enabled one. The first misses a service that is
+     * enabled but not bound at this moment, or that declares no feedback
+     * type, on some Android versions; the second misses nothing enabled.
+     * A service named in the setting that cannot be found installed is
+     * reported too. If accessibility cannot be asked at all, that is
+     * reported as a service, so the keys stay locked.
      */
     private fun accessibilityServices(context: Context): List<String> {
-        val am = context.getSystemService(AccessibilityManager::class.java) ?: return emptyList()
-        return am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .filter { (it.resolveInfo.serviceInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-            .map { it.id }
+        val am = context.getSystemService(AccessibilityManager::class.java)
+            ?: return listOf("(accessibility services could not be checked)")
+        fun system(info: AccessibilityServiceInfo) =
+            (info.resolveInfo.serviceInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        fun component(info: AccessibilityServiceInfo) =
+            ComponentName(info.resolveInfo.serviceInfo.packageName, info.resolveInfo.serviceInfo.name)
+
+        val found = linkedSetOf<String>()
+        am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .filterNot(::system)
+            .mapTo(found) { it.id }
+
+        val cr = context.contentResolver
+        if (Settings.Secure.getInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 0) {
+            val installed = am.installedAccessibilityServiceList.associateBy(::component)
+            Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+                .split(':').filter { it.isNotBlank() }
+                .forEach { entry ->
+                    val info = ComponentName.unflattenFromString(entry)?.let { installed[it] }
+                    if (info == null || !system(info)) found += info?.id ?: entry
+                }
+        }
+        return found.toList()
     }
 }

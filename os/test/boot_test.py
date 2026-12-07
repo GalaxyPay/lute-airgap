@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 import pexpect
 
@@ -34,6 +35,11 @@ ENTER = "\r"
 DOWN = "\x1b[B"
 END = "\x1b[F"
 F10 = "\x1b[21~"
+# A screen that decides (the last review page, a confirmation) ignores keys
+# for 300 ms after it appears, so keys typed ahead are not taken as the
+# answer (tui.settle). A person never answers that fast; this test must wait
+# too, or its key is dropped and the signer waits for another.
+SETTLE = 1.0
 
 
 def sh(*cmd, **kw):
@@ -223,12 +229,14 @@ def second_boot(stick, transfer, addr, update):
     # transaction. Enter pages down ("Read on") until the end has been on
     # screen, where an ordinary payment from an ordinary keyboard is signed
     # by Enter itself. Every frame is drawn whole and its legend ends with
-    # Esc's "Reject", so each match of it is one complete frame.
+    # Esc's "Reject", so each match of it is one complete frame. This is the
+    # last screen, which decides, so each key waits out SETTLE.
     child.expect("Transaction 1 of 1")
     seen = ""
     while True:
         child.expect("Reject")
         seen += child.before
+        time.sleep(SETTLE)
         if "Read on" not in child.before:
             break
         child.send(ENTER)

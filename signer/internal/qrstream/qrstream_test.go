@@ -220,6 +220,12 @@ func TestRejects(t *testing.T) {
 	if _, err := dec.Add(strings.ToLower(good) + "\n"); err != nil {
 		t.Errorf("lower case: %v", err)
 	}
+	// A length so large that the block count wrapped to 0 in 32 bits,
+	// which then divided by zero: one code crashed the app.
+	huge := (&frame{stream: 7, length: 0xFFFFFFFF, block: 2048, data: make([]byte, 2048)}).encode()
+	if _, err := NewDecoder(1 << 20).Add(huge); !errors.Is(err, ErrBadFrame) {
+		t.Errorf("huge length: %v", err)
+	}
 }
 
 func TestPayloadLimit(t *testing.T) {

@@ -22,10 +22,11 @@ func main() {
 		return
 	}
 	// The image build checks which keys a signer trusts, so that a test key
-	// never reaches a release image.
+	// never reaches a release image. Each is printed whole, as in a .pub
+	// file's second line: an id alone could be the same for another key.
 	if len(os.Args) > 1 && os.Args[1] == "--release-keys" {
 		for _, k := range release.Keys() {
-			fmt.Println(k.IDString())
+			fmt.Println(k.String())
 		}
 		return
 	}
@@ -45,7 +46,8 @@ func main() {
 		p = platform.NewDev()
 	}
 
-	term, err := tui.OpenConsole()
+	// The platform looks at the attached keyboards each time keys arrive.
+	term, err := tui.OpenConsole(p.NoticeKeys)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)

@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestF2IsParsedFromEveryTerminalKind(t *testing.T) {
@@ -61,6 +63,51 @@ func TestTextSizeDefaultsToTheLargestUsableAndCycles(t *testing.T) {
 	plain.Key()
 	if plain.TextSizable() {
 		t.Fatal("text size offered on a terminal without fonts")
+	}
+}
+
+// Keys typed before Discard, and in the moment after, are not read; keys
+// typed later are.
+func TestConsoleDiscardsKeysTypedAhead(t *testing.T) {
+	c := &Console{keys: make(chan Key, 8), start: time.Now()}
+	now := func() int64 { return int64(time.Since(c.start)) }
+	c.keys <- Key{Name: KeyEnter, Time: now()}
+	c.Discard(time.Hour)
+	c.keys <- Key{Name: KeyEnter, Time: now()} // within the settle time
+	c.keys <- Key{Name: KeyChar, Ch: 'y', Time: now() + int64(2*time.Hour)}
+	if k, err := c.ReadKeyWithin(time.Second); err != nil || k.Ch != 'y' {
+		t.Fatalf("read %+v, %v", k, err)
+	}
+	if _, err := c.ReadKeyWithin(10 * time.Millisecond); err != ErrIdle {
+		t.Fatalf("a discarded key was read: %v", err)
+	}
+}
+
+// enterTerm answers every screen with Enter.
+type enterTerm struct{ *fontTerm }
+
+func (enterTerm) ReadKey() (Key, error) { return Key{Name: KeyEnter}, nil }
+
+// Text that came from a file reaches the console with no control sequence
+// but the UI's own styling, by any path: a title, an error message, a body
+// line drawn raw.
+func TestScreensCannotCarryControlSequences(t *testing.T) {
+	const (
+		palette = "\x1b]P1000000" // makes red black on the Linux console
+		hide    = "\x1b[30;40m"   // black on black
+		cursor  = "\x1b[2;1H"
+	)
+	term := &fontTerm{}
+	ui := &UI{Term: enterTerm{term}, Status: func() Status { return Status{} }}
+	ui.Draw("Transaction 1 of 1: "+palette+cursor, []string{Red("WARNING"), "raw " + palette + "\x9b31m\x07"}, nil, 0)
+	ui.Error("Something went wrong", errors.New("open /mnt/lute-"+hide+palette+".json: input/output error"))
+	for _, bad := range []string{palette, hide, cursor, "\x9b", "\x07"} {
+		if strings.Contains(term.written, bad) {
+			t.Errorf("%q reached the terminal", bad)
+		}
+	}
+	if !strings.Contains(term.written, Red("WARNING")) {
+		t.Error("the UI's own styling was removed")
 	}
 }
 

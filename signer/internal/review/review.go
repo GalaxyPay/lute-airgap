@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -502,11 +503,23 @@ func describe(item format.Item, index int, ctx Context) Txn {
 	}
 	if tx.RekeyTo != zeroAddr {
 		d.addr("Rekey to", tx.RekeyTo)
-		if tx.RekeyTo == tx.Sender {
-			d.caution("REKEY: returns signing authority over %s to its own key.", ShortAddr(sender))
-		} else {
+		// A rekey to the account's own address does something only when
+		// the account is rekeyed now, and is then signed by another key:
+		// that key gives the account up to the account's original key,
+		// which may be held anywhere (by the online computer, for an
+		// account made there and rekeyed to this device). It is harmless
+		// only when this device signs with the account's own key, or holds
+		// that key.
+		_, ownKeyHere := d.ctx.Own[sender]
+		switch {
+		case tx.RekeyTo != tx.Sender:
 			d.danger("REKEY: hands ALL control of %s to %s. Its current key will no longer be able to sign for it.",
 				ShortAddr(sender), d.who(tx.RekeyTo.String()))
+		case item.Signer == "" || item.Signer == sender || ownKeyHere:
+			d.caution("REKEY: returns signing authority over %s to its own key.", ShortAddr(sender))
+		default:
+			d.danger("REKEY: hands ALL control of %s back to its original key, which is not on this device. Whoever holds that key will control the account, and %s will no longer be able to sign for it.",
+				ShortAddr(sender), d.who(item.Signer))
 		}
 	}
 	if len(tx.Note) > 0 {
@@ -530,7 +543,7 @@ func describe(item format.Item, index int, ctx Context) Txn {
 		}
 	}
 	return Txn{
-		Index: index, Kind: kind, Headline: headline, Fields: d.fields,
+		Index: index, Kind: Printable(kind, 16), Headline: headline, Fields: d.fields,
 		Warnings: d.warns, Status: status, Signer: item.Signer, Raw: Raw(tx),
 	}
 }
@@ -613,7 +626,13 @@ func Review(req *format.Request, ctx Context) File {
 		switch t.Status {
 		case Sign:
 			out.SignCount++
-			out.FeeToSign += uint64(req.Items[i].Txn.Fee)
+			// Saturating: two huge fees must not add up to a small one.
+			fee := uint64(req.Items[i].Txn.Fee)
+			if out.FeeToSign+fee < out.FeeToSign {
+				out.FeeToSign = math.MaxUint64
+			} else {
+				out.FeeToSign += fee
+			}
 		case NoKey:
 			noKey++
 			missing[ShortAddr(t.Signer)] = true
@@ -628,6 +647,13 @@ func Review(req *format.Request, ctx Context) File {
 		out.Warnings = append(out.Warnings, Warning{Severity: Caution, Text: fmt.Sprintf(
 			"No key on this device for %s: %d %s will be left unsigned.",
 			strings.Join(addrs, ", "), noKey, plural(noKey, "transaction", "transactions"))})
+	}
+	// Each fee is checked on its own transaction; many fees just under the
+	// limit (256 of 0.99 ALGO) are checked here, together.
+	if out.SignCount > 1 && out.FeeToSign >= highFee {
+		out.Warnings = append(out.Warnings, Warning{Severity: Danger, Text: fmt.Sprintf(
+			"UNUSUALLY HIGH TOTAL FEE: %s for the %d transactions this device signs.",
+			FormatAmount(out.FeeToSign, 6)+" "+out.Network.Unit, out.SignCount)})
 	}
 	return out
 }

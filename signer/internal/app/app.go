@@ -791,7 +791,7 @@ func (a *app) signDataRequest(r request, raw []byte) (res signedResult, done boo
 	if err := saveSigned(r, format.BuildSignedData(req, sig)); err != nil {
 		return res, false, err
 	}
-	return signedResult{count: 1, name: review.Printable(filepath.Base(r.signedPath()), 70), signIn: review.Printable(req.Domain, 120)}, true, nil
+	return signedResult{count: 1, name: review.Printable(filepath.Base(r.signedPath()), 70), signIn: review.Printable(req.Domain, 255)}, true, nil
 }
 
 // signedNote says where the signatures are, that the stick can come out,
@@ -1050,6 +1050,11 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			// Right moves on like Enter, but never signs.
 			keys = append(keys, tui.KeyRight)
 		}
+		if last {
+			// The last screen decides: keys typed before it came are not
+			// an answer to it.
+			ui.Discard()
+		}
 		key := ui.Pager(
 			fmt.Sprintf("Transaction %d of %d: %s", i+1, n, rv.Txns[i].Kind),
 			body,
@@ -1066,6 +1071,11 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 			}
 			i--
 		case last && signHere:
+			// A keyboard that came, typed and went since the screen was
+			// drawn has left a doubt: then the code decides.
+			if a.platform.KeyboardSuspect() != "" {
+				return a.decide(join(overview, blank, summary), false)
+			}
 			return true
 		case last:
 			return a.decide(join(overview, blank, summary), dangers > 0)
@@ -1120,6 +1130,7 @@ func (a *app) dataScreen(name string, rv review.Data) bool {
 		if raw {
 			view = "Show summary"
 		}
+		ui.Discard()
 		key := ui.Pager("Sign-in", body, tui.PagerOpts{
 			Hints:        []tui.Hint{{Key: "Enter", Action: next}, {Key: "Esc", Action: "Reject"}, {Key: "Tab", Action: view}},
 			Keys:         []tui.KeyName{tui.KeyEnter, tui.KeyEscape, tui.KeyTab},
@@ -1130,6 +1141,9 @@ func (a *app) dataScreen(name string, rv review.Data) bool {
 		case key == tui.KeyEscape:
 			return false
 		case signHere:
+			if a.platform.KeyboardSuspect() != "" {
+				return a.decide(join(overview, blank, summary), false)
+			}
 			return true
 		default:
 			return a.decide(join(overview, blank, summary), dangers > 0)
@@ -1143,8 +1157,13 @@ func (a *app) dataScreen(name string, rv review.Data) bool {
 // needs a code that is only on the screen, which something that can type
 // but cannot see is unable to give. Each gets one try: a wrong answer
 // rejects the request.
+//
+// Keys typed before the question appears are thrown away, and the keyboard
+// is looked at again once the answer is in: a doubt raised while it was
+// typed turns a yes or an Enter into a request for the code.
 func (a *app) decide(summary []string, warned bool) bool {
 	ui := a.ui
+	ui.Discard()
 	if reason := a.platform.KeyboardSuspect(); reason != "" {
 		code := signCode()
 		summary = join(summary, blank,
@@ -1166,6 +1185,9 @@ func (a *app) decide(summary []string, warned bool) bool {
 			return false
 		}
 		if strings.EqualFold(strings.TrimSpace(typed), "yes") {
+			if a.platform.KeyboardSuspect() != "" {
+				return a.decide(summary, warned)
+			}
 			return true
 		}
 		ui.Message("Not signed", ui.Para("You did not type yes, so nothing was signed. Open the request again if you want to sign it.", tui.Yellow), "")
@@ -1173,7 +1195,13 @@ func (a *app) decide(summary []string, warned bool) bool {
 	}
 	// The keyboard was suspect when the last screen was drawn, and no
 	// longer is: Enter there said Continue, not Sign, so ask once more.
-	return ui.Pager("Sign?", summary, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Sign"}, {Key: "Esc", Action: "Reject"}}, EnterOnly: true}) == tui.KeyEnter
+	if ui.Pager("Sign?", summary, tui.PagerOpts{Hints: []tui.Hint{{Key: "Enter", Action: "Sign"}, {Key: "Esc", Action: "Reject"}}, EnterOnly: true}) != tui.KeyEnter {
+		return false
+	}
+	if a.platform.KeyboardSuspect() != "" {
+		return a.decide(summary, warned)
+	}
+	return true
 }
 
 // warningLines shows warnings by severity: dangers in red, cautions in
@@ -1234,7 +1262,7 @@ func (a *app) fieldLines(fields []review.Field) []string {
 			}
 			continue
 		}
-		wrapped := tui.Wrap(f.Label+": "+review.Printable(f.Value, 600), ui.Cols(), "    ")
+		wrapped := tui.Wrap(f.Label+": "+review.Printable(f.Value, 4096), ui.Cols(), "    ")
 		// The first line starts at the margin, with its label colored.
 		wrapped[0] = tui.Cyan(f.Label) + wrapped[0][4+len(f.Label):]
 		lines = append(lines, wrapped...)

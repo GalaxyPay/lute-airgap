@@ -8,6 +8,7 @@ package tui
 import (
 	"errors"
 	"os"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -85,6 +86,16 @@ type IdleTerminal interface {
 	ReadKeyWithin(d time.Duration) (Key, error)
 }
 
+// Discarder is a terminal that can throw away keys typed ahead. A screen
+// that decides something must be answered by keys pressed after it was
+// shown, not by keys that were waiting: someone pressing Enter twice, or a
+// device typing a whole answer before the question appears.
+type Discarder interface {
+	// Discard throws away every key typed so far, and any that arrive
+	// within settle from now.
+	Discard(settle time.Duration)
+}
+
 // FontTerminal is a terminal whose text size can be changed. The Linux
 // console is one; a serial line or a terminal window is not.
 type FontTerminal interface {
@@ -159,6 +170,11 @@ type Console struct {
 	start   time.Time
 	// vt is true on a Linux virtual console, which takes palette changes.
 	vt bool
+	// arrived, if set, is called as input comes in, before its keys are
+	// passed on: the platform looks then at which keyboards are attached.
+	arrived func()
+	// discardBefore is a Key.Time: keys that arrived earlier are dropped.
+	discardBefore atomic.Int64
 }
 
 // brandPalette makes the console's plain magenta (palette entry 5) a muted
@@ -176,8 +192,10 @@ func isVirtualConsole(f *os.File) bool {
 	return errno == 0
 }
 
-// OpenConsole puts the terminal in raw mode. Close restores it.
-func OpenConsole() (*Console, error) {
+// OpenConsole puts the terminal in raw mode. Close restores it. arrived,
+// which may be nil, is called each time input comes in, before its keys
+// can be read.
+func OpenConsole(arrived func()) (*Console, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return nil, errors.New("The signer needs an interactive terminal")
@@ -186,7 +204,7 @@ func OpenConsole() (*Console, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Console{in: os.Stdin, out: os.Stdout, state: state, keys: make(chan Key, 256), start: time.Now()}
+	c := &Console{in: os.Stdin, out: os.Stdout, state: state, keys: make(chan Key, 256), start: time.Now(), arrived: arrived}
 	c.vt = isVirtualConsole(c.out)
 	// Alternate screen where there is one, and no cursor.
 	c.Write("\x1b[?1049h\x1b[?25l")
@@ -203,6 +221,9 @@ func (c *Console) read() {
 		n, err := c.in.Read(buf)
 		if n > 0 {
 			at := int64(time.Since(c.start))
+			if c.arrived != nil {
+				c.arrived()
+			}
 			for _, k := range ParseKeys(buf[:n], at) {
 				select {
 				case c.keys <- k:
@@ -253,24 +274,53 @@ func (c *Console) SetFont(name string) error {
 func (c *Console) Write(text string) { c.out.WriteString(text) }
 
 func (c *Console) ReadKey() (Key, error) {
-	k, ok := <-c.keys
-	if !ok {
-		return Key{}, errors.New("terminal closed")
+	for {
+		k, ok := <-c.keys
+		if !ok {
+			return Key{}, errors.New("terminal closed")
+		}
+		if k.Time >= c.discardBefore.Load() {
+			return k, nil
+		}
 	}
-	return k, nil
 }
 
 func (c *Console) ReadKeyWithin(d time.Duration) (Key, error) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
-	select {
-	case k, ok := <-c.keys:
-		if !ok {
-			return Key{}, errors.New("terminal closed")
+	for {
+		select {
+		case k, ok := <-c.keys:
+			if !ok {
+				return Key{}, errors.New("terminal closed")
+			}
+			if k.Time >= c.discardBefore.Load() {
+				return k, nil
+			}
+		case <-timer.C:
+			return Key{}, ErrIdle
 		}
-		return k, nil
-	case <-timer.C:
-		return Key{}, ErrIdle
+	}
+}
+
+// Discard drops the keys waiting, those the kernel holds that the reader
+// has not taken yet, and those still to arrive within settle. Keys are
+// dropped by arrival time, so one the reader is passing on at this moment
+// is dropped too.
+func (c *Console) Discard(settle time.Duration) {
+	c.discardBefore.Store(int64(time.Since(c.start) + settle))
+	if c.in != nil {
+		_ = unix.IoctlSetInt(int(c.in.Fd()), unix.TCFLSH, unix.TCIFLUSH)
+	}
+	for {
+		select {
+		case _, ok := <-c.keys:
+			if !ok {
+				return
+			}
+		default:
+			return
+		}
 	}
 }
 

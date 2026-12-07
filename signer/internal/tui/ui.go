@@ -33,13 +33,24 @@ var (
 	Magenta = sgr("35")
 )
 
-var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+var (
+	ansiRE     = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	leadingSGR = regexp.MustCompile(`^\x1b\[[0-9;]*m`)
+)
 
 // Plain strips styling.
 func Plain(s string) string { return ansiRE.ReplaceAllString(s, "") }
 
-// Wrap word-wraps unstyled text to cols.
+// Wrap word-wraps unstyled text to cols. Text is unstyled by definition
+// here, so any control character but a newline, ESC included, becomes "?":
+// an error message can carry a file's name or bytes.
 func Wrap(text string, cols int, indent string) []string {
+	text = strings.Map(func(r rune) rune {
+		if r != '\n' && isControl(r) {
+			return '?'
+		}
+		return r
+	}, text)
 	var out []string
 	room := cols - len(indent)
 	if room < 8 {
@@ -336,6 +347,20 @@ func (u *UI) Para(text string, paint func(string) string) []string {
 	return lines
 }
 
+// settle is how long the keys are ignored once a screen that decides
+// something appears: less than anyone takes to read it, longer than a
+// double press.
+const settle = 300 * time.Millisecond
+
+// Discard throws away keys typed ahead, and those pressed in the moment
+// after, so that the next screen is answered only by keys pressed while it
+// was in view. Call it before drawing a screen whose answer signs.
+func (u *UI) Discard() {
+	if d, ok := u.Term.(Discarder); ok {
+		d.Discard(settle)
+	}
+}
+
 // Key waits for the next key. A toast on screen is taken off when it
 // expires, without ending the wait, and when the key comes.
 func (u *UI) Key() Key {
@@ -516,8 +541,39 @@ func (u *UI) draw(title string, body []string, legend []string, scroll int) {
 		copy(lines[4+(rows-len(toast))/2:], toast)
 	}
 	lines = append(lines, legend...)
+	for i := range lines {
+		lines[i] = Safe(lines[i])
+	}
 	u.Term.Write(esc + "H" + strings.Join(lines, esc+"K\r\n") + esc + "K" + esc + "J")
 }
+
+// Safe keeps the UI's own styling (SGR sequences, ESC [ digits ; m) and
+// turns every other control character into "?". Screens are drawn only
+// through it, so no text that came from a file, a file name or an error
+// message can move the cursor, change the palette or otherwise drive the
+// console, whichever path brought it here.
+func Safe(line string) string {
+	var b strings.Builder
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			if m := leadingSGR.FindStringIndex(line[i:]); m != nil {
+				b.WriteString(line[i : i+m[1]])
+				i += m[1]
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if isControl(r) {
+			r = '?'
+		}
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
+}
+
+// isControl is true for C0, DEL and C1.
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) }
 
 // Busy shows a screen with no input, while something slow runs.
 func (u *UI) Busy(title, text string) {

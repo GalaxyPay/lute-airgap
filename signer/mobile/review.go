@@ -99,7 +99,7 @@ var statusNames = map[review.Status]string{review.Sign: "sign", review.NoKey: "n
 func clean(list []review.Warning) []WarningJSON {
 	out := make([]WarningJSON, len(list))
 	for i, w := range list {
-		out[i] = WarningJSON{Text: review.Printable(w.Text, 600), Danger: w.Severity == review.Danger}
+		out[i] = WarningJSON{Text: review.Printable(w.Text, 4096), Danger: w.Severity == review.Danger}
 	}
 	return out
 }
@@ -127,7 +127,7 @@ func reviewJSON(id string, rv review.File) ReviewJSON {
 	for _, t := range rv.Txns {
 		tj := TxnJSON{
 			Kind:     review.Printable(t.Kind, 60),
-			Headline: review.Printable(t.Headline, 600),
+			Headline: review.Printable(t.Headline, 4096),
 			Status:   statusNames[t.Status],
 			Signer:   t.Signer,
 			Warnings: clean(t.Warnings),
@@ -148,7 +148,7 @@ func fieldsJSON(fields []review.Field) []FieldJSON {
 	for _, f := range fields {
 		out = append(out, FieldJSON{
 			Label:   review.Printable(f.Label, 60),
-			Value:   review.Printable(f.Value, 600),
+			Value:   review.Printable(f.Value, 4096),
 			Address: f.Address,
 			Name:    review.Printable(f.Name, 40),
 		})
@@ -181,7 +181,7 @@ func dataReviewJSON(id string, rv review.Data) ReviewJSON {
 		CanSign:   canSign,
 		Txns:      []TxnJSON{},
 		Data: &DataJSON{
-			Headline: review.Printable(rv.Headline, 600),
+			Headline: review.Printable(rv.Headline, 4096),
 			Status:   statusNames[rv.Status],
 			Signer:   rv.Signer,
 			Fields:   fieldsJSON(rv.Fields),

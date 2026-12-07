@@ -30,8 +30,16 @@ cp "$SRC/signer/dist/lute-airgap-signer" "$BUILD/lute-airgap-signer"
 export BR2_DL_DIR=$BUILD/dl
 export LUTE_AIRGAP_SIGNER_BIN=$BUILD/lute-airgap-signer
 export LUTE_AIRGAP_TEST=${LUTE_AIRGAP_TEST:-0}
-# post-build refuses a release image whose signer trusts the test key.
-export LUTE_AIRGAP_TEST_KEY_ID=$(sed -n 's/^untrusted comment: minisign public key //p' "$SRC/os/test/release-test.pub")
+# post-build refuses a release image whose signer trusts any key but the
+# release keys, or trusts the test key. Keys are compared whole: the key
+# line of each .pub file, not the id in its unsigned comment.
+keyline() { grep -v '^untrusted comment:' "$1" | tr -d '\r' | grep . | tail -n 1; }
+LUTE_AIRGAP_TEST_KEY=$(keyline "$SRC/os/test/release-test.pub")
+LUTE_AIRGAP_ALLOWED_KEYS=""
+for f in "$SRC"/release/*.pub; do
+	[ -f "$f" ] && LUTE_AIRGAP_ALLOWED_KEYS="$LUTE_AIRGAP_ALLOWED_KEYS $(keyline "$f")"
+done
+export LUTE_AIRGAP_TEST_KEY LUTE_AIRGAP_ALLOWED_KEYS
 
 make -C "$BR" O="$O" BR2_EXTERNAL="$BUILD/external" lute_airgap_x86_64_defconfig
 make -C "$BR" O="$O"

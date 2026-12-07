@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,6 +42,29 @@ func tarOf(t *testing.T, files map[string][]byte) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// rawEntry writes a ustar header and data by hand, for entries the tar
+// package will not write.
+func rawEntry(buf *bytes.Buffer, name string, flag byte, data []byte) {
+	h := make([]byte, 512)
+	copy(h, name)
+	copy(h[100:], "0000644\x00")
+	copy(h[108:], "0000000\x00")
+	copy(h[116:], "0000000\x00")
+	copy(h[124:], fmt.Sprintf("%011o\x00", len(data)))
+	copy(h[136:], "00000000000\x00")
+	h[156] = flag
+	copy(h[257:], "ustar\x0000")
+	copy(h[148:], "        ")
+	sum := 0
+	for _, b := range h {
+		sum += int(b)
+	}
+	copy(h[148:], fmt.Sprintf("%06o\x00 ", sum))
+	buf.Write(h)
+	buf.Write(data)
+	buf.Write(make([]byte, (512-len(data)%512)%512))
 }
 
 func signedPackage(t *testing.T, sk release.SecretKey, kind, version, name string, payload []byte) []byte {
@@ -108,6 +133,31 @@ func TestCheckUpdate(t *testing.T) {
 		sig, _ := sk.Sign(apk, kindPhone+" 1.2.0")
 		pkg := tarOf(t, map[string][]byte{"a.apk": apk, "a.apk.minisig": sig, "readme": nil})
 		if _, err := CheckUpdate(keys, kindPhone, ".apk", "1.1.9", pkg); !errors.Is(err, ErrNotUpdate) {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("sparse file", func(t *testing.T) {
+		// A PAX sparse file, all hole, in a few KiB: read whole, its real
+		// size (here 64 MiB, but it could be anything) would be in memory.
+		var buf bytes.Buffer
+		record := func(k, v string) string {
+			s := " " + k + "=" + v + "\n"
+			n := len(s) + 2
+			if len(strconv.Itoa(n)+s) != n {
+				n++
+			}
+			return strconv.Itoa(n) + s
+		}
+		pax := record("GNU.sparse.major", "1") + record("GNU.sparse.minor", "0") +
+			record("GNU.sparse.name", "a.apk") + record("GNU.sparse.realsize", "67108864")
+		rawEntry(&buf, "PaxHeaders/a.apk", 'x', []byte(pax))
+		// The data is the sparse map, one block: one region, of 0 bytes.
+		sparseMap := make([]byte, 512)
+		copy(sparseMap, "1\n0\n0\n")
+		rawEntry(&buf, "a.apk", '0', sparseMap)
+		rawEntry(&buf, "a.apk.minisig", '0', []byte("a signature"))
+		buf.Write(make([]byte, 1024))
+		if _, _, err := UnpackUpdate(buf.Bytes(), ".apk"); !errors.Is(err, ErrNotUpdate) {
 			t.Fatalf("got %v", err)
 		}
 	})

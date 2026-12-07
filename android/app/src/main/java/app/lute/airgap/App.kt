@@ -107,6 +107,14 @@ class App(
      */
     var rejections by mutableIntStateOf(0)
         private set
+    /**
+     * Counts locks: leaving the app, the screen going off. Passphrase
+     * screens clear what was typed, and hide it again, when it changes, so
+     * a passphrase typed and not sent is not left for whoever wakes the
+     * phone.
+     */
+    var locks by mutableIntStateOf(0)
+        private set
 
     fun go(to: Screen) {
         screen = to
@@ -151,9 +159,13 @@ class App(
         backend.setAutoLock(autoLockSeconds())
         accounts = backend.accounts()
         screen = Screen.Home
+        // The facts were read before the passphrase was checked, which
+        // takes seconds; check them again now the keys are open.
+        airgapChanged()
     }
 
     fun lock() {
+        locks++
         backend.lock()
         if (screen.needsKeys || screen is Screen.Unlock) lockedOut()
     }
@@ -166,6 +178,7 @@ class App(
      */
     fun screenOff() {
         device.endReadingStick()
+        locks++
         backend.lock()
         if (screen !is Screen.Installing && backend.hasKeystore()) lockedOut()
     }

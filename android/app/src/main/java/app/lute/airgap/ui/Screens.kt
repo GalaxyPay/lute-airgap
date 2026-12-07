@@ -55,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -330,7 +331,8 @@ private fun PassphrasePage(
     titleActions: @Composable RowScope.() -> Unit = {},
     onSubmit: (String) -> Unit,
 ) {
-    var value by remember(title, label, resetKey) { mutableStateOf("") }
+    // A lock clears it too: see App.locks.
+    var value by remember(title, label, resetKey, app.locks) { mutableStateOf("") }
     KeyboardPage(
         title, onBack,
         keyboard = {
@@ -346,7 +348,8 @@ private fun PassphrasePage(
     ) {
         header()
         intro?.let { Text(it) }
-        EntryField(label, value, masked = true)
+        // Keyed, so that after a lock the field is masked again.
+        key(title, label, app.locks) { EntryField(label, value, masked = true) }
         error?.let { Text(it, color = WarningRed) }
         extra()
     }
@@ -354,7 +357,8 @@ private fun PassphrasePage(
 
 @Composable
 private fun NewPassphrase(app: App) {
-    var first by remember { mutableStateOf<String?>(null) }
+    // The first entry is forgotten on a lock, with what is being typed.
+    var first by remember(app.locks) { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     if (first == null) {
         PassphrasePage(
