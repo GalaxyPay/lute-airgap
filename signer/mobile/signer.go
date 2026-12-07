@@ -78,7 +78,11 @@ type Signer struct {
 	timings *entropy.KeyTimings
 	derive  keystore.Derive
 
-	ks       *keystore.Keystore
+	ks *keystore.Keystore
+	// locks counts calls to lock. Unlock and Setup derive the key without
+	// mu, which takes seconds; a lock in that time must win, so they open
+	// the keys only if the count has not moved.
+	locks    uint64
 	idle     time.Duration
 	deadline time.Time
 	reviews  map[string]*pendingReview
@@ -177,11 +181,11 @@ func (s *Signer) AddTiming(nanos int64) {
 	s.timings.Add(nanos)
 }
 
-// SetAutoLock sets how long the keys stay open without Touch. 0 never locks
-// by time; the app still locks when it goes to the background.
+// SetAutoLock sets how long the keys stay open without Touch: one to ten
+// minutes. It cannot be turned off.
 func (s *Signer) SetAutoLock(seconds int64) error {
-	if seconds != 0 && seconds < 60 {
-		return errors.New("auto-lock must be at least a minute")
+	if seconds < 60 || seconds > 600 {
+		return errors.New("auto-lock must be between one and ten minutes")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,37 +205,52 @@ func (s *Signer) Setup(passphrase, facts string) error {
 	if p := PassphraseProblem(passphrase); p != "" {
 		return errors.New(p)
 	}
+	locks := s.lockCount()
 	ks, err := keystore.CreateWith(s.dir, passphrase, s.kdf, s.deriver())
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.open(ks)
-	return nil
+	// The keystore exists now even if a lock came meanwhile: it opens with
+	// the passphrase just chosen.
+	return s.open(ks, locks)
 }
 
 // Unlock opens the keystore. A wrong passphrase gives keystore's "Wrong
-// passphrase" error.
+// passphrase" error. If the keys are locked while the passphrase is being
+// checked (the screen went off, say), they stay locked, and the error is
+// one IsLocked recognizes.
 func (s *Signer) Unlock(passphrase, facts string) error {
 	if err := requireAirgap(facts); err != nil {
 		return err
 	}
+	locks := s.lockCount()
 	ks, err := keystore.OpenWith(s.dir, passphrase, s.deriver())
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.open(ks)
-	return nil
+	return s.open(ks, locks)
 }
 
-func (s *Signer) open(ks *keystore.Keystore) {
+func (s *Signer) lockCount() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locks
+}
+
+// open makes ks the open keystore, unless the keys were locked since
+// lockCount returned locks.
+func (s *Signer) open(ks *keystore.Keystore, locks uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locks != locks {
+		ks.Lock()
+		return errLocked
+	}
 	s.lock()
 	s.ks = ks
 	s.reviews = map[string]*pendingReview{}
 	s.touch()
+	return nil
 }
 
 // Lock wipes the keys, open reviews and any unsaved new key from memory.
@@ -242,6 +261,7 @@ func (s *Signer) Lock() {
 }
 
 func (s *Signer) lock() {
+	s.locks++
 	if s.ks != nil {
 		s.ks.Lock()
 	}
@@ -255,14 +275,21 @@ func (s *Signer) lock() {
 
 func (s *Signer) touch() {
 	idle := s.idle
-	if s.draft != nil && idle != 0 && idle < phraseIdle {
+	if s.draft != nil && idle < phraseIdle {
 		idle = phraseIdle
 	}
-	if idle == 0 {
-		s.deadline = time.Time{}
-	} else {
-		s.deadline = s.now().Add(idle)
-	}
+	s.deadline = s.now().Add(idle)
+}
+
+// expired is true once the deadline has passed by either clock. Go
+// compares times by the monotonic clock, which on Android stops while the
+// phone sleeps, so keys left open across a night would not expire by it
+// alone; the wall clock, which keeps running, catches that. Setting the wall
+// clock back cannot extend the deadline either, since the monotonic one
+// still holds.
+func (s *Signer) expired() bool {
+	now := s.now()
+	return now.After(s.deadline) || now.Round(0).After(s.deadline.Round(0))
 }
 
 // live checks the session is open and in time, and counts the call as
@@ -271,7 +298,7 @@ func (s *Signer) live() error {
 	if s.ks == nil {
 		return errLocked
 	}
-	if !s.deadline.IsZero() && s.now().After(s.deadline) {
+	if s.expired() {
 		s.lock()
 		return errLocked
 	}
@@ -296,7 +323,7 @@ func (s *Signer) Unlocked() bool {
 	if s.ks == nil {
 		return false
 	}
-	if !s.deadline.IsZero() && s.now().After(s.deadline) {
+	if s.expired() {
 		s.lock()
 		return false
 	}

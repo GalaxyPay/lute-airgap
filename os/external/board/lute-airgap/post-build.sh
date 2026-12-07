@@ -23,13 +23,20 @@ fi
 install -D -m 0755 "$SIGNER" "$TARGET_DIR/usr/bin/lute-airgap-signer"
 
 # Updates are installed only if signed with a key built into the signer. A
-# release image must trust a release key, and never the test key, whose
-# secret half is published in the repository.
+# release image must trust a release key, only keys from release/*.pub, and
+# never the test key, whose secret half is published in the repository.
+# Keys are compared whole (the signer prints each as a .pub's key line).
 KEYS=$("$SIGNER" --release-keys | tr '\n' ' ')
 if [ "${LUTE_AIRGAP_TEST:-0}" != "1" ]; then
+	[ -n "${LUTE_AIRGAP_TEST_KEY:-}" ] || fail "the test key was not given, so it cannot be refused"
+	[ -n "${LUTE_AIRGAP_ALLOWED_KEYS:-}" ] || fail "no release key in release/ (see README, Releasing)"
 	[ -n "$KEYS" ] || fail "the signer trusts no release key (add release/lute-airgap.pub)"
-	for id in $KEYS; do
-		[ "$id" != "${LUTE_AIRGAP_TEST_KEY_ID:-}" ] || fail "the signer trusts the test key; refusing to build a release image"
+	for key in $KEYS; do
+		[ "$key" != "$LUTE_AIRGAP_TEST_KEY" ] || fail "the signer trusts the test key; refusing to build a release image"
+		case " $LUTE_AIRGAP_ALLOWED_KEYS " in
+		*" $key "*) ;;
+		*) fail "the signer trusts $key, which is not in release/; refusing to build a release image" ;;
+		esac
 	done
 fi
 echo "lute-airgap post-build: signer trusts release keys: ${KEYS:-none}"
@@ -41,11 +48,18 @@ mkdir -p "$TARGET_DIR/data" "$TARGET_DIR/root"
 if [ "${LUTE_AIRGAP_TEST:-0}" = "1" ]; then
 	echo "ttyS0::respawn:/usr/bin/lute-airgap-session" >>"$TARGET_DIR/etc/inittab"
 	echo "lute-airgap post-build: TEST image (signer also on ttyS0)"
+elif grep -q ttyS0 "$TARGET_DIR/etc/inittab"; then
+	# A release image built on top of a test build's tree must not keep
+	# the test's serial session.
+	fail "inittab runs a session on ttyS0; refusing to build a release image"
 fi
 
 # --- The kernel is the one promised ---------------------------------------
-KCONFIG=$(ls "$BUILD_DIR"/linux-[0-9c]*/.config 2>/dev/null | head -n 1)
+# Exactly one: an old kernel's directory left in a reused build tree must
+# not be the one checked.
+KCONFIG=$(ls "$BUILD_DIR"/linux-[0-9c]*/.config 2>/dev/null || true)
 [ -n "$KCONFIG" ] || fail "kernel .config not found"
+[ "$(echo "$KCONFIG" | wc -l)" -eq 1 ] || fail "more than one kernel build in the tree ($(echo $KCONFIG)); clean it first"
 
 # Any of these would give the system a way to reach a network, load code
 # after the build, touch internal disks, or spill memory to storage.
@@ -55,7 +69,8 @@ USB_GADGET USB_SERIAL USB_ACM USB4 THUNDERBOLT FIREWIRE NETWORK_FILESYSTEMS
 NFS_FS CIFS MODULES KEXEC KEXEC_FILE BPF_SYSCALL DEVMEM DEVPORT ATA
 BLK_DEV_NVME MMC MD BLK_DEV_LOOP BLK_DEV_NBD SWAP HIBERNATION COREDUMP
 MAGIC_SYSRQ USER_NS NET_NS TUN PPP SLIP ISDN IEEE802154 6LOWPAN PHONET TIPC
-NET_9P CAIF QRTR MCTP VSOCKETS"
+NET_9P CAIF QRTR MCTP VSOCKETS SUSPEND DEBUG_FS KPROBES FTRACE KGDB PSTORE
+PROC_KCORE SCSI_UFSHCD VIRTIO_BLK BLK_DEV_SR"
 for opt in $FORBIDDEN; do
 	if grep -q "^CONFIG_$opt=[ym]" "$KCONFIG"; then
 		fail "kernel has CONFIG_$opt enabled; refusing to build an image"

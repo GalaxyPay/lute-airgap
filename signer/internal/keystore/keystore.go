@@ -5,8 +5,9 @@
 // Each xHD account is a record of its own holding the phrase's entropy and
 // its path; the address, which the entropy and path determine, names it.
 // The master key is itself wrapped under a key derived from the passphrase
-// with Argon2id, so changing the passphrase rewrites one small blob and never
-// touches the records.
+// with Argon2id. Changing the passphrase also replaces the master key and
+// re-encrypts the records under it, so the old passphrase opens no later
+// copy of the file. No previous generation is kept beside it.
 package keystore
 
 import (
@@ -121,16 +122,28 @@ func seal(key, plaintext, aad []byte) (sealed, error) {
 	return sealed{IV: b64.EncodeToString(iv), CT: b64.EncodeToString(ct)}, nil
 }
 
+// gcmNonce and gcmTag are AES-GCM's standard nonce and tag sizes.
+const gcmNonce, gcmTag = 12, 16
+
+// decodeSealed decodes a sealed value, failing if it is not well formed.
+func decodeSealed(s sealed) (iv, ct []byte, err error) {
+	iv, err1 := b64.DecodeString(s.IV)
+	ct, err2 := b64.DecodeString(s.CT)
+	if err1 != nil || err2 != nil || len(iv) != gcmNonce || len(ct) < gcmTag {
+		return nil, nil, errors.New("corrupt keystore record")
+	}
+	return iv, ct, nil
+}
+
 // open fails on a wrong key or any change to the ciphertext or its binding.
 func open(key []byte, s sealed, aad []byte) ([]byte, error) {
-	aead, err := gcm(key)
+	iv, ct, err := decodeSealed(s)
 	if err != nil {
 		return nil, err
 	}
-	iv, err1 := b64.DecodeString(s.IV)
-	ct, err2 := b64.DecodeString(s.CT)
-	if err1 != nil || err2 != nil || len(iv) != aead.NonceSize() {
-		return nil, errors.New("corrupt keystore record")
+	aead, err := gcm(key)
+	if err != nil {
+		return nil, err
 	}
 	return aead.Open(nil, iv, ct, aad)
 }
@@ -146,12 +159,19 @@ func (kdf KDF) Check() error {
 	if kdf.Name != "argon2id" {
 		return fmt.Errorf("unsupported KDF %q", kdf.Name)
 	}
+	// Upper bounds too: a damaged digit could otherwise ask for terabytes,
+	// which ends the process rather than returning an error, or run for
+	// days. They are far above any cost this software chooses.
 	salt, err := b64.DecodeString(kdf.Salt)
-	if err != nil || len(salt) < 8 || kdf.M < 8 || kdf.T < 1 || kdf.P < 1 {
+	if err != nil || len(salt) < 8 || len(salt) > 64 ||
+		kdf.M < 8 || kdf.M > maxKDFMemory || kdf.T < 1 || kdf.T > 64 || kdf.P < 1 || kdf.P > 64 {
 		return errors.New("keystore file is damaged")
 	}
 	return nil
 }
+
+// maxKDFMemory is 4 GiB, in KiB.
+const maxKDFMemory = 4 * 1024 * 1024
 
 // Argon2id derives the key in this process.
 func Argon2id(passphrase string, kdf KDF) ([]byte, error) {
@@ -208,19 +228,24 @@ func writeAtomic(dir, name string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	// Keeps one previous generation in case the new file is ever unreadable.
-	if old, err := os.ReadFile(path); err == nil {
-		_ = os.WriteFile(path+".bak", old, 0o600)
-	}
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
+	removeOldBackup(dir)
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		d.Close()
 	}
 	return nil
 }
+
+// oldBackup is a copy of the previous generation that versions before 0.17
+// kept beside the keystore. It is deleted, never written: it stayed under
+// the old passphrase after a change, and held a removed account's key, and
+// nothing ever read it back.
+const oldBackup = File + ".bak"
+
+func removeOldBackup(dir string) { _ = os.Remove(filepath.Join(dir, oldBackup)) }
 
 // Keystore is an unlocked key file.
 type Keystore struct {
@@ -331,6 +356,11 @@ func OpenWith(dir, passphrase string, derive Derive) (*Keystore, error) {
 	if err := d.KDF.Check(); err != nil {
 		return nil, fmt.Errorf("Cannot read the keystore: %v", err)
 	}
+	// A wrapped key that is not even well formed is damage, not a wrong
+	// passphrase: saying "wrong passphrase" forever would mislead.
+	if _, _, err := decodeSealed(d.MK); err != nil {
+		return nil, errors.New("Cannot read the keystore: it is damaged")
+	}
 	ks := &Keystore{dir: dir, data: d, derive: derive}
 	kek, err := checkedKEK(derive, passphrase, d.KDF)
 	if err != nil {
@@ -341,6 +371,9 @@ func OpenWith(dir, passphrase string, derive Derive) (*Keystore, error) {
 	if err != nil {
 		return nil, ErrWrongPassphrase
 	}
+	// The passphrase was right, so this is the owner: delete a backup an
+	// older version left.
+	removeOldBackup(dir)
 	return ks, nil
 }
 
@@ -453,19 +486,30 @@ func (ks *Keystore) NextAccount(addr string) (uint32, error) {
 func (ks *Keystore) Rename(addr, name string) error {
 	for i := range ks.data.Keys {
 		if ks.data.Keys[i].Addr == addr {
+			old := ks.data.Keys[i].Name
 			ks.data.Keys[i].Name = name
-			return ks.save()
+			if err := ks.save(); err != nil {
+				ks.data.Keys[i].Name = old
+				return err
+			}
+			return nil
 		}
 	}
 	return errors.New("No such account")
 }
 
-// Remove erases an account's key from the stick.
+// Remove erases an account's key from the stick. On an error the account
+// stays, in memory as on disk.
 func (ks *Keystore) Remove(addr string) error {
 	for i := range ks.data.Keys {
 		if ks.data.Keys[i].Addr == addr {
-			ks.data.Keys = append(ks.data.Keys[:i], ks.data.Keys[i+1:]...)
-			return ks.save()
+			old := ks.data.Keys
+			ks.data.Keys = append(append([]record{}, old[:i]...), old[i+1:]...)
+			if err := ks.save(); err != nil {
+				ks.data.Keys = old
+				return err
+			}
+			return nil
 		}
 	}
 	return errors.New("No such account")
@@ -506,7 +550,8 @@ func (c Checker) Check(passphrase string) error {
 	return nil
 }
 
-// ChangePassphrase re-wraps the master key. The records are untouched.
+// ChangePassphrase gives the keystore a new master key, wrapped under the
+// new passphrase, and re-encrypts every record under it.
 func (ks *Keystore) ChangePassphrase(passphrase string, kdf KDF) error {
 	w, err := DeriveNew(passphrase, kdf, ks.derive)
 	if err != nil {
@@ -518,15 +563,47 @@ func (ks *Keystore) ChangePassphrase(passphrase string, kdf KDF) error {
 
 // Rewrap is ChangePassphrase with the new key already derived (DeriveNew).
 // It is fast.
+//
+// The master key is replaced, not only re-wrapped: anyone who copied the
+// keystore earlier and learns the old passphrase then has the old master
+// key, which opens nothing added or changed since.
 func (ks *Keystore) Rewrap(w *NewWrap) error {
-	old := ks.data
-	if err := ks.apply(w); err != nil {
+	mk := make([]byte, 32)
+	if _, err := rand.Read(mk); err != nil {
 		return err
 	}
+	next := ks.data
+	next.Keys = make([]record, len(ks.data.Keys))
+	for i, r := range ks.data.Keys {
+		aad := keyAAD(r.Type, r.Addr)
+		seed, err := open(ks.mk, r.Seed, aad)
+		if err != nil {
+			zero(mk)
+			return errors.New("A stored key cannot be decrypted. The key storage is damaged.")
+		}
+		r.Seed, err = seal(mk, seed, aad)
+		zero(seed)
+		if err != nil {
+			zero(mk)
+			return err
+		}
+		next.Keys[i] = r
+	}
+	wrapped, err := seal(w.kek, mk, []byte(mkAAD))
+	if err != nil {
+		zero(mk)
+		return err
+	}
+	next.KDF, next.MK = w.kdf, wrapped
+	old := ks.data
+	ks.data = next
 	if err := ks.save(); err != nil {
 		ks.data = old
+		zero(mk)
 		return err
 	}
+	zero(ks.mk)
+	ks.mk = mk
 	return nil
 }
 

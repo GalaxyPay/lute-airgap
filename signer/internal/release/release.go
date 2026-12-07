@@ -184,15 +184,16 @@ func Verify(keys []PublicKey, msg, sigFile []byte) (trusted string, key PublicKe
 	if !found {
 		return "", key, ErrUnknownKey
 	}
-	signed := msg
-	switch string(line[:2]) {
-	case "ED":
-		hash := blake2b.Sum512(msg)
-		signed = hash[:]
-	case "Ed":
-	default:
-		return "", key, errors.New("not a minisign signature file")
+	// Only the prehashed form, which Sign makes and minisign makes by
+	// default. The legacy form ("Ed") signs the file itself, and the two
+	// bytes that say which form it is are not signed: a genuine signature
+	// relabeled "Ed" would otherwise vouch for a 64-byte file holding the
+	// real file's hash.
+	if string(line[:2]) != "ED" {
+		return "", key, errors.New("not a minisign signature file of the prehashed kind")
 	}
+	hash := blake2b.Sum512(msg)
+	signed := hash[:]
 	sig := line[10:]
 	trusted = strings.TrimPrefix(lines[2], "trusted comment: ")
 	if !ed25519.Verify(key.Key, signed, sig) ||

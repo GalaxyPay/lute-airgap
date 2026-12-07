@@ -24,14 +24,14 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: signer/VERSION is not released yet
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only "$BASE...HEAD" | bash .github/version-exempt.sh; then
+          if git diff --name-only --no-renames "$BASE...HEAD" | bash .github/version-exempt.sh; then
             echo "::notice::Only the npm package or documentation changed; no new signer/VERSION needed."
             exit 0
           fi
@@ -44,7 +44,7 @@ jobs:
   signer:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the Go container
         run: docker build -t lute-airgap-go signer
       - name: Formatting
@@ -57,14 +57,14 @@ jobs:
     # The npm package. Its tests read the signer's golden files.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash js/test.sh
 
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: App tests
         run: bash android/build.sh app-test
       # The slowest step, and mostly covered by the app tests, so only in
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Allow the build container to use KVM
         run: sudo chmod 666 /dev/kvm || true
       - run: os/build.sh test

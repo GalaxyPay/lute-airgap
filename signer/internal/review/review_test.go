@@ -145,6 +145,12 @@ func TestPrintableStripsControlCharacters(t *testing.T) {
 	if got := review.Printable("a\x1b[2Jb\x07", 50); got != "a?[2Jb?" {
 		t.Fatalf("got %q", got)
 	}
+	// A right-to-left override, zero-width space and joiner, byte order
+	// mark and line separator; accents and other scripts stay.
+	in := "US" + string([]rune{0x202e}) + "DC" + string([]rune{0x200b, 0x200d, 0xfeff, 0x2028}) + " café ドル"
+	if got := review.Printable(in, 50); got != "US?DC???? café ドル" {
+		t.Fatalf("got %q", got)
+	}
 }
 
 func appCall(sender string) types.Transaction {
@@ -155,6 +161,35 @@ func appCall(sender string) types.Transaction {
 	tx.ApplicationArgs = [][]byte{[]byte("swap")}
 	tx.Accounts = []types.Address{testutil.Addr(them)}
 	return tx
+}
+
+// Creating an application shows its state schemas and extra pages, and the
+// balance they lock in the creator's account.
+func TestAppCreationShowsWhatItLocks(t *testing.T) {
+	tx := appCall(me)
+	tx.ApplicationID = 0
+	tx.ApprovalProgram = []byte{0x0a, 0x81, 0x01}
+	tx.ClearStateProgram = []byte{0x0a, 0x81, 0x01}
+	tx.GlobalStateSchema = types.StateSchema{NumUint: 2, NumByteSlice: 1}
+	tx.LocalStateSchema = types.StateSchema{NumUint: 1}
+	tx.ExtraProgramPages = 1
+	tx.RejectVersion = 3
+	fields := map[string]string{}
+	for _, f := range reviewOf(t, nil, testutil.Item{Txn: tx, Signer: me}).Txns[0].Fields {
+		fields[f.Label] = f.Value
+	}
+	// 2 × 100,000 + 2 × 28,500 + 1 × 50,000 microAlgos.
+	for label, want := range map[string]string{
+		"Global state":        "2 integers, 1 byte slices",
+		"Local state":         "1 integers, 0 byte slices for each account that opts in",
+		"Extra program pages": "1",
+		"Reject if version":   "3 or later",
+		"Balance it locks":    "0.307",
+	} {
+		if !strings.Contains(fields[label], want) {
+			t.Errorf("%s = %q, want %q", label, fields[label], want)
+		}
+	}
 }
 
 func TestWarningSeverity(t *testing.T) {
@@ -179,10 +214,55 @@ func TestWarningSeverity(t *testing.T) {
 	if got := severities(back); got["REKEY"] != review.Caution {
 		t.Fatalf("rekey back to its own key: %v", got)
 	}
+	// An account made elsewhere and rekeyed to a key here: the key here
+	// signs it back to the account's original key, which this device does
+	// not hold. That gives the account away.
+	elsewhere := testutil.RandomAddress()
+	handBack := testutil.Pay(elsewhere, elsewhere, 0)
+	handBack.RekeyTo = testutil.Addr(elsewhere)
+	r := reviewOf(t, nil, testutil.Item{Txn: handBack, Signer: me})
+	if w := r.Txns[0].Warnings; len(w) != 1 || w[0].Severity != review.Danger || !strings.Contains(w[0].Text, "not on this device") {
+		t.Fatalf("rekey back to a key not here: %v", w)
+	}
+	// The same with the account's own key on this device is only a caution.
+	own := review.Context{Own: map[string]string{me: "Savings", elsewhere: "Old"}}
+	req, err := format.ParseRequest(testutil.Unsigned("req12346", []testutil.Item{{Txn: handBack, Signer: me}}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := review.Review(req, own).Txns[0].Warnings; len(w) != 1 || w[0].Severity != review.Caution {
+		t.Fatalf("rekey back to a key that is here: %v", w)
+	}
 	closing := testutil.Pay(me, them, 1)
 	closing.CloseRemainderTo = testutil.Addr(them)
 	if got := severities(closing); got["CLOSES THE ACCOUNT"] != review.Danger {
 		t.Fatalf("close: %v", got)
+	}
+}
+
+// Fees just under the per-transaction limit, many of them: no transaction
+// is flagged on its own, so the request is.
+func TestHighTotalFee(t *testing.T) {
+	var items []testutil.Item
+	for i := range 3 {
+		tx := testutil.Pay(me, them, uint64(i))
+		tx.Fee = 999_999
+		items = append(items, testutil.Item{Txn: tx, Signer: me})
+	}
+	r := reviewOf(t, nil, items...)
+	if len(r.Warnings) != 1 || r.Warnings[0].Severity != review.Danger || !strings.Contains(r.Warnings[0].Text, "2.999997 ALGO") {
+		t.Fatalf("warnings: %v", r.Warnings)
+	}
+	for _, tx := range r.Txns {
+		if len(tx.Warnings) != 0 {
+			t.Fatalf("a transaction was flagged on its own: %v", tx.Warnings)
+		}
+	}
+	// Two fees that would wrap around to a small total add up to the most.
+	a, b := testutil.Pay(me, them, 1), testutil.Pay(me, them, 2)
+	a.Fee, b.Fee = 1<<63, 1<<63
+	if r := reviewOf(t, nil, testutil.Item{Txn: a, Signer: me}, testutil.Item{Txn: b, Signer: me}); r.FeeToSign != 1<<64-1 {
+		t.Fatalf("total %d", r.FeeToSign)
 	}
 }
 

@@ -21,15 +21,13 @@
 #   ./build.sh apk-keygen OUT makes the APK signing key (PKCS#12) at OUT, outside
 #                             the repository, and its release/lute-airgap-apk.sha256
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
-#   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
-#   ./build.sh spike-update   a newer spike app, packed and signed as an update:
-#                             android/spike/out/lute-airgap-android-update-0.0.2.tar
 #   ./build.sh shell          a shell in the build container
 #
 # The release public keys are built in, as for the stick (signer/build.sh):
-# from release/*.pub, or the files in $LUTE_AIRGAP_RELEASE_KEYS. The spike
+# from release/*.pub, or the files in $LUTE_AIRGAP_RELEASE_KEYS (not for
+# a release, which takes release/*.pub only and never the test key). Dev
 # builds trust only os/test/release-test.pub, whose secret half is in the
-# repository, so their update can be signed here.
+# repository, so their updates can be signed here.
 set -euo pipefail
 # Failures inside $(...) stop the script too.
 shopt -s inherit_errexit
@@ -93,23 +91,15 @@ aar() {
 	"
 }
 
-# spike VERSION CODE: the spike app at that version, in android/spike/out.
-spike() {
-	local version=$1 code=$2
-	aar "$version" "$(keys_from "$repo/os/test/release-test.pub")"
-	run -w /repo/android/spike -- gradle --no-daemon -q assembleDebug \
-		-PversionName="$version" -PversionCode="$code"
-	mkdir -p "$here/spike/out"
-	cp "$here/spike/build/outputs/apk/debug/spike-debug.apk" "$here/spike/out/lute-airgap-spike-$version.apk"
-}
-
 # appdev VERSION: the dev build at that version. It trusts only the test
 # release key (os/test/release-test.pub), whose secret half is in the
 # repository, so dev-update can sign its updates.
 appdev() {
-	local version=$1
+	local version=$1 code
+	code=$(versioncode "$version")
 	aar "$version" "$(keys_from "$repo/os/test/release-test.pub")" dev
-	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug 		-PversionName="$version-dev" -PversionCode="$(versioncode "$version")" -Pdev=true
+	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug \
+		-PversionName="$version-dev" -PversionCode="$code" -Pdev=true
 	mkdir -p "$here/app/out"
 	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-dev-$version.apk"
 	echo "android/app/out/lute-airgap-dev-$version.apk"
@@ -122,11 +112,32 @@ aapt2=/opt/android-sdk/build-tools/36.1.0/aapt2
 # release VERSION: the unsigned release APK, from a clean build, in
 # android/app/out. The same source gives the same bytes.
 release() {
-	local version=$1 keyfiles
-	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
+	local version=$1 keyfiles keys test code
+	code=$(versioncode "$version")
+	# A release trusts exactly release/*.pub, as the stick's image build
+	# requires (post-build.sh): no override, never the test key, whose
+	# secret half is in the repository, and never no key at all, which
+	# would make an app that can never be updated.
+	if [ -n "${LUTE_AIRGAP_RELEASE_KEYS:-}" ]; then
+		echo "build.sh: a release trusts release/*.pub only; unset LUTE_AIRGAP_RELEASE_KEYS" >&2
+		exit 1
+	fi
+	keyfiles=$(ls "$repo"/release/*.pub 2>/dev/null || true)
 	# shellcheck disable=SC2086
-	aar "$version" "$(keys_from $keyfiles)"
-	run -w /repo/android/app -- gradle --no-daemon -q clean assembleRelease 		-PversionName="$version" -PversionCode="$(versioncode "$version")"
+	keys=$(keys_from $keyfiles)
+	test=$(keys_from "$repo/os/test/release-test.pub")
+	if [ -z "$keys" ] || [ -z "$test" ]; then
+		echo "build.sh: no release key in release/ (see README, Releasing)" >&2
+		exit 1
+	fi
+	case ",$keys," in *",$test,"*)
+		echo "build.sh: release/ holds the test key; refusing to build a release" >&2
+		exit 1
+		;;
+	esac
+	aar "$version" "$keys"
+	run -w /repo/android/app -- gradle --no-daemon -q clean assembleRelease \
+		-PversionName="$version" -PversionCode="$code"
 	mkdir -p "$here/app/out"
 	cp "$here/app/build/outputs/apk/release/app-release-unsigned.apk" "$here/app/out/lute-airgap-$version-unsigned.apk"
 	echo "android/app/out/lute-airgap-$version-unsigned.apk"
@@ -150,17 +161,23 @@ versioncode() {
 	local IFS=.
 	# shellcheck disable=SC2086
 	set -- $1
+	# Minor and patch get two digits each; 0.100.0 would collide with 1.0.0.
+	if [ "${2:-0}" -ge 100 ] || [ "${3:-0}" -ge 100 ]; then
+		echo "build.sh: minor and patch must stay below 100 for the version code" >&2
+		exit 1
+	fi
 	echo $((${1:-0} * 10000 + ${2:-0} * 100 + ${3:-0}))
 }
 
 case "$mode" in
 app)
 	version=${VERSION:-$(cat "$repo/signer/VERSION")}
+	code=$(versioncode "$version")
 	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
 	# shellcheck disable=SC2086
 	aar "$version" "$(keys_from $keyfiles)"
 	run -w /repo/android/app -- gradle --no-daemon -q assembleDebug \
-		-PversionName="$version" -PversionCode="$(versioncode "$version")"
+		-PversionName="$version" -PversionCode="$code"
 	mkdir -p "$here/app/out"
 	cp "$here/app/build/outputs/apk/debug/app-debug.apk" "$here/app/out/lute-airgap-$version.apk"
 	echo "android/app/out/lute-airgap-$version.apk"
@@ -176,7 +193,8 @@ dev-update)
 	apk=$(appdev "$version" | tail -n 1)
 	out=$here/app/out
 	cp "$repo/$apk" "$out/lute-airgap-android-$version.apk"
-	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key 		-kind lute-airgap-android -version "$version" "android/app/out/lute-airgap-android-$version.apk")
+	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key \
+		-kind lute-airgap-android -version "$version" "android/app/out/lute-airgap-android-$version.apk")
 	"$repo/os/pack-update.sh" "$out/lute-airgap-android-$version.apk" "$out/lute-airgap-android-update-$version.tar"
 	echo "android/app/out/lute-airgap-android-update-$version.tar"
 	;;
@@ -189,19 +207,17 @@ sign)
 	: "${LUTE_AIRGAP_APK_KEY_PASSWORD:?set LUTE_AIRGAP_APK_KEY_PASSWORD}"
 	in=$(repopath "$2")
 	out=$(repopath "$3")
-	want=$(tr -d ' 
-' <"$repo/release/lute-airgap-apk.sha256" 2>/dev/null || true)
-	run -e LUTE_AIRGAP_APK_KEY -e LUTE_AIRGAP_APK_KEY_PASSWORD -- 		sh /repo/android/tools/sign-apk.sh "$in" "$out" "$want"
+	want=$(tr -d ' \r\n' <"$repo/release/lute-airgap-apk.sha256" 2>/dev/null || true)
+	run -e LUTE_AIRGAP_APK_KEY -e LUTE_AIRGAP_APK_KEY_PASSWORD -- \
+		sh /repo/android/tools/sign-apk.sh "$in" "$out" "$want"
 	;;
 verify-apk)
 	[ $# -eq 2 ] || { echo "usage: $0 verify-apk PUBLISHED.apk" >&2; exit 2; }
 	apk=$(repopath "$2")
-	version=$(run -- sh /repo/android/tools/apk-version.sh "$apk" | tr -d '
-')
+	version=$(run -- sh /repo/android/tools/apk-version.sh "$apk" | tr -d '\r\n')
 	[ -n "$version" ] || { echo "build.sh: could not read the version of $2" >&2; exit 1; }
 	built=$(release "$version" | tail -n 1)
-	want=$(tr -d ' 
-' <"$repo/release/lute-airgap-apk.sha256")
+	want=$(tr -d ' \r\n' <"$repo/release/lute-airgap-apk.sha256")
 	run -- sh /repo/android/tools/compare-apk.sh "$apk" "/repo/$built" "$want"
 	;;
 apk-keygen)
@@ -226,24 +242,11 @@ aar)
 	aar "${VERSION:-$(cat "$repo/signer/VERSION")}" "$(keys_from $keyfiles)"
 	echo "android/app/libs/signer.aar"
 	;;
-spike)
-	spike 0.0.1 1
-	echo "android/spike/out/lute-airgap-spike-0.0.1.apk"
-	;;
-spike-update)
-	spike 0.0.2 2
-	out=$here/spike/out
-	cp "$out/lute-airgap-spike-0.0.2.apk" "$out/lute-airgap-android-0.0.2.apk"
-	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key \
-		-kind lute-airgap-android -version 0.0.2 android/spike/out/lute-airgap-android-0.0.2.apk)
-	"$repo/os/pack-update.sh" "$out/lute-airgap-android-0.0.2.apk" "$out/lute-airgap-android-update-0.0.2.tar"
-	echo "android/spike/out/lute-airgap-android-update-0.0.2.tar"
-	;;
 shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|aar|spike|spike-update|shell]" >&2
+	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|aar|shell]" >&2
 	exit 2
 	;;
 esac

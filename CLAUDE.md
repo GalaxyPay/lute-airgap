@@ -32,7 +32,7 @@ repository layout, building and releasing.
 | ------------ | ------------------------------------------------------------ | ------------------ |
 | `signer/`    | The signer: the stick's terminal app and the phone's core    | Go (cgo for Falcon)|
 | `os/`        | The bootable image: Buildroot external tree, QEMU boot test  | shell, Python      |
-| `android/`   | The Android app (Compose); `spike/` is an early experiment   | Kotlin             |
+| `android/`   | The Android app (Compose)                                    | Kotlin             |
 | `js/`        | `@galaxypay/lute-airgap`, the wallet side, MIT-licensed      | TypeScript         |
 | `technical/` | Security model and file format (the spec)                    | Markdown           |
 | `docs/`      | User docs site (VitePress), airgap.lute.app                  | Markdown           |

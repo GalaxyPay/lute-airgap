@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -174,9 +175,8 @@ func restricted(f FactsJSON, r string) bool {
 // Policy returns the verdict on facts (a FactsJSON) as a PolicyJSON. Facts
 // that cannot be read keep the keys locked.
 func Policy(facts string) string {
-	var f FactsJSON
 	var out PolicyJSON
-	if err := json.Unmarshal([]byte(facts), &f); err != nil {
+	if f, err := parseFacts(facts); err != nil {
 		out = PolicyJSON{Findings: []FindingJSON{{"block", "The app could not check this phone."}}}
 	} else {
 		out = evaluate(f)
@@ -191,9 +191,31 @@ type AirgapError struct{ Reasons []string }
 
 func (e *AirgapError) Error() string { return strings.Join(e.Reasons, " ") }
 
-func requireAirgap(facts string) error {
+// blockingFacts are the facts whose absence would read as "all clear": a
+// missing one is a fact that could not be read, not a false one.
+var blockingFacts = []string{"socketOpened", "networkConnected", "airplaneMode", "accessibilityServices"}
+
+// parseFacts decodes facts, refusing any that leave out a blocking fact.
+func parseFacts(facts string) (FactsJSON, error) {
 	var f FactsJSON
+	var present map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(facts), &f); err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal([]byte(facts), &present); err != nil {
+		return f, err
+	}
+	for _, k := range blockingFacts {
+		if _, ok := present[k]; !ok {
+			return f, errors.New("missing fact " + k)
+		}
+	}
+	return f, nil
+}
+
+func requireAirgap(facts string) error {
+	f, err := parseFacts(facts)
+	if err != nil {
 		return &AirgapError{[]string{"The app could not check this phone."}}
 	}
 	p := evaluate(f)

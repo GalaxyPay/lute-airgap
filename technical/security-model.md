@@ -67,8 +67,19 @@ boot stick's second partition.
   Argon2id: 512 MiB, 3 passes, 4 lanes, random 16-byte salt.
 - On use, the address is re-derived from the decrypted seed and compared
   with the record before anything is signed.
-- Writes go to a temporary file, are flushed, and renamed into place. The
-  previous generation is kept as `keystore.json.bak`.
+- Writes go to a temporary file, are flushed, and renamed into place, so a
+  power cut leaves the old file or the new one. No previous generation is
+  kept: a copy would stay under the old passphrase after a change, and
+  would keep the key of an account that was removed. (Versions before 0.17
+  kept one, `keystore.json.bak`; it is deleted at the next unlock.) The
+  flash memory may still hold old blocks the file system has let go of.
+- Changing the passphrase replaces the master key and re-encrypts every
+  record under the new one. Someone who copied the keystore before the
+  change and later learns the old passphrase can open only what that copy
+  held, not accounts added since.
+- A file whose Argon2id cost is out of bounds (over 4 GiB, over 64 passes)
+  or whose wrapped master key is malformed is reported as damaged, never
+  as a wrong passphrase.
 
 A stolen stick therefore gives an attacker an offline guessing attack
 against the passphrase, at about one guess per second per 512 MiB of memory
@@ -111,7 +122,11 @@ transaction bytes in the request.
   each raise a red warning, which signing must acknowledge ("yes" on the
   stick). Smart contract calls, rekeys back to the account's own key,
   unknown networks and transactions with no key here raise a yellow one,
-  which is shown and needs nothing more.
+  which is shown and needs nothing more. A rekey back to the account's own
+  key is yellow only when it is signed with that key or the device holds
+  it. Signed by a key here for an account whose original key is not here
+  (one made online and rekeyed to this device), it gives the account back
+  to whoever holds that original key, and is red.
 - Known networks are Algorand MainNet, TestNet and BetaNet and Voi,
   matched by genesis hash (and genesis id, when present). LocalNet
   (`dockernet-v1`, formerly `sandnet-v1`) is matched by genesis id alone,
@@ -122,8 +137,16 @@ transaction bytes in the request.
 - The group id of every atomic group is recomputed from the transactions in
   the file. A group with a member missing is flagged, because the missing
   transactions would execute together with the signed ones.
-- Text taken from the file is stripped of control characters before it
-  reaches the terminal.
+- Text taken from the file has control characters replaced before it
+  reaches the screen (`Printable` in
+  [review.go](../signer/internal/review/review.go)), and so do invisible
+  format characters: bidirectional overrides, which on the phone could show
+  a name in a different order from its bytes, and zero-width characters,
+  which could make two different names look the same. Every screen is also written through one filter
+  (`Safe` in [ui.go](../signer/internal/tui/ui.go)) that lets through no
+  control sequence but the interface's own colors, so text that arrives by
+  another path, such as a file name inside an error message, cannot move
+  the cursor or change the console's palette.
 - After signing, each signature is verified against the public key before it
   is written out.
 
@@ -173,15 +196,34 @@ give a code that is generated for that one request and shown only there.
 The word and the code each get one attempt; a wrong answer rejects the
 request.
 
+Each of these screens is answered only by keys pressed while it is on
+view: keys typed before it appears, and in the moment after, are thrown
+away ([terminal.go](../signer/internal/tui/terminal.go), `Discard`). Enter
+pressed twice, or an approval typed ahead by a device while the request was
+being read, therefore signs nothing.
+
 The code is asked for when
 [platform.go](../signer/internal/platform/platform.go) finds either of:
 
-- an input device able to send Enter that was not present when the
-  passphrase was typed (the passphrase is something an injecting device
-  cannot have typed, so the keyboards present at that moment are taken to
-  be the user's);
-- such a device on the same USB device, or behind the same hub, as a
-  storage device other than the boot stick.
+- an input device able to type that was not present when the passphrase
+  was typed (the passphrase is something an injecting device cannot have
+  typed, so the keyboards present at that moment are taken to be the
+  user's). "Able to type" means any key the console can turn into input,
+  not only Enter: keypad Enter, Ctrl+M and Alt with keypad digits type a
+  carriage return too;
+- such a device on the same USB device, or on the same port of the
+  computer through any number of hubs, as a storage device other than the
+  boot stick. The two halves of a USB 3 port, which Linux shows on two
+  buses, count as one port when the firmware links them (the port's `peer`
+  in sysfs). A computer with a hub inside that serves several of its ports
+  asks for the code whenever a USB keyboard and a stick are both attached.
+
+The devices are looked at each time keys arrive, as well as when a
+decision is asked for, and a doubt, once found, lasts until the passphrase
+is typed again: a device that types and then disconnects, before the
+signing screen looks, is still caught. The keyboard is looked at again
+after the answer, so a doubt that arises while the screen is on view turns
+Enter or `yes` into a request for the code.
 
 This is a heuristic, and it is the weakest of the defenses here. A device
 that injects keystrokes through a keyboard the user already trusts (a
@@ -239,16 +281,22 @@ older signed release with a known flaw cannot be installed over a newer one.
 
 ### Locking
 
-The session locks after 5 minutes without a key press, from any screen,
-and forgets the opened keystore; the passphrase is needed again. While a
-new recovery phrase is on screen the limit is 15 minutes, since writing 25
-words takes time and the key is only saved once they have been checked.
+The session locks after a time without a key press, from any screen, and
+forgets the opened keystore; the passphrase is needed again. The time is 5
+minutes unless the owner picks 10 or 30, or turns auto-lock off, on the
+Device menu ([settings.go](../signer/internal/app/settings.go)). Turning it
+off is allowed on the stick because the machine is a dedicated one that
+the owner powers off when done; it is the owner's choice, made once
+unlocked. While a new recovery phrase is on screen the limit is at least
+15 minutes, since writing 25 words takes time and the key is only saved
+once they have been checked.
 
 ### Settings
 
-`settings.json`, beside the keystore, holds the chosen text size in the
-clear so that it applies before the passphrase is typed. It holds nothing
-else, and a missing or damaged file means defaults.
+`settings.json`, beside the keystore, holds the chosen text size and
+auto-lock time in the clear, so that they apply before the passphrase is
+typed. It holds nothing else, and a missing or damaged file, or an unknown
+value, means the defaults.
 
 ### What leaves the device
 
@@ -292,9 +340,16 @@ its API to the app.
 - The rules the stick applies are the same code, moved into
   [internal/core](../signer/internal/core/core.go): signing, the rule for
   when a review needs extra care, and the update check.
-- Auto-lock and the airgap policy are enforced in Go, on every call that
-  touches keys, so a mistake in the UI cannot keep keys open past their
-  deadline or sign on a phone that fails the check.
+- Auto-lock is enforced in Go, on every call that touches keys, so a
+  mistake in the UI cannot keep keys open past their deadline. Go refuses
+  an auto-lock under one minute or over ten, so it cannot be turned off,
+  and the deadline is checked by the wall clock as well as the monotonic
+  one, which stops while the phone sleeps. A lock that comes while the
+  passphrase is being checked wins: the keys do not open behind it.
+- The airgap policy is checked in Go when keys are opened and before
+  anything is signed, and again whenever the app reports a change of
+  airplane mode or network; a phone that fails it cannot open keys or
+  sign. Facts the app leaves out count as failing.
 - The package exports no variables, since gomobile would give the app
   setters for them; the running version, which the update check compares
   against, is fixed at build time.
@@ -336,9 +391,19 @@ it on every use instead, and offers a button to the network settings
 [Keyboard.kt](../android/app/src/main/java/app/lute/airgap/ui/Keyboard.kt).
 
 - `FLAG_SECURE`: no screenshots, screen recording or app-switcher
-  thumbnails. `allowBackup` is off.
-- Touches are ignored while another app draws over the window
-  (`filterTouchesWhenObscured`), so an overlay cannot steer a slide.
+  thumbnails. `allowBackup` is off, and the data extraction rules exclude
+  everything from cloud backup and from device-to-device transfer, so the
+  keystore does not move to a new phone.
+- Touches are ignored while another app's window covers any part of this
+  one (`filterTouchesWhenObscured`, and the partly-obscured flag checked in
+  `dispatchTouchEvent`), so an overlay cannot show a false review above
+  the slider. From Android 12 other apps' overlays are hidden over the
+  window altogether.
+- Touches and keys from external input devices (USB or Bluetooth
+  keyboards, mice and touch panels) are ignored, from Android 10, where
+  Android says which devices are external.
+- A passphrase typed and not yet sent is cleared, and masked again, when
+  the keys lock or the screen goes off.
 - The passphrase and recovery words are typed on an in-app keyboard. No
   system or third-party keyboard sees them.
 - The keys lock when the app leaves the foreground or the screen turns
@@ -358,7 +423,10 @@ The review is the stick's, from the same Go: the same warnings, the same
 red and yellow levels, addresses in full.
 
 The stick's `yes` and six-digit code exist because a USB device can pose
-as a keyboard and type. A phone has no such channel, so it uses touch:
+as a keyboard and type. A phone accepts USB and Bluetooth keyboards, mice
+and touch panels too, but the app ignores input from any external device
+(Android 10 and later; see [The app itself](#the-app-itself)), so only the
+phone's own screen can answer. It uses touch:
 
 - Signing is a slide across the full track. Letting go early snaps back
   and signs nothing, and a tap on the track does nothing.
@@ -369,8 +437,12 @@ as a keyboard and type. A phone has no such channel, so it uses touch:
 
 What could tap for the user instead are accessibility services, which can
 read the screen and perform gestures. Keys stay locked while any that is
-not part of the system image is enabled; in tier 2, only the system's are
-permitted at all. Overlays are handled by `filterTouchesWhenObscured`
+not part of the system image is enabled, whether or not it is running at
+that moment ([Facts.kt](../android/app/src/main/java/app/lute/airgap/Facts.kt)
+reads the enabled list from Android's settings as well as asking which are
+running); in tier 2, only the system's are permitted at all. USB debugging
+is a warning, not a block: an attached computer with debugging allowed
+could inject taps, so the guide has it off. Overlays are handled by `filterTouchesWhenObscured`
 above.
 
 ### Keys at rest on the phone
@@ -553,7 +625,9 @@ The phone has further limits of its own, listed in
    accounts file are too constrained to offer easily, but this is defense by
    difficulty, not proof.
 7. **Smart contract calls cannot be fully explained.** The signer shows the
-   application id, arguments and references, and warns. It cannot say what
+   application id, arguments and references, the state schemas and extra
+   pages of a new application with the balance they lock, and warns. It
+   cannot say what
    the contract will do.
 8. **Memory hygiene is best effort.** Seeds and private keys are held in
    byte arrays that are zeroed after use, memory is locked and core dumps

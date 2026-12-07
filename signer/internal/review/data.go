@@ -48,11 +48,15 @@ func ChainOf(chainID string) (name string, known bool) {
 	return fmt.Sprintf("Unrecognized chain %q", Printable(chainID, 60)), false
 }
 
+// maxShown is above arc60's largest field (a URI or resource of 2048
+// bytes): a field is shown whole, so nothing signed is hidden behind "...".
+const maxShown = 2048
+
 // ReviewData explains a checked sign-in message.
 func ReviewData(m *arc60.Message, ctx Context) Data {
 	req, s := m.Request, m.SIWA
 	d := &describer{ctx: ctx}
-	domain := Printable(*s.Domain, 120)
+	domain := Printable(*s.Domain, 255)
 	out := Data{
 		ID:       req.ID,
 		Headline: fmt.Sprintf("Sign in to %s", domain),
@@ -71,11 +75,11 @@ func ReviewData(m *arc60.Message, ctx Context) Data {
 	}
 	opt := func(label string, v *string) {
 		if v != nil {
-			d.field(label, Printable(*v, 600))
+			d.field(label, Printable(*v, maxShown))
 		}
 	}
 	opt("Statement", s.Statement)
-	d.field("URI", Printable(*s.URI, 600))
+	d.field("URI", Printable(*s.URI, maxShown))
 	d.field("Version", Printable(*s.Version, 60))
 	chain, known := ChainOf(*s.ChainID)
 	if known {
@@ -94,7 +98,7 @@ func ReviewData(m *arc60.Message, ctx Context) Data {
 	}
 	if s.Resources != nil {
 		for i, r := range *s.Resources {
-			d.field(fmt.Sprintf("Resource %d", i+1), Printable(r, 600))
+			d.field(fmt.Sprintf("Resource %d", i+1), Printable(r, maxShown))
 		}
 	}
 	if extra := req.AuthenticatorData[32:]; len(extra) > 0 {

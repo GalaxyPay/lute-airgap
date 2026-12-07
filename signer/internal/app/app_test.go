@@ -95,6 +95,8 @@ type scripted struct {
 	waits []time.Duration
 	// within is the limit of the read in progress.
 	within time.Duration
+	// discards counts the times keys typed ahead were thrown away.
+	discards int
 }
 
 func (s *scripted) ReadKeyWithin(d time.Duration) (tui.Key, error) {
@@ -165,6 +167,13 @@ func (s *scripted) ReadKey() (tui.Key, error) {
 	return k, nil
 }
 
+// Discard drops the keys of an answer not yet read, as the console drops
+// keys typed ahead.
+func (s *scripted) Discard(time.Duration) {
+	s.discards++
+	s.pending = nil
+}
+
 func (s *scripted) done() bool {
 	return s.at >= len(s.steps) || (s.at == len(s.steps)-1 && s.fired)
 }
@@ -178,11 +187,21 @@ type testPlatform struct {
 	released int
 	trusted  int
 	suspect  string
+	// late is a doubt that appears after the first look: a keyboard that
+	// came and typed once the last screen was on view.
+	late  string
+	looks int
 }
 
-func (p *testPlatform) ReleaseTransfer()        { p.released++ }
-func (p *testPlatform) TrustKeyboards()         { p.trusted++ }
-func (p *testPlatform) KeyboardSuspect() string { return p.suspect }
+func (p *testPlatform) ReleaseTransfer() { p.released++ }
+func (p *testPlatform) TrustKeyboards()  { p.trusted++ }
+func (p *testPlatform) KeyboardSuspect() string {
+	p.looks++
+	if p.suspect == "" && p.looks > 1 {
+		return p.late
+	}
+	return p.suspect
+}
 
 func run(t *testing.T, root string, steps []step) (*scripted, *testPlatform) {
 	t.Helper()
@@ -197,6 +216,7 @@ func runWith(t *testing.T, root string, steps []step, suspect string) (*scripted
 
 type runOptions struct {
 	suspect string
+	late    string
 	keys    []release.PublicKey
 	want    Exit
 }
@@ -204,7 +224,7 @@ type runOptions struct {
 func runOpts(t *testing.T, root string, steps []step, o runOptions) (*scripted, *testPlatform) {
 	t.Helper()
 	term := &scripted{steps: steps}
-	p := &testPlatform{Dev: &platform.Dev{Root: root}, suspect: o.suspect}
+	p := &testPlatform{Dev: &platform.Dev{Root: root}, suspect: o.suspect, late: o.late}
 	keys := o.keys
 	if keys == nil {
 		keys = []release.PublicKey{}
@@ -698,6 +718,59 @@ func TestSuspectKeyboardNeedsTheCode(t *testing.T) {
 	runWith(t, root, steps, reason)
 	if _, err := os.Stat(signedPath); err != nil {
 		t.Fatal("the right code did not sign")
+	}
+}
+
+// Keys pressed before a request is on screen are not an answer to it:
+// Enter pressed several times on the menu, or a device that types a whole
+// approval ahead, signs nothing.
+func TestKeysTypedAheadDoNotSign(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	path := lutePath(root, "lute-aheadreq01.json")
+	os.WriteFile(path, testutil.Unsigned("aheadreq01",
+		[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil), 0o644)
+	ahead := func(screen string) string {
+		if pick("Sign a request")(screen) == enter {
+			return strings.Repeat(enter, 4) + "yes" + enter + enter
+		}
+		return down
+	}
+	steps := []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: ahead, repeat: true},
+		{when: "Transaction 1 of 1: Payment", keys: typed(esc)},
+		{when: "Main menu", keys: typed(quit)},
+	}
+	term, _ := run(t, root, steps)
+	if _, err := os.Stat(strings.TrimSuffix(path, ".json") + ".signed.json"); err == nil {
+		t.Fatal("keys typed ahead signed the request")
+	}
+	if term.discards == 0 {
+		t.Fatal("nothing was discarded")
+	}
+}
+
+// A doubt about the keyboard that arises while the last screen is on view
+// (a keyboard came, pressed Enter and went) turns that Enter into a request
+// for the code.
+func TestLateDoubtNeedsTheCode(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	path := lutePath(root, "lute-latereq001.json")
+	os.WriteFile(path, testutil.Unsigned("latereq001",
+		[]testutil.Item{{Txn: testutil.Pay(addr, testutil.RandomAddress(), 1), Signer: addr}}, nil), 0o644)
+	steps := []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Sign a request"), repeat: true},
+		{when: "Enter signs 1 transaction", keys: typed(enter)},
+		{when: "type this code", keys: typed("000000" + enter)},
+		{when: "That was not the code", keys: typed(enter)},
+		{when: "Main menu", keys: typed(quit)},
+	}
+	runOpts(t, root, steps, runOptions{late: "A keyboard was connected after you typed your passphrase."})
+	if _, err := os.Stat(strings.TrimSuffix(path, ".json") + ".signed.json"); err == nil {
+		t.Fatal("signed on Enter after a doubt arose")
 	}
 }
 

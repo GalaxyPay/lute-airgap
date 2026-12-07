@@ -82,11 +82,11 @@ Inside `signer/internal/`:
 
 ## Supported keys
 
-| Type                        | In Lute   | Mnemonic        |
-| --------------------------- | --------- | --------------- |
-| Falcon-1024 (deterministic) | Falcon25  | 25 words        |
-| Ed25519                     | Algo25    | 25 words        |
-| Ed25519, HD (xHD, ARC-52)   | HD        | 24 words, BIP39 |
+| Type                        | In Lute  | Mnemonic        |
+| --------------------------- | -------- | --------------- |
+| Falcon-1024 (deterministic) | Falcon25 | 25 words        |
+| Ed25519                     | Algo25   | 25 words        |
+| Ed25519, HD (xHD, ARC-52)   | HD       | 24 words, BIP39 |
 
 The stick and the phone name each type as Lute does.
 
@@ -328,13 +328,17 @@ technical material in `technical/`.
 
 ## Status
 
-Early. The signer and the Lute integration are covered by automated tests,
-and the image by a QEMU boot test, but nothing here has had an independent
-security review and the image has not been tried on a wide range of real
-hardware. Known gaps are listed in the
-[security model](technical/security-model.md#limits).
+Tested, not audited. The signer and the Lute integration are covered by
+automated tests, the Android app by UI tests, and the image by a QEMU boot
+test that sets up a stick, signs a request and installs an update. Nothing
+here has had an independent security review, and the image has been tried
+on few real computers. Known gaps are listed in the
+[security model](technical/security-model.md#limits). To report a security
+problem, see [SECURITY.md](SECURITY.md).
 
 ## License
 
 [AGPL-3.0](LICENSE.md), the same as Lute, except the npm package in
-[js/](js/), which is [MIT](js/LICENSE) so that any wallet can use it.
+[js/](js/), which is [MIT](js/LICENSE) so that any wallet can use it. The
+stick image and the app also contain open-source software under other
+licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

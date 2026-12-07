@@ -59,7 +59,11 @@ type frame struct {
 	data                []byte
 }
 
-func (f *frame) blocks() int { return int((f.length + uint32(f.block) - 1) / uint32(f.block)) }
+// blocks is K, the number of blocks in the message. In 64 bits: a length
+// near 2^32 would wrap in 32 and give 0, which passes the cap.
+func (f *frame) blocks() int {
+	return int((uint64(f.length) + uint64(f.block) - 1) / uint64(f.block))
+}
 
 func (f *frame) encode() string {
 	buf := make([]byte, headerLen, headerLen+len(f.data)+trailLen)

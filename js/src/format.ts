@@ -12,6 +12,7 @@ import {
   decodeAddress,
   decodeSignedTransaction,
   decodeUnsignedTransaction,
+  encodeMsgpack,
   FALCON_1024_SCHEME,
   isValidAddress,
   type SignedTransaction,
@@ -456,6 +457,15 @@ export function matchSignedToRequest(
       throw new FormatError(
         `Transaction ${i + 1} was not signed. The airgapped device may not hold the key for ${item.signer}.`,
         "missing-signature"
+      );
+    // The transaction is compared after decoding, but the blob is what gets
+    // sent, so the blob must be exactly the canonical encoding of what was
+    // decoded: no unknown fields, duplicate keys or other encodings of the
+    // same values that a decoder might read another way.
+    if (!sameBytes(encodeMsgpack(entry.stxn), entry.blob))
+      throw new FormatError(
+        `Signed transaction ${i + 1} is not in the standard encoding`,
+        "mismatch"
       );
     if (!sameBytes(entry.stxn.txn.toByte(), base64ToBytes(item.txn)))
       throw new FormatError(

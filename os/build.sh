@@ -47,7 +47,10 @@ run=(docker run --rm
 	-v "$(host "$repo"):/src:ro"
 	-v "$(host "$here/output"):/out"
 	-v lute-airgap-build:/build)
-[ -e /dev/kvm ] && run+=(--device /dev/kvm)
+# The boot test uses KVM when it can open /dev/kvm. The device keeps its
+# host group (kvm), so add that group: uid 1000 is not in it, and the ACL
+# that lets the desktop user in does not reach the container.
+[ -e /dev/kvm ] && run+=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")
 
 case "$mode" in
 release)

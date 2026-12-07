@@ -32,14 +32,16 @@ concurrency:
 
 jobs:
   stage:
+    # From main only, also when started by hand: never an unreviewed branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: release
     defaults:
       run:
         working-directory: js
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -67,9 +69,10 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-      # Staged publishing needs npm 11.15.0 or later.
+      # Staged publishing needs npm 11.15.0 or later. A fixed version: this
+      # job can publish, so what it runs is chosen, not whatever is latest.
       - if: steps.v.outputs.new == 'true'
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.21.3
       # Staging runs prepublishOnly as npm publish does: it type-checks, runs
       # the tests against the signer's golden files, and builds, so nothing
       # is staged unless they pass.
@@ -78,6 +81,9 @@ jobs:
         run: npm stage publish --provenance --access public
       - if: steps.v.outputs.new == 'true'
         name: Tag
+        # Through the environment, not pasted into the script.
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          git tag "js-v${{ steps.v.outputs.version }}" "$GITHUB_SHA"
-          git push origin "js-v${{ steps.v.outputs.version }}"
+          git tag "js-v$VERSION" "$GITHUB_SHA"
+          git push origin "js-v$VERSION"

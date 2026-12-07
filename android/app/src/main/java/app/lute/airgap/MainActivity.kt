@@ -6,8 +6,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -20,8 +23,8 @@ import app.lute.airgap.ui.AppRoot
 import java.io.File
 
 /**
- * Argon2id memory for the keystore, as on the stick. Spike 0b measured
- * about 3 s per unlock on a 2.7 GB phone. It runs in a short-lived process
+ * Argon2id memory for the keystore, as on the stick: about 3 s per unlock,
+ * measured on a phone with 2.7 GB of memory. It runs in a short-lived process
  * (Kdf.kt), so the memory goes back to Android after each use.
  */
 private const val KDF_MIB = 512L
@@ -84,8 +87,13 @@ class MainActivity : ComponentActivity() {
             this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         // Touches are ignored while another app draws over this one, so an
-        // overlay cannot trick the user into sliding to sign.
+        // overlay cannot trick the user into sliding to sign. This covers a
+        // touch on the overlay itself; dispatchTouchEvent below also refuses
+        // touches while an overlay covers any part of the window, such as
+        // the review above the slider. From Android 12 other apps' overlays
+        // are not drawn over this window at all.
         findViewById<View>(android.R.id.content).filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
     }
 
     override fun onStart() {
@@ -131,11 +139,57 @@ class MainActivity : ComponentActivity() {
      * was, so nothing about what was typed is kept.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        refusal(ev)?.let { why ->
+            // A gesture already under way (a slide) is cancelled, not left
+            // half done.
+            val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) app.message = why
+            return true
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP,
             -> app.backend.addTiming(SystemClock.elapsedRealtimeNanos())
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    /**
+     * Keys from an external keyboard are ignored: the app types on its own
+     * keyboard, and a USB or Bluetooth device that claims to be a keyboard
+     * could otherwise answer for the user, as one can on the stick.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (external(event.device)) {
+            if (event.action == KeyEvent.ACTION_DOWN) app.message = EXTERNAL_INPUT
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * Why a touch is not the user's own on this screen, or null. A touch
+     * from an external device (a USB or Bluetooth mouse or touch panel,
+     * which a hostile cable or stick can pretend to be) is refused, as is
+     * one while another app's window covers part of this one.
+     */
+    private fun refusal(ev: MotionEvent): String? {
+        val obscured = MotionEvent.FLAG_WINDOW_IS_OBSCURED or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED else 0)
+        return when {
+            ev.flags and obscured != 0 -> OVERLAY
+            external(ev.device) -> EXTERNAL_INPUT
+            else -> null
+        }
+    }
+
+    private fun external(device: InputDevice?): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && device?.isExternal == true
+
+    private companion object {
+        const val OVERLAY = "Another app is drawing over Lute Airgap, so touches are ignored. Close that app, or turn off its permission to appear on top, then try again."
+        const val EXTERNAL_INPUT = "Input from a connected keyboard, mouse or other device is ignored. Use the phone's own screen."
     }
 }
