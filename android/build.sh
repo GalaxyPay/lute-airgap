@@ -21,16 +21,13 @@
 #   ./build.sh apk-keygen OUT makes the APK signing key (PKCS#12) at OUT, outside
 #                             the repository, and its release/lute-airgap-apk.sha256
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
-#   ./build.sh spike          the spike app, android/spike/out/lute-airgap-spike-0.0.1.apk
-#   ./build.sh spike-update   a newer spike app, packed and signed as an update:
-#                             android/spike/out/lute-airgap-android-update-0.0.2.tar
 #   ./build.sh shell          a shell in the build container
 #
 # The release public keys are built in, as for the stick (signer/build.sh):
 # from release/*.pub, or the files in $LUTE_AIRGAP_RELEASE_KEYS (not for
-# a release, which takes release/*.pub only and never the test key). The spike
+# a release, which takes release/*.pub only and never the test key). Dev
 # builds trust only os/test/release-test.pub, whose secret half is in the
-# repository, so their update can be signed here.
+# repository, so their updates can be signed here.
 set -euo pipefail
 # Failures inside $(...) stop the script too.
 shopt -s inherit_errexit
@@ -92,16 +89,6 @@ aar() {
 			-o /repo/android/app/libs/signer.aar \
 			./mobile
 	"
-}
-
-# spike VERSION CODE: the spike app at that version, in android/spike/out.
-spike() {
-	local version=$1 code=$2
-	aar "$version" "$(keys_from "$repo/os/test/release-test.pub")"
-	run -w /repo/android/spike -- gradle --no-daemon -q assembleDebug \
-		-PversionName="$version" -PversionCode="$code"
-	mkdir -p "$here/spike/out"
-	cp "$here/spike/build/outputs/apk/debug/spike-debug.apk" "$here/spike/out/lute-airgap-spike-$version.apk"
 }
 
 # appdev VERSION: the dev build at that version. It trusts only the test
@@ -255,24 +242,11 @@ aar)
 	aar "${VERSION:-$(cat "$repo/signer/VERSION")}" "$(keys_from $keyfiles)"
 	echo "android/app/libs/signer.aar"
 	;;
-spike)
-	spike 0.0.1 1
-	echo "android/spike/out/lute-airgap-spike-0.0.1.apk"
-	;;
-spike-update)
-	spike 0.0.2 2
-	out=$here/spike/out
-	cp "$out/lute-airgap-spike-0.0.2.apk" "$out/lute-airgap-android-0.0.2.apk"
-	(cd "$repo" && signer/release-tool.sh sign -key-file os/test/release-test.key \
-		-kind lute-airgap-android -version 0.0.2 android/spike/out/lute-airgap-android-0.0.2.apk)
-	"$repo/os/pack-update.sh" "$out/lute-airgap-android-0.0.2.apk" "$out/lute-airgap-android-update-0.0.2.tar"
-	echo "android/spike/out/lute-airgap-android-update-0.0.2.tar"
-	;;
 shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|aar|spike|spike-update|shell]" >&2
+	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|aar|shell]" >&2
 	exit 2
 	;;
 esac

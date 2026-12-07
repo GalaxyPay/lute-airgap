@@ -145,6 +145,12 @@ func TestPrintableStripsControlCharacters(t *testing.T) {
 	if got := review.Printable("a\x1b[2Jb\x07", 50); got != "a?[2Jb?" {
 		t.Fatalf("got %q", got)
 	}
+	// A right-to-left override, zero-width space and joiner, byte order
+	// mark and line separator; accents and other scripts stay.
+	in := "US" + string([]rune{0x202e}) + "DC" + string([]rune{0x200b, 0x200d, 0xfeff, 0x2028}) + " café ドル"
+	if got := review.Printable(in, 50); got != "US?DC???? café ドル" {
+		t.Fatalf("got %q", got)
+	}
 }
 
 func appCall(sender string) types.Transaction {
@@ -155,6 +161,35 @@ func appCall(sender string) types.Transaction {
 	tx.ApplicationArgs = [][]byte{[]byte("swap")}
 	tx.Accounts = []types.Address{testutil.Addr(them)}
 	return tx
+}
+
+// Creating an application shows its state schemas and extra pages, and the
+// balance they lock in the creator's account.
+func TestAppCreationShowsWhatItLocks(t *testing.T) {
+	tx := appCall(me)
+	tx.ApplicationID = 0
+	tx.ApprovalProgram = []byte{0x0a, 0x81, 0x01}
+	tx.ClearStateProgram = []byte{0x0a, 0x81, 0x01}
+	tx.GlobalStateSchema = types.StateSchema{NumUint: 2, NumByteSlice: 1}
+	tx.LocalStateSchema = types.StateSchema{NumUint: 1}
+	tx.ExtraProgramPages = 1
+	tx.RejectVersion = 3
+	fields := map[string]string{}
+	for _, f := range reviewOf(t, nil, testutil.Item{Txn: tx, Signer: me}).Txns[0].Fields {
+		fields[f.Label] = f.Value
+	}
+	// 2 × 100,000 + 2 × 28,500 + 1 × 50,000 microAlgos.
+	for label, want := range map[string]string{
+		"Global state":        "2 integers, 1 byte slices",
+		"Local state":         "1 integers, 0 byte slices for each account that opts in",
+		"Extra program pages": "1",
+		"Reject if version":   "3 or later",
+		"Balance it locks":    "0.307",
+	} {
+		if !strings.Contains(fields[label], want) {
+			t.Errorf("%s = %q, want %q", label, fields[label], want)
+		}
+	}
 }
 
 func TestWarningSeverity(t *testing.T) {

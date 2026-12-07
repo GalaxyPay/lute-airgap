@@ -137,8 +137,12 @@ transaction bytes in the request.
 - The group id of every atomic group is recomputed from the transactions in
   the file. A group with a member missing is flagged, because the missing
   transactions would execute together with the signed ones.
-- Text taken from the file is stripped of control characters before it
-  reaches the terminal. Every screen is also written through one filter
+- Text taken from the file has control characters replaced before it
+  reaches the screen (`Printable` in
+  [review.go](../signer/internal/review/review.go)), and so do invisible
+  format characters: bidirectional overrides, which on the phone could show
+  a name in a different order from its bytes, and zero-width characters,
+  which could make two different names look the same. Every screen is also written through one filter
   (`Safe` in [ui.go](../signer/internal/tui/ui.go)) that lets through no
   control sequence but the interface's own colors, so text that arrives by
   another path, such as a file name inside an error message, cannot move
@@ -207,8 +211,12 @@ The code is asked for when
   user's). "Able to type" means any key the console can turn into input,
   not only Enter: keypad Enter, Ctrl+M and Alt with keypad digits type a
   carriage return too;
-- such a device on the same USB device, or behind the same hub, as a
-  storage device other than the boot stick.
+- such a device on the same USB device, or on the same port of the
+  computer through any number of hubs, as a storage device other than the
+  boot stick. The two halves of a USB 3 port, which Linux shows on two
+  buses, count as one port when the firmware links them (the port's `peer`
+  in sysfs). A computer with a hub inside that serves several of its ports
+  asks for the code whenever a USB keyboard and a stick are both attached.
 
 The devices are looked at each time keys arrive, as well as when a
 decision is asked for, and a doubt, once found, lasts until the passphrase
@@ -617,7 +625,9 @@ The phone has further limits of its own, listed in
    accounts file are too constrained to offer easily, but this is defense by
    difficulty, not proof.
 7. **Smart contract calls cannot be fully explained.** The signer shows the
-   application id, arguments and references, and warns. It cannot say what
+   application id, arguments and references, the state schemas and extra
+   pages of a new application with the balance they lock, and warns. It
+   cannot say what
    the contract will do.
 8. **Memory hygiene is best effort.** Seeds and private keys are held in
    byte arrays that are zeroed after use, memory is locked and core dumps

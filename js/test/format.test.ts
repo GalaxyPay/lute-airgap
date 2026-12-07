@@ -143,6 +143,26 @@ describe("checks", () => {
     );
   });
 
+  it("refuse a signed transaction that is not canonically encoded", () => {
+    // The same map, its header written as map16 instead of fixmap: it
+    // decodes to the same transaction, but the bytes sent would differ
+    // from the ones checked.
+    const blob = signed.items[1]!.signed!.blob;
+    expect(blob[0]! & 0xf0).toBe(0x80);
+    const wide = new Uint8Array([0xde, 0, blob[0]! & 0x0f, ...blob.slice(1)]);
+    const recoded = parseTxnsFile(
+      serialize({
+        ...signed.file,
+        txns: signed.file.txns.map((t, i) =>
+          i === 1 ? { ...t, stxn: Buffer.from(wide).toString("base64") } : t
+        ),
+      })
+    );
+    expect(() => matchSignedToRequest(request.file, recoded)).toThrow(
+      /standard encoding/
+    );
+  });
+
   it("refuse a Falcon account whose key is not its address", () => {
     const { accounts } = parseAccountsFile(fixture("accounts.json"));
     const bad = serialize(

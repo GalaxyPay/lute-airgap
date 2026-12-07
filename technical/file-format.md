@@ -101,8 +101,9 @@ Go SDK the only code that encodes one: the wallet only compares bytes, and
 any Algorand tool can send the result as it is.
 
 A wallet accepting this file must check that the `id` and length match its
-request, and that the transaction inside each `stxn` is byte-identical to
-the one it sent. It compares with the request it holds itself, not with the
+request, that each `stxn` is the canonical encoding of what it decodes to
+(so the bytes it sends are the bytes it checked), and that the transaction
+inside each `stxn` is byte-identical to the one it sent. It compares with the request it holds itself, not with the
 `txn` fields of the returned file, which a compromised stick could change.
 `matchSignedToRequest` in the npm package ([js/src/format.ts](../js/src/format.ts))
 does this, and `SigningRequest.submit` calls it.

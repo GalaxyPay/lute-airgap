@@ -50,3 +50,14 @@ cp "$O/images/lute-airgap.img" "$OUT/$name.img"
 # The system file alone: the release signs it as the update.
 cp "$O/images/bzImage" "$OUT/$name.efi"
 ls -l "$OUT/$name.img" "$O/images/bzImage"
+
+# A release publishes the source of what the image holds beside it, as the
+# GPL asks for the kernel and BusyBox: every package's license and source as
+# Buildroot collects them, with the kernel and BusyBox configurations used.
+# See THIRD_PARTY_NOTICES.md.
+if [ "$LUTE_AIRGAP_TEST" != "1" ]; then
+	make -C "$BR" O="$O" BR2_EXTERNAL="$BUILD/external" legal-info
+	tar -C "$O" --sort=name --owner=0 --group=0 --numeric-owner \
+		-cf "$OUT/lute-airgap-sources.tar" legal-info
+	ls -l "$OUT/lute-airgap-sources.tar"
+fi

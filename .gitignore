@@ -9,7 +9,6 @@ coverage/
 __pycache__/
 # Built by android/build.sh
 android/app/libs/
-android/spike/out/
 android/app/out/
 android/**/build/
 android/**/.gradle/

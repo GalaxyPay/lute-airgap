@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/algorand/go-algorand-sdk/v2/crypto"
@@ -184,8 +185,12 @@ func FormatAmount(amount uint64, decimals int) string {
 	return grouped.String()
 }
 
-// Printable drops control characters, so file contents cannot drive the
-// terminal, and cuts the text to max runes.
+// Printable replaces control characters with "?", so file contents cannot
+// drive the terminal, and cuts the text to max runes. Invisible format
+// characters go too (Unicode category Cf, and the line and paragraph
+// separators): bidirectional overrides would let the phone, which lays out
+// right-to-left text, show a name in a different order from its bytes, and
+// zero-width characters would let two different names look the same.
 func Printable(s string, max int) string {
 	var b strings.Builder
 	n := 0
@@ -194,13 +199,33 @@ func Printable(s string, max int) string {
 			b.WriteString("...")
 			break
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == utf8.RuneError {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == utf8.RuneError ||
+			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			r = '?'
 		}
 		b.WriteRune(r)
 		n++
 	}
 	return b.String()
+}
+
+func schema(s types.StateSchema) string {
+	return fmt.Sprintf("%d integers, %d byte slices", s.NumUint, s.NumByteSlice)
+}
+
+// creationBalance is the minimum balance that creating the application adds
+// to the creator's account, in microunits, from the consensus parameters
+// (AppFlatParamsMinBalance, SchemaMinBalancePerEntry, SchemaUintMinBalance,
+// SchemaBytesMinBalance). ok is false for values beyond the network's
+// limits, which it would reject anyway.
+func creationBalance(tx types.Transaction) (locked uint64, ok bool) {
+	g := tx.GlobalStateSchema
+	if g.NumUint > 64 || g.NumByteSlice > 64 || tx.ExtraProgramPages > 3 {
+		return 0, false
+	}
+	const flat, perEntry, perUint, perBytes = 100_000, 25_000, 3_500, 25_000
+	return flat*(1+uint64(tx.ExtraProgramPages)) +
+		(perEntry+perUint)*g.NumUint + (perEntry+perBytes)*g.NumByteSlice, true
 }
 
 // ShortAddr abbreviates an address for running text. Addresses that must be
@@ -481,6 +506,25 @@ func describe(item format.Item, index int, ctx Context) Txn {
 		}
 		if len(tx.Access) > 0 {
 			d.field("Access list", fmt.Sprintf("%d entries", len(tx.Access)))
+		}
+		// The network reads these only when an application is created, but
+		// they are signed either way, so they are shown whenever set.
+		if s := tx.GlobalStateSchema; s.NumUint != 0 || s.NumByteSlice != 0 {
+			d.field("Global state", schema(s))
+		}
+		if s := tx.LocalStateSchema; s.NumUint != 0 || s.NumByteSlice != 0 {
+			d.field("Local state", schema(s)+" for each account that opts in")
+		}
+		if tx.ExtraProgramPages != 0 {
+			d.field("Extra program pages", strconv.FormatUint(uint64(tx.ExtraProgramPages), 10))
+		}
+		if tx.RejectVersion != 0 {
+			d.field("Reject if version", fmt.Sprintf("%d or later", tx.RejectVersion))
+		}
+		if tx.ApplicationID == 0 {
+			if locked, ok := creationBalance(tx); ok {
+				d.field("Balance it locks", d.coin(locked)+" in your account while the application exists")
+			}
 		}
 		if tx.OnCompletion == types.UpdateApplicationOC {
 			d.danger("REPLACES THE CODE of application %s.", id)

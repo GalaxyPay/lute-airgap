@@ -23,8 +23,8 @@ import app.lute.airgap.ui.AppRoot
 import java.io.File
 
 /**
- * Argon2id memory for the keystore, as on the stick. Spike 0b measured
- * about 3 s per unlock on a 2.7 GB phone. It runs in a short-lived process
+ * Argon2id memory for the keystore, as on the stick: about 3 s per unlock,
+ * measured on a phone with 2.7 GB of memory. It runs in a short-lived process
  * (Kdf.kt), so the memory goes back to Android after each use.
  */
 private const val KDF_MIB = 512L

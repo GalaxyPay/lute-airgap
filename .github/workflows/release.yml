@@ -108,6 +108,7 @@ jobs:
           # The update is published as one file, which the device reads as
           # it is: the system file and its signature in a tar.
           bash os/pack-update.sh "os/output/$efi" "os/output/lute-airgap-stick-update-$v.tar"
+          mv os/output/lute-airgap-sources.tar "os/output/lute-airgap-stick-sources-$v.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image
@@ -116,6 +117,7 @@ jobs:
             os/output/lute-airgap-stick-${{ env.VERSION }}.img
             os/output/lute-airgap-stick-${{ env.VERSION }}.img.minisig
             os/output/lute-airgap-stick-update-${{ env.VERSION }}.tar
+            os/output/lute-airgap-stick-sources-${{ env.VERSION }}.tar
 
   android:
     needs: version
@@ -195,6 +197,7 @@ jobs:
           | \`lute-airgap-stick-$v.img\` | The stick image, to make a new key stick. |
           | \`lute-airgap-stick-$v.img.minisig\` | Its signature. |
           | \`lute-airgap-stick-update-$v.tar\` | Updates a key stick already made: save it to the transfer stick as it is. |
+          | \`lute-airgap-stick-sources-$v.tar\` | Licenses and source code of the open-source parts in the stick image (Linux, BusyBox, glibc). Not needed to use it. |
           EOF
           gh release create "v$v" --draft --verify-tag --generate-notes --notes-file notes.md \
             "dist/lute-airgap-android-$v.apk" \
@@ -202,4 +205,5 @@ jobs:
             "dist/lute-airgap-android-update-$v.tar" \
             "dist/lute-airgap-stick-$v.img" \
             "dist/lute-airgap-stick-$v.img.minisig" \
-            "dist/lute-airgap-stick-update-$v.tar"
+            "dist/lute-airgap-stick-update-$v.tar" \
+            "dist/lute-airgap-stick-sources-$v.tar"

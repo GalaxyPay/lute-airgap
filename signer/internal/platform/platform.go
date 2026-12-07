@@ -463,25 +463,53 @@ func devices() (keyboardPaths, disks []string) {
 
 var (
 	usbInterface = regexp.MustCompile(`^\d+-[\d.]+:\d+\.\d+$`)
-	usbDevice    = regexp.MustCompile(`^\d+-[\d.]+$`)
+	usbRootHub   = regexp.MustCompile(`^usb(\d+)$`)
+	usbRootPort  = regexp.MustCompile(`^(\d+)-(\d+)$`)
 )
 
 // usbPlace finds where on the USB tree a sysfs path sits: the device it
-// belongs to, and the hub that device is plugged into ("" for a port on the
-// computer itself). Both are "" for something that is not on USB.
-func usbPlace(path string) (device, hub string) {
+// belongs to, and the port on the computer it is plugged into, through any
+// number of hubs. Both are "" for something that is not on USB.
+//
+// A USB 3 port is two ports to Linux, one on a USB 2 bus and one on a
+// USB 3 bus, and a USB 3 hub shows up on both: a stick behind it can be on
+// one bus and a keyboard behind it on the other. sysfs links the two halves
+// of a port as peers, and port names the pair, so both halves give the
+// same answer.
+func usbPlace(path string) (device, port string) {
 	parts := strings.Split(filepath.ToSlash(path), "/")
 	for i, p := range parts {
 		if !usbInterface.MatchString(p) || i == 0 {
 			continue
 		}
 		device = strings.Join(parts[:i], "/")
-		if i >= 2 && usbDevice.MatchString(parts[i-2]) {
-			hub = strings.Join(parts[:i-1], "/")
+		for j := 0; j+1 < i; j++ {
+			hub := usbRootHub.FindStringSubmatch(parts[j])
+			root := usbRootPort.FindStringSubmatch(parts[j+1])
+			if hub == nil || root == nil || hub[1] != root[1] {
+				continue
+			}
+			name := "usb" + hub[1] + "-port" + root[2]
+			dir := strings.Join(parts[:j+1], "/") + "/" + hub[1] + "-0:1.0/" + name
+			port = name
+			if other := peerPort(dir); other != "" {
+				port = min(name, other) + "+" + max(name, other)
+			}
+			break
 		}
-		return device, hub
+		return device, port
 	}
 	return "", ""
+}
+
+// peerPort names the other half of a root port, such as usb2-port1 for
+// usb1-port1, or "" if it has none. A variable, so tests can fake sysfs.
+var peerPort = func(portDir string) string {
+	target, err := os.Readlink(portDir + "/peer")
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(target)
 }
 
 // TrustKeyboards also forgets any doubt found before: whoever typed the
@@ -538,16 +566,20 @@ func suspect(keyboards, disks []string, trusted map[string]bool) string {
 		}
 	}
 	for _, d := range disks {
-		diskDev, diskHub := usbPlace(d)
+		diskDev, diskPort := usbPlace(d)
 		if diskDev == "" {
 			continue
 		}
 		for _, k := range keyboards {
-			keyDev, keyHub := usbPlace(k)
+			keyDev, keyPort := usbPlace(k)
 			if keyDev == diskDev {
 				return "A USB stick attached to this computer is also acting as a keyboard."
 			}
-			if diskHub != "" && (keyHub == diskHub || keyDev == diskHub) {
+			// The same port on the computer: one hub, a chain of hubs, or a
+			// keyboard with a hub in it, which a stick could be pretending to
+			// be. Computers that have a hub inside wired to several of their
+			// ports will always ask for the code; that errs the safe way.
+			if diskPort != "" && keyPort == diskPort {
 				return "A keyboard and a USB stick are attached through the same hub, so the stick cannot be told apart from the keyboard."
 			}
 		}
