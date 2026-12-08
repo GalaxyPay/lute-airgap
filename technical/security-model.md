@@ -322,8 +322,10 @@ It runs in one of two ways, from the same APK:
   made device owner (`dpm set-device-owner`). It then pins itself and
   restricts the phone ([Tier 2 lockdown](#tier-2-lockdown)).
 
-The guide recommends tier 2, on a Google Pixel running GrapheneOS with no
-SIM card.
+The guide recommends tier 2, on a recent Google Pixel with no SIM card,
+ideally running GrapheneOS. Before tier 2 it has the user bring the phone
+fully up to date and then reset it, so that setup itself runs offline on
+current security patches.
 
 ### Go decides, Kotlin lays out
 
@@ -414,6 +416,14 @@ it on every use instead, and offers a button to the network settings
   on the stick.
 - Showing a recovery phrase and deleting an account each take the
   passphrase again.
+- The app asks for memory tagging in sync mode (`memtagMode` in
+  [AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml)). On
+  a phone whose hardware has it and where it is turned on (GrapheneOS on
+  a supported Pixel, or a recent Pixel with memory tagging turned on in
+  Developer options or by Advanced Protection), a use-after-free or
+  out-of-bounds access in native code, such as the C Falcon
+  implementation, stops the app at that access instead of corrupting
+  memory. Elsewhere the attribute is ignored.
 
 ### Confirming on the phone
 

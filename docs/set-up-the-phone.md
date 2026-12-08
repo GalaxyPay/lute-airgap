@@ -28,10 +28,11 @@ easier to keep.
 ## What you need
 
 - **An Android phone, used for nothing else.** Android 8 or later. The
-  best choice is a **Google Pixel running
-  [GrapheneOS](https://grapheneos.org/)**, a hardened version of Android
-  whose installer starts the phone afresh. Any other phone works too: a
-  recent one that has had its latest updates is better than an old one.
+  best choice is a **recent Google Pixel**, ideally running
+  [GrapheneOS](https://grapheneos.org/), a hardened version of Android
+  whose installer starts the phone afresh. A Pixel with Google's own
+  Android, fully updated, is a good choice too. Any other phone works:
+  a recent one that has had its latest updates is better than an old one.
 - **No SIM card.** Take it out and keep it out. If the phone has an eSIM,
   delete it.
 - **Your everyday computer**, with [Lute](https://lute.app) and a
@@ -91,11 +92,17 @@ phone checks for itself too: see step 3.
 
 ## 2a. Locked down
 
-**Start with a phone that has been reset.** On a Pixel, install
-GrapheneOS with its [web installer](https://grapheneos.org/install/web),
-which erases the phone. On another phone, reset it to factory settings
-(usually **Settings** > **System** > **Reset options** > **Erase all
-data**).
+**Start with an up-to-date phone that has been reset.** Either:
+
+- **Install GrapheneOS** on a Pixel with its
+  [web installer](https://grapheneos.org/install/web), which erases the
+  phone; or
+- **Update, then reset.** Connect the phone to Wi-Fi and install every
+  system update until it says it is up to date (on many phones,
+  **Settings** > **System** > **Software updates**). Then reset it to
+  factory settings (usually **Settings** > **System** > **Reset
+  options** > **Erase all data**). The reset keeps the updates and
+  forgets the Wi-Fi network along with everything else.
 
 Then, on the phone:
 
