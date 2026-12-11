@@ -58,6 +58,11 @@ to it straight away.
 
 ## 4. Sign a transaction
 
+This animation plays the whole trip, made from the real screens. The steps
+below say the same in words.
+
+<AirgapDemo flow="stick" />
+
 **In Lute**, on your everyday computer:
 
 1. Start the transaction as usual from your Airgap account and review it.

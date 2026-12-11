@@ -1,0 +1,36 @@
+{
+ "shots": [
+  "unlock-0",
+  "unlock-1",
+  "unlock-2",
+  "home",
+  "scan",
+  "review-1",
+  "review-1-end",
+  "review-2",
+  "review-2-end",
+  "review-3",
+  "review-3-end",
+  "review-4",
+  "review-4-end",
+  "slide-1",
+  "slide-2",
+  "signed"
+ ],
+ "bounds": {
+  "scanner": {
+   "x": 48,
+   "y": 480,
+   "w": 984,
+   "h": 1312
+  },
+  "qr": {
+   "x": 48,
+   "y": 480,
+   "w": 984,
+   "h": 984
+  }
+ },
+ "width": 1080,
+ "height": 2280
+}

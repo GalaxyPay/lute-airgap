@@ -1,0 +1,29 @@
+{
+ "shots": [
+  "home",
+  "review",
+  "phone-1",
+  "phone-2",
+  "phone-3",
+  "stick-1",
+  "stick-1-saved",
+  "stick-2",
+  "stick-3"
+ ],
+ "bounds": {
+  "phone-qr": {
+   "x": 750,
+   "y": 488.7421875,
+   "w": 420,
+   "h": 420
+  },
+  "phone-camera": {
+   "x": 613.5,
+   "y": 395.296875,
+   "w": 693,
+   "h": 519.75
+  }
+ },
+ "width": 1920,
+ "height": 1200
+}

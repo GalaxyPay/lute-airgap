@@ -10,6 +10,10 @@
 #                             a newer dev build as a signed update file:
 #                             android/app/out/lute-airgap-android-update-x.y.z.tar
 #   ./build.sh app-test       the app's UI tests, on the JVM with Robolectric
+#   DEMO_DIR=/repo/... ./build.sh demo-screens
+#                             the phone's screens for the docs' animated demo,
+#                             into DEMO_DIR (a path in the container); run
+#                             docs/demo/build.sh rather than this directly
 #   ./build.sh release        the published app, unsigned and reproducible:
 #                             android/app/out/lute-airgap-<version>-unsigned.apk
 #   ./build.sh sign IN OUT    signs a release APK with the APK signing key, from
@@ -236,6 +240,12 @@ app-test)
 	run -w /repo/android/app -- gradle --no-daemon -q testDebugUnitTest
 	echo "app tests passed"
 	;;
+demo-screens)
+	: "${DEMO_DIR:?set DEMO_DIR}"
+	aar dev ""
+	run -w /repo/android/app -e DEMO_DIR -- \
+		gradle --no-daemon -q testDebugUnitTest --tests app.lute.airgap.DemoScreensTest --rerun
+	;;
 aar)
 	keyfiles=${LUTE_AIRGAP_RELEASE_KEYS:-$(ls "$repo"/release/*.pub 2>/dev/null || true)}
 	# shellcheck disable=SC2086
@@ -246,7 +256,7 @@ shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|aar|shell]" >&2
+	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|demo-screens|aar|shell]" >&2
 	exit 2
 	;;
 esac

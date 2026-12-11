@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 656" width="1056" height="656">
+  <rect width="1056" height="656" rx="14" fill="#000000"/>
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', Menlo, monospace" font-size="16.5" xml:space="preserve">
+    <rect x="28" y="28" width="830" height="20" fill="#aaaaaa"/>
+    <rect x="858" y="28" width="170" height="20" fill="#55ff55"/>
+    <text x="38" y="43" fill="#000000" textLength="40" lengthAdjust="spacingAndGlyphs">LUTE</text>
+    <text x="88" y="43" fill="#000000" textLength="60" lengthAdjust="spacingAndGlyphs">AIRGAP</text>
+    <text x="868" y="43" fill="#000000" font-weight="700" textLength="60" lengthAdjust="spacingAndGlyphs">AIRGAP</text>
+    <text x="938" y="43" fill="#000000" font-weight="700" textLength="80" lengthAdjust="spacingAndGlyphs">VERIFIED</text>
+    <text x="48" y="83" fill="#ffffff" font-weight="700" textLength="60" lengthAdjust="spacingAndGlyphs">Unlock</text>
+    <text x="48" y="123" fill="#aaaaaa" textLength="80" lengthAdjust="spacingAndGlyphs">Checking</text>
+    <text x="138" y="123" fill="#aaaaaa" textLength="30" lengthAdjust="spacingAndGlyphs">the</text>
+    <text x="178" y="123" fill="#aaaaaa" textLength="130" lengthAdjust="spacingAndGlyphs">passphrase...</text>
+    <text x="38" y="623" fill="#6e6e6e" textLength="60" lengthAdjust="spacingAndGlyphs">Please</text>
+    <text x="108" y="623" fill="#6e6e6e" textLength="70" lengthAdjust="spacingAndGlyphs">wait...</text>
+  </g>
+</svg>
