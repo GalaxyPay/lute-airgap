@@ -1133,6 +1133,7 @@ private fun Status(app: App) {
         }
         HorizontalDivider()
         Text("Version ${app.backend.version()}")
+        Text(app.backend.keyProtection())
         Text("Release keys: ${app.backend.releaseKeys().ifEmpty { "none built in" }}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
         Text("App signing certificate (SHA-256):", style = MaterialTheme.typography.labelMedium)
         Text(fingerprint, fontFamily = Mono, style = MaterialTheme.typography.bodySmall)

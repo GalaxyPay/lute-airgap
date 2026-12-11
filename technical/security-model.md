@@ -357,9 +357,10 @@ its API to the app.
   against, is fixed at build time.
 
 What Kotlin does see: the passphrase and recovery words as they are typed
-(on the app's own keyboard), recovery words while they are shown, and the
+(on the app's own keyboard), recovery words while they are shown, the
 key derived from the passphrase as it passes back from the
-[KDF process](#keys-at-rest-on-the-phone).
+[KDF process](#keys-at-rest-on-the-phone), and that key after the
+hardware step, on its way back to Go.
 
 ### Staying offline
 
@@ -459,9 +460,30 @@ above.
 
 The keystore is the stick's ([keystore.go](../signer/internal/keystore/keystore.go)):
 the same file format and the same Argon2id cost (512 MiB, 3 passes, 4
-lanes), in the app's private storage. It is not bound to the phone's
-hardware keystore, so an attacker who extracts the file has the same
-offline guessing attack as against a stolen stick, no more and no less.
+lanes), in the app's private storage, with one step added. The key that
+wraps the master key is not Argon2id's output itself but HMAC-SHA256 of
+it under a key in Android Keystore, made in StrongBox where the phone has
+it and in the TEE otherwise, which never leaves that hardware
+([hardware.go](../signer/mobile/hardware.go),
+[HardwareKey.kt](../android/app/src/main/java/app/lute/airgap/HardwareKey.kt)).
+The file records the binding (`"hw": "android-keystore"` in its KDF), and
+it opens nowhere else:
+
+- A copy of the file taken off the phone cannot be attacked with
+  passphrase guesses on other machines. Each guess needs this phone's
+  hardware key, so guesses run one at a time, on the phone, at the full
+  Argon2id cost, by an attacker who must first run code as the app.
+- Go decides: it makes the hardware key when the keystore is set up (and
+  never over an existing keystore), refuses a keystore without the binding,
+  and refuses a key Android reports as held in software (the dev build
+  accepts one, for emulators). The Device page says where the key is held.
+- The key does not depend on the screen lock, since tier 2 has none, so
+  Android adds no rate limit of its own: the hardware makes guessing slow
+  and local, not limited in number. A long passphrase is still what
+  protects the keys.
+- A phone that fails, is reset or has the app uninstalled loses the key,
+  and with it the keystore. The recovery phrases are the backup, as they
+  already are, since the keystore is excluded from every backup.
 
 Argon2id runs in a separate, short-lived process
 ([Kdf.kt](../android/app/src/main/java/app/lute/airgap/Kdf.kt), `:kdf` in
@@ -578,6 +600,7 @@ It is kept like the release key.
 | Keystroke injection              | Possible over USB; detected heuristically, answered with a code  | No such channel; accessibility services lock the keys               | No such channel; only system accessibility services |
 | Code that must be trusted        | Linux, BusyBox, the signer                                       | Android, the phone maker's software, the app                        | The same                                            |
 | Tamper resistance                | None (Secure Boot off)                                           | Android's verified boot, if the bootloader is locked                | The same                                            |
+| Copied keystore                  | Guessable offline, anywhere                                      | Opens only with this phone's StrongBox or TEE key                   | The same                                            |
 | Build                            | Not yet reproducible                                             | Reproducible APK                                                    | Reproducible APK                                    |
 
 ### Limits of the phone

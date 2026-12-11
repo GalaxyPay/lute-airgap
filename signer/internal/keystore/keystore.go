@@ -8,6 +8,10 @@
 // with Argon2id. Changing the passphrase also replaces the master key and
 // re-encrypts the records under it, so the old passphrase opens no later
 // copy of the file. No previous generation is kept beside it.
+//
+// On the phone the key that wraps the master key also passes through a key
+// held in the phone's secure hardware (KDF.HW), so the file opens only on
+// that phone. The stick's keystore has no such step.
 package keystore
 
 import (
@@ -42,7 +46,20 @@ type KDF struct {
 	T    uint32 `json:"t"`
 	P    uint8  `json:"p"`
 	Salt string `json:"salt,omitempty"`
+	// HW names a second step after Argon2id, in hardware that the key never
+	// leaves: "" for none (the stick), HWAndroid for the phone. The Derive
+	// in use must perform it; Argon2id refuses a keystore that names one.
+	HW string `json:"hw,omitempty"`
 }
+
+// HWAndroid binds the keystore to the phone it was made on: the key from
+// Argon2id is passed through HMAC-SHA256 under a key that Android Keystore
+// holds in StrongBox or the TEE, and the result wraps the master key.
+const HWAndroid = "android-keystore"
+
+// ErrBoundElsewhere is returned by Argon2id for a keystore bound to a
+// phone's secure hardware.
+var ErrBoundElsewhere = errors.New("This keystore is bound to a phone's secure hardware and opens only on that phone")
 
 // DefaultKDF costs 512 MiB per guess, which keeps an offline attack on a
 // stolen stick expensive and still fits a 2 GB machine.
@@ -159,6 +176,9 @@ func (kdf KDF) Check() error {
 	if kdf.Name != "argon2id" {
 		return fmt.Errorf("unsupported KDF %q", kdf.Name)
 	}
+	if kdf.HW != "" && kdf.HW != HWAndroid {
+		return fmt.Errorf("unsupported hardware binding %q", kdf.HW)
+	}
 	// Upper bounds too: a damaged digit could otherwise ask for terabytes,
 	// which ends the process rather than returning an error, or run for
 	// days. They are far above any cost this software chooses.
@@ -173,8 +193,18 @@ func (kdf KDF) Check() error {
 // maxKDFMemory is 4 GiB, in KiB.
 const maxKDFMemory = 4 * 1024 * 1024
 
-// Argon2id derives the key in this process.
+// Argon2id derives the key in this process, for a keystore with no
+// hardware step.
 func Argon2id(passphrase string, kdf KDF) ([]byte, error) {
+	if kdf.HW != "" {
+		return nil, ErrBoundElsewhere
+	}
+	return Stretch(passphrase, kdf)
+}
+
+// Stretch runs Argon2id alone, whatever hardware step kdf names: the first
+// half of a Derive for a bound keystore.
+func Stretch(passphrase string, kdf KDF) ([]byte, error) {
 	if err := kdf.Check(); err != nil {
 		return nil, err
 	}

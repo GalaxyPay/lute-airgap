@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,7 +26,48 @@ import (
 
 const pass = "correct horse battery"
 
-var fastKDF = keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1}
+var fastKDF = keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1, HW: keystore.HWAndroid}
+
+// fakeHW stands in for the app's Android Keystore key.
+type fakeHW struct {
+	key   []byte
+	level string
+	macs  int
+	err   error
+}
+
+func newFakeHW() *fakeHW { return &fakeHW{level: "tee"} }
+
+func (h *fakeHW) Create() error {
+	h.key = make([]byte, 32)
+	_, err := rand.Read(h.key)
+	return err
+}
+
+func (h *fakeHW) Mac(data []byte) ([]byte, error) {
+	h.macs++
+	if h.err != nil {
+		return nil, h.err
+	}
+	m := hmac.New(sha256.New, h.key)
+	m.Write(data)
+	return m.Sum(nil), nil
+}
+
+func (h *fakeHW) Level() string {
+	if h.key == nil {
+		return ""
+	}
+	return h.level
+}
+
+// newSigner is NewSigner with a fast KDF and a fake hardware key.
+func newSigner(dir string, hw *fakeHW) *Signer {
+	s := NewSigner(dir, 0)
+	s.kdf = fastKDF
+	s.SetHardwareKey(hw)
+	return s
+}
 
 func facts(f FactsJSON) string {
 	b, _ := json.Marshal(f)
@@ -40,8 +83,7 @@ func (c *clock) now() time.Time { return c.t }
 func newTestSigner(t *testing.T) (*Signer, *clock) {
 	t.Helper()
 	c := &clock{time.Unix(1_700_000_000, 0)}
-	s := NewSigner(t.TempDir(), 0)
-	s.kdf = fastKDF
+	s := newSigner(t.TempDir(), newFakeHW())
 	s.now = c.now
 	if err := s.Setup(pass, offline); err != nil {
 		t.Fatal(err)
@@ -510,8 +552,8 @@ func (e *elsewhere) DeriveKey(passphrase, kdf string) ([]byte, error) {
 func TestKeyDeriverIsUsedForEveryPassphrase(t *testing.T) {
 	c := &clock{time.Unix(1_700_000_000, 0)}
 	dir := t.TempDir()
-	s := NewSigner(dir, 0)
-	s.kdf = fastKDF
+	hw := newFakeHW()
+	s := newSigner(dir, hw)
 	s.now = c.now
 	d := &elsewhere{}
 	s.SetKeyDeriver(d)
@@ -534,7 +576,7 @@ func TestKeyDeriverIsUsedForEveryPassphrase(t *testing.T) {
 	}
 
 	// A keystore made elsewhere opens in process, and the reverse.
-	in := NewSigner(dir, 0)
+	in := newSigner(dir, hw)
 	if err := in.Unlock("another passphrase", offline); err != nil {
 		t.Fatal(err)
 	}
@@ -615,8 +657,7 @@ func TestLockDuringUnlockWins(t *testing.T) {
 	}
 
 	// The same for Setup: the keystore is made, but left locked.
-	s = NewSigner(t.TempDir(), 0)
-	s.kdf = fastKDF
+	s = newSigner(t.TempDir(), newFakeHW())
 	s.SetKeyDeriver(&elsewhere{during: func() { s.Lock() }})
 	if err := s.Setup(pass, offline); !IsLocked(err) {
 		t.Fatalf("Setup: %v", err)

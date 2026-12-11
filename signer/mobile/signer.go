@@ -76,7 +76,10 @@ type Signer struct {
 	keys    []release.PublicKey
 	now     func() time.Time
 	timings *entropy.KeyTimings
-	derive  keystore.Derive
+	// stretch runs Argon2id; hw then binds its output to this phone (see
+	// hardware.go). deriver puts the two together.
+	stretch keystore.Derive
+	hw      HardwareKey
 
 	ks *keystore.Keystore
 	// locks counts calls to lock. Unlock and Setup derive the key without
@@ -100,16 +103,18 @@ type pendingReview struct {
 
 // NewSigner opens the signer whose keystore lives in dataDir, the app's
 // private storage. kdfMiB sets the Argon2id memory for a keystore created or
-// re-encrypted here; 0 keeps the stick's default.
+// re-encrypted here; 0 keeps the stick's default. Give it a HardwareKey
+// (SetHardwareKey) before Setup or Unlock.
 func NewSigner(dataDir string, kdfMiB int) *Signer {
 	kdf := keystore.DefaultKDF
+	kdf.HW = keystore.HWAndroid
 	if kdfMiB > 0 {
 		kdf.M = uint32(kdfMiB) * 1024
 	}
 	return &Signer{
 		dir: dataDir, kdf: kdf, keys: release.Keys(), now: time.Now,
 		timings: entropy.NewKeyTimings(), idle: 5 * time.Minute,
-		derive: keystore.Argon2id,
+		stretch: keystore.Stretch,
 	}
 }
 
@@ -124,13 +129,14 @@ type KeyDeriver interface {
 }
 
 // DeriveKey runs Argon2id in this process: what a KeyDeriver's other
-// process calls. kdf is the JSON it was given.
+// process calls. kdf is the JSON it was given. The hardware step comes
+// after, in the app's own process.
 func DeriveKey(passphrase, kdf string) ([]byte, error) {
 	var k keystore.KDF
 	if err := json.Unmarshal([]byte(kdf), &k); err != nil {
 		return nil, errors.New("keystore file is damaged")
 	}
-	return keystore.Argon2id(passphrase, k)
+	return keystore.Stretch(passphrase, k)
 }
 
 // SetKeyDeriver makes every passphrase check, from Setup to Delete, derive
@@ -139,10 +145,10 @@ func (s *Signer) SetKeyDeriver(d KeyDeriver) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if d == nil {
-		s.derive = keystore.Argon2id
+		s.stretch = keystore.Stretch
 		return
 	}
-	s.derive = func(passphrase string, kdf keystore.KDF) ([]byte, error) {
+	s.stretch = func(passphrase string, kdf keystore.KDF) ([]byte, error) {
 		j, err := json.Marshal(kdf)
 		if err != nil {
 			return nil, err
@@ -151,11 +157,12 @@ func (s *Signer) SetKeyDeriver(d KeyDeriver) {
 	}
 }
 
-// deriver is the current Derive, for calls made without holding mu.
+// deriver is the current Derive, Argon2id and then the hardware key, for
+// calls made without holding mu.
 func (s *Signer) deriver() keystore.Derive {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.derive
+	return bind(s.stretch, s.hw)
 }
 
 // HasKeystore is true once Setup has run on this device.
@@ -204,6 +211,20 @@ func (s *Signer) Setup(passphrase, facts string) error {
 	}
 	if p := PassphraseProblem(passphrase); p != "" {
 		return errors.New(p)
+	}
+	if s.HasKeystore() {
+		// Checked before the hardware key is replaced, which would leave
+		// the keystore there unopenable.
+		return errors.New("A keystore already exists")
+	}
+	s.mu.Lock()
+	h := s.hw
+	s.mu.Unlock()
+	if h == nil {
+		return errNoHardware
+	}
+	if err := h.Create(); err != nil {
+		return errors.New("This phone's secure hardware could not make a key: " + err.Error())
 	}
 	locks := s.lockCount()
 	ks, err := keystore.CreateWith(s.dir, passphrase, s.kdf, s.deriver())

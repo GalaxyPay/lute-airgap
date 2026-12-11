@@ -169,6 +169,11 @@ Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the phone shows the address
 so you can check.
 
+The keys are locked to the phone's own security chip, so they work only on
+that phone: copying the app's files to another phone, or to a computer,
+does not take them along. The recovery phrases are the only backup. The
+**Device** page says which chip holds them.
+
 After a 24-word phrase, the phone shows the address of the phrase's first
 account, account 0. For another account of the phrase, tap the arrows
 beside the account number until its address shows, then tap **Continue**

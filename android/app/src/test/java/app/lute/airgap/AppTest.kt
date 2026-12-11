@@ -38,6 +38,7 @@ private class FakeBackend : Backend {
     override fun version() = "test"
     override fun devBuild() = false
     override fun releaseKeys() = ""
+    override fun keyProtection() = "Keys bound to this phone's secure hardware (TEE)"
     override fun hasKeystore() = keystore
     override fun passphraseProblem(passphrase: String) = if (passphrase.length < 10) "too short" else ""
     override fun setup(passphrase: String, facts: String) { keystore = true; open = true }
