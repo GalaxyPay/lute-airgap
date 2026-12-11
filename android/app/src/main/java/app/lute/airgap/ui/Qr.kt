@@ -48,6 +48,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as GeoSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -117,6 +118,7 @@ fun QrLoop(source: QrSource, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(
             Modifier
+                .testTag("qr-loop")
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(8.dp))
@@ -221,7 +223,7 @@ fun QrScanner(sink: QrSink, onPayload: (ByteArray) -> Unit) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AndroidView({ preview }, Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(8.dp)))
+        AndroidView({ preview }, Modifier.testTag("scanner").fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(8.dp)))
         if (blocks > 0) {
             LinearProgressIndicator(progress = { known.toFloat() / blocks }, modifier = Modifier.fillMaxWidth())
             Text("$known of $blocks read. Hold steady.", style = MaterialTheme.typography.bodySmall)

@@ -319,3 +319,38 @@ func TestXHDAccounts(t *testing.T) {
 		t.Fatal("record is not the account its path names")
 	}
 }
+
+// A keystore bound to a phone's hardware opens only through a Derive that
+// performs the hardware step: Argon2id alone refuses it, by name.
+func TestHardwareBinding(t *testing.T) {
+	dir := t.TempDir()
+	kdf := fastKDF
+	kdf.HW = HWAndroid
+	mac := func(passphrase string, kdf KDF) ([]byte, error) {
+		k, err := Stretch(passphrase, kdf)
+		if err != nil {
+			return nil, err
+		}
+		k[0] ^= 1 // stands in for the hardware MAC
+		return k, nil
+	}
+	ks, err := CreateWith(dir, "correct horse", kdf, mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.Lock()
+	if _, err := Open(dir, "correct horse"); !errors.Is(err, ErrBoundElsewhere) {
+		t.Fatalf("Argon2id alone: %v", err)
+	}
+	if _, err := OpenWith(dir, "correct horse", Stretch); !errors.Is(err, ErrWrongPassphrase) {
+		t.Fatalf("without the hardware step: %v", err)
+	}
+	if _, err := OpenWith(dir, "correct horse", mac); err != nil {
+		t.Fatal(err)
+	}
+
+	kdf.HW = "tpm"
+	if err := kdf.Check(); err == nil {
+		t.Fatal("accepted an unknown binding")
+	}
+}

@@ -20,3 +20,12 @@ func TestRealBuildRequiresNoDebugging(t *testing.T) {
 		t.Fatal("a locked-down phone must refuse adb")
 	}
 }
+
+func TestRealBuildRefusesSoftwareKeys(t *testing.T) {
+	hw := newFakeHW()
+	hw.level = "software"
+	s := newSigner(t.TempDir(), hw)
+	if err := s.Setup(pass, offline); err != errSoftwareKey {
+		t.Fatalf("Setup with a software key: %v", err)
+	}
+}

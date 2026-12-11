@@ -22,105 +22,27 @@ import re
 import sys
 from html import escape
 
+import term
+
 frame_path, banner_path, drawables, version, out, og_path = sys.argv[1:7]
 
-FONT = "ui-monospace, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', Menlo, monospace"
+FONT = term.FONT
 SANS = "Roboto, 'Segoe UI', system-ui, -apple-system, sans-serif"
 # Lute's magenta: as the console paints it (terminal.go's brandPalette),
 # and a lighter shade that holds up on both light and dark pages.
-MAGENTA = "#7e4a94"
+MAGENTA = term.MAGENTA
 MAGENTA_LIGHT = "#9b5fb5"
 
 # ----------------------------------------------------------- lock screen ----
 
 # newline="" keeps the console's \r\n, which separate the rows.
-raw = open(frame_path, encoding="utf-8", newline="").read()
-raw = raw.replace("\x1b[H", "").replace("\x1b[J", "")
-rows = raw.split("\x1b[K\r\n")
-rows[-1] = rows[-1].replace("\x1b[K", "")
-COLS = 100
-
-# The Linux console's VGA colours.
-FG, BOLD, DIM = "#aaaaaa", "#ffffff", "#6e6e6e"
-GREEN, RED, BG = "#55ff55", "#ff5555", "#000000"
-
-
-def cells(line):
-    """Returns (char, fg, bg, bold) for each column of a styled line."""
-    bold = dim = rev = False
-    color = None
-    out_cells = []
-    for tok in re.split(r"(\x1b\[[0-9;]*m)", line):
-        m = re.fullmatch(r"\x1b\[([0-9;]*)m", tok)
-        if m:
-            for code in (m.group(1) or "0").split(";"):
-                if code == "0":
-                    bold = dim = rev = False
-                    color = None
-                elif code == "1":
-                    bold = True
-                elif code == "2":
-                    dim = True
-                elif code == "7":
-                    rev = True
-                elif code == "31":
-                    color = RED
-                elif code == "32":
-                    color = GREEN
-                elif code == "35":
-                    color = MAGENTA
-            continue
-        for ch in tok:
-            fg = color or (BOLD if bold else DIM if dim else FG)
-            out_cells.append((ch, BG, fg, bold) if rev else (ch, fg, None, bold))
-    while len(out_cells) < COLS:
-        out_cells.append((" ", FG, None, False))
-    return out_cells[:COLS]
-
-
-CW, CH, PAD = 10, 20, 28  # cell size and margin, in px
-W, H = COLS * CW + 2 * PAD, len(rows) * CH + 2 * PAD
-parts = []
-for r, line in enumerate(rows):
-    cs = cells(line)
-    y = PAD + r * CH
-    c = 0
-    while c < COLS:  # backgrounds, merged into runs
-        bg = cs[c][2]
-        if bg is None:
-            c += 1
-            continue
-        start = c
-        while c < COLS and cs[c][2] == bg:
-            c += 1
-        parts.append(f'<rect x="{PAD + start * CW}" y="{y}" width="{(c - start) * CW}" height="{CH}" fill="{bg}"/>')
-    # Text: one element per run of same-styled characters, each placed at
-    # its own column and stretched to fit, so any monospace font lines up.
-    c = 0
-    while c < COLS:
-        ch, fg, bg, bold = cs[c]
-        if ch == " ":
-            c += 1
-            continue
-        start, text = c, ""
-        while c < COLS and cs[c][0] != " " and cs[c][1:] == (fg, bg, bold):
-            text += cs[c][0]
-            c += 1
-        weight = ' font-weight="700"' if bold else ""
-        parts.append(
-            f'<text x="{PAD + start * CW}" y="{y + 15}" fill="{fg}"{weight} '
-            f'textLength="{len(text) * CW}" lengthAdjust="spacingAndGlyphs">{escape(text)}</text>'
-        )
+frame = open(frame_path, encoding="utf-8", newline="").read()
+stick_screen, W, H = term.screen(frame)
 
 
 def write(name, text):
     open(f"{out}/{name}", "w", encoding="utf-8", newline="\n").write(text)
 
-
-stick_screen = f"""<rect width="{W}" height="{H}" rx="14" fill="{BG}"/>
-  <g font-family="{FONT}" font-size="16.5" xml:space="preserve">
-    {(chr(10) + '    ').join(parts)}
-  </g>"""
 
 # ----------------------------------------------------------- phone screen ----
 

@@ -122,6 +122,11 @@ Linux terminal starts in development mode, with state under `.dev/`.
 - After changing the signer's unlock screen, `internal/app/banner.go`, the
   app's layout or logo drawables, or the version, run
   `docs/graphics/build.sh` and commit what it redraws.
+- After changing the signing screens of the stick or the app, run
+  `docs/demo/build.sh` and commit what it redraws in `docs/public/demo/`:
+  the docs' animated demo (`<AirgapDemo>`) is made from them. It reads
+  Lute's source from `../lute` (or `$LUTE`) for Lute's screens.
+  `docs/demo/export.sh` records the demo as MP4s, which are not committed.
 
 ## Writing conventions
 

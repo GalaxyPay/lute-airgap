@@ -2,7 +2,7 @@
 <!-- The dev build's mark, inset as ic_launcher_foreground.xml is. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/lute_mark_white"
-    android:insetLeft="29.5%"
-    android:insetRight="29.5%"
-    android:insetTop="31%"
-    android:insetBottom="31%" />
+    android:insetLeft="29.6%"
+    android:insetRight="29.9%"
+    android:insetTop="28.1%"
+    android:insetBottom="33.9%" />

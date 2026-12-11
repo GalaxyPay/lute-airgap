@@ -1,0 +1,186 @@
+{
+ "width": 1056,
+ "height": 656,
+ "frames": [
+  {
+   "file": "00.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "01.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "02.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "03.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "04.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "05.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "06.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "07.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "08.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "09.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "10.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "11.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "12.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "13.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "14.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "15.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "16.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "17.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "18.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "19.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "20.svg",
+   "keys": [
+    "char"
+   ]
+  },
+  {
+   "file": "21.svg",
+   "keys": [
+    "Enter"
+   ]
+  },
+  {
+   "file": "22.svg",
+   "keys": []
+  },
+  {
+   "file": "23.svg",
+   "keys": [
+    "Enter"
+   ]
+  },
+  {
+   "file": "24.svg",
+   "keys": []
+  },
+  {
+   "file": "25.svg",
+   "keys": [
+    "Enter"
+   ]
+  },
+  {
+   "file": "26.svg",
+   "keys": [
+    "Enter"
+   ]
+  },
+  {
+   "file": "27.svg",
+   "keys": [
+    "Enter"
+   ]
+  },
+  {
+   "file": "28.svg",
+   "keys": [
+    "Enter"
+   ]
+  },
+  {
+   "file": "29.svg",
+   "keys": []
+  },
+  {
+   "file": "30.svg",
+   "keys": [
+    "F10"
+   ]
+  }
+ ]
+}

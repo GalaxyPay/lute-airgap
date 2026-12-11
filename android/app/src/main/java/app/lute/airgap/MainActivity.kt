@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
                 get() = prefs.getString("theme", "system") ?: "system"
                 set(v) = prefs.edit().putString("theme", v).apply()
         }
-        val backend = GoBackend(File(filesDir, "keys").apply { mkdirs() }, KDF_MIB, RemoteKeyDeriver(applicationContext))
+        val backend = GoBackend(File(filesDir, "keys").apply { mkdirs() }, KDF_MIB, AndroidHardwareKey(), RemoteKeyDeriver(applicationContext))
         device = AndroidDevice(this, backend.policyRestrictions())
         app = App(backend, { Facts.gather(applicationContext) }, lifecycleScope, settings, device)
         setContent { AirgapTheme(app.theme) { AppRoot(app) } }

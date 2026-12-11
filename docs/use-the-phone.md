@@ -62,6 +62,11 @@ to it straight away.
 
 ## 4. Sign a transaction
 
+This animation plays the whole trip, made from the real screens. The steps
+below say the same in words.
+
+<AirgapDemo flow="phone" />
+
 **In Lute**, on your everyday computer:
 
 1. Start the transaction as usual from your Airgap account and review it.
@@ -168,6 +173,11 @@ words. A few letters of each are usually enough; to fix a word, tap it.
 Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the phone shows the address
 so you can check.
+
+The keys are locked to the phone's own security chip, so they work only on
+that phone: copying the app's files to another phone, or to a computer,
+does not take them along. The recovery phrases are the only backup. The
+**Device** page says which chip holds them.
 
 After a 24-word phrase, the phone shows the address of the phrase's first
 account, account 0. For another account of the phrase, tap the arrows

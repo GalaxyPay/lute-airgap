@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 656" width="1056" height="656">
+  <rect width="1056" height="656" rx="14" fill="#000000"/>
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', Menlo, monospace" font-size="16.5" xml:space="preserve">
+    <rect x="28" y="28" width="830" height="20" fill="#aaaaaa"/>
+    <rect x="858" y="28" width="170" height="20" fill="#55ff55"/>
+    <text x="38" y="43" fill="#000000" textLength="40" lengthAdjust="spacingAndGlyphs">LUTE</text>
+    <text x="88" y="43" fill="#000000" textLength="60" lengthAdjust="spacingAndGlyphs">AIRGAP</text>
+    <text x="868" y="43" fill="#000000" font-weight="700" textLength="60" lengthAdjust="spacingAndGlyphs">AIRGAP</text>
+    <text x="938" y="43" fill="#000000" font-weight="700" textLength="80" lengthAdjust="spacingAndGlyphs">VERIFIED</text>
+    <text x="48" y="83" fill="#ffffff" font-weight="700" textLength="70" lengthAdjust="spacingAndGlyphs">Signing</text>
+    <text x="48" y="123" fill="#aaaaaa" textLength="70" lengthAdjust="spacingAndGlyphs">Signing</text>
+    <text x="128" y="123" fill="#aaaaaa" textLength="40" lengthAdjust="spacingAndGlyphs">with</text>
+    <text x="178" y="123" fill="#aaaaaa" textLength="40" lengthAdjust="spacingAndGlyphs">your</text>
+    <text x="228" y="123" fill="#aaaaaa" textLength="50" lengthAdjust="spacingAndGlyphs">keys.</text>
+    <text x="288" y="123" fill="#aaaaaa" textLength="60" lengthAdjust="spacingAndGlyphs">Falcon</text>
+    <text x="358" y="123" fill="#aaaaaa" textLength="40" lengthAdjust="spacingAndGlyphs">keys</text>
+    <text x="408" y="123" fill="#aaaaaa" textLength="40" lengthAdjust="spacingAndGlyphs">take</text>
+    <text x="458" y="123" fill="#aaaaaa" textLength="10" lengthAdjust="spacingAndGlyphs">a</text>
+    <text x="478" y="123" fill="#aaaaaa" textLength="30" lengthAdjust="spacingAndGlyphs">few</text>
+    <text x="518" y="123" fill="#aaaaaa" textLength="100" lengthAdjust="spacingAndGlyphs">seconds...</text>
+    <text x="38" y="623" fill="#6e6e6e" textLength="60" lengthAdjust="spacingAndGlyphs">Please</text>
+    <text x="108" y="623" fill="#6e6e6e" textLength="70" lengthAdjust="spacingAndGlyphs">wait...</text>
+  </g>
+</svg>

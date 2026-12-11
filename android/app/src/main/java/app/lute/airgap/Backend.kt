@@ -1,5 +1,6 @@
 package app.lute.airgap
 
+import app.lute.airgap.mobile.HardwareKey
 import app.lute.airgap.mobile.KeyDeriver
 import app.lute.airgap.mobile.Mobile
 import app.lute.airgap.mobile.QRDecoder
@@ -18,6 +19,8 @@ interface Backend {
     /** The dev build takes any passphrase; the app says so on every screen. */
     fun devBuild(): Boolean
     fun releaseKeys(): String
+    /** Where the key binding the keystore to this phone is held, for the Device page. */
+    fun keyProtection(): String
     fun hasKeystore(): Boolean
     fun passphraseProblem(passphrase: String): String
     fun setup(passphrase: String, facts: String)
@@ -107,14 +110,19 @@ interface QrSink {
 
 /**
  * The Go core, built into libs/signer.aar. Passphrases are checked through
- * [deriver] when given, else in this process.
+ * [deriver] when given, else in this process, and then through [hardwareKey],
+ * which binds the keystore to this phone.
  */
-class GoBackend(dataDir: File, kdfMiB: Long, deriver: KeyDeriver? = null) : Backend {
-    private val signer: Signer = Mobile.newSigner(dataDir.path, kdfMiB).also { it.setKeyDeriver(deriver) }
+class GoBackend(dataDir: File, kdfMiB: Long, hardwareKey: HardwareKey, deriver: KeyDeriver? = null) : Backend {
+    private val signer: Signer = Mobile.newSigner(dataDir.path, kdfMiB).also {
+        it.setKeyDeriver(deriver)
+        it.setHardwareKey(hardwareKey)
+    }
 
     override fun version(): String = Mobile.version()
     override fun devBuild() = Mobile.devBuild()
     override fun releaseKeys(): String = Mobile.releaseKeys()
+    override fun keyProtection(): String = signer.keyProtection()
     override fun hasKeystore() = signer.hasKeystore()
     override fun passphraseProblem(passphrase: String): String = Mobile.passphraseProblem(passphrase)
     override fun setup(passphrase: String, facts: String) = signer.setup(passphrase, facts)

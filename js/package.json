@@ -99,6 +99,7 @@
     "typecheck": "tsc",
     "test": "vitest run",
     "make-request": "node scripts/make-request.ts",
+    "demo-qr": "node --experimental-transform-types scripts/demo-qr.ts",
     "prepublishOnly": "tsc && vitest run && tsdown"
   },
   "packageManager": "pnpm@12.3.4",

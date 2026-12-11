@@ -33,7 +33,7 @@ done
 # The link-preview card, photographed at the size previews expect.
 chrome=${CHROME:-}
 if [ -z "$chrome" ]; then
-	for c in google-chrome chromium chromium-browser \
+	for c in google-chrome chromium chromium-browser brave-browser \
 		"/c/Program Files/Google/Chrome/Application/chrome.exe" \
 		"/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do
