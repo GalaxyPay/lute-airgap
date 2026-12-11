@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The launcher icon's mark: about 44 of 108 dp wide, so it sits well inside the adaptive icon's
-     safe zone (the middle 66 of 108 dp) under every launcher's mask. -->
+     safe zone (the middle 66 of 108 dp) under every launcher's mask. The insets center the
+     triskelion's center of rotation, not its bounding box, which lies about 3 dp higher: centered
+     by its box, the mark looks low under a round mask. The insets also keep the mark's proportions. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/lute_mark"
-    android:insetLeft="29.5%"
-    android:insetRight="29.5%"
-    android:insetTop="31%"
-    android:insetBottom="31%" />
+    android:insetLeft="29.6%"
+    android:insetRight="29.9%"
+    android:insetTop="28.1%"
+    android:insetBottom="33.9%" />
