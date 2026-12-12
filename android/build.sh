@@ -258,12 +258,15 @@ aar)
 	;;
 gradle-verify)
 	# Every task a build runs, so every artifact any of them resolves is
-	# listed. Review the diff before committing it: a hash that changed for
-	# a version that did not is a substituted artifact.
+	# listed, from an empty Gradle home: with a warm cache Gradle leaves out
+	# metadata it already holds (BOMs, parent POMs), which a fresh machine
+	# such as CI then downloads and refuses. Review the diff before
+	# committing it: a hash that changed for a version that did not is a
+	# substituted artifact.
 	aar dev ""
-	rm -f "$here/app/gradle/verification-metadata.xml"
-	run -w /repo/android/app -- gradle --no-daemon -q --write-verification-metadata sha256 \
-		clean assembleDebug assembleRelease testDebugUnitTest
+	# Removed in the container, which wrote it, as root.
+	run -w /repo/android/app -- sh -c 'rm -f gradle/verification-metadata.xml && home=$(mktemp -d) && gradle --no-daemon -q --gradle-user-home "$home" \
+		--write-verification-metadata sha256 clean assembleDebug assembleRelease testDebugUnitTest'
 	echo "android/app/gradle/verification-metadata.xml"
 	;;
 shell)
