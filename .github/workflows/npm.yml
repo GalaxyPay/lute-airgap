@@ -8,6 +8,12 @@ name: npm
 # nothing. The package is versioned apart from the signer: bump
 # js/package.json to release it.
 #
+# Three jobs, so that no job both runs the package's dependencies and can
+# publish: build installs, tests and packs with read-only access and no
+# publishing identity; stage gets the publishing identity (id-token) but
+# runs no code of the package's dependencies, only npm on the packed file
+# with scripts off; tag pushes the tag.
+#
 # Stages with npm trusted publishing: no token is stored. On npmjs.com, the
 # package's settings must name this repository and this workflow file
 # (npm.yml) as a trusted publisher, allowed to stage only. See README,
@@ -23,28 +29,30 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: npm
   cancel-in-progress: false
 
 jobs:
-  stage:
+  build:
     # From main only, also when started by hand: never an unreviewed branch.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: release
     defaults:
       run:
         working-directory: js
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       # A staged version does not show in npm view, and npm refuses to stage
       # a version twice, so the tag marks a version staged (or published by
       # hand and tagged). To stage it again after rejecting it, delete the
@@ -69,21 +77,57 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile
+      # Type-checks, runs the tests against the signer's golden files, and
+      # builds, so nothing is staged unless they pass.
+      - if: steps.v.outputs.new == 'true'
+        name: Test and build
+        run: pnpm run prepublishOnly
+      - if: steps.v.outputs.new == 'true'
+        name: Pack
+        run: |
+          pnpm pack --out package.tgz
+          tar -tzf package.tgz
+      - if: steps.v.outputs.new == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          if-no-files-found: error
+          path: js/package.tgz
+
+  stage:
+    needs: build
+    if: needs.build.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
       # Staged publishing needs npm 11.15.0 or later. A fixed version: this
       # job can publish, so what it runs is chosen, not whatever is latest.
-      - if: steps.v.outputs.new == 'true'
-        run: npm install -g npm@11.21.3
-      # Staging runs prepublishOnly as npm publish does: it type-checks, runs
-      # the tests against the signer's golden files, and builds, so nothing
-      # is staged unless they pass.
-      - if: steps.v.outputs.new == 'true'
-        name: Stage
-        run: npm stage publish --provenance --access public
-      - if: steps.v.outputs.new == 'true'
-        name: Tag
+      - run: npm install -g --ignore-scripts npm@11.21.3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-package
+      # The packed file as built and tested above; no install, no scripts.
+      - name: Stage
+        run: npm stage publish ./package.tgz --provenance --access public --ignore-scripts
+
+  tag:
+    needs: [build, stage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tag
         # Through the environment, not pasted into the script.
         env:
-          VERSION: ${{ steps.v.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           git tag "js-v$VERSION" "$GITHUB_SHA"
           git push origin "js-v$VERSION"

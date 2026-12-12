@@ -30,6 +30,13 @@ official image on a computer you trust.
 The stick was not written completely, or is damaged. Make it again. If it
 held accounts, restore them from their recovery phrases.
 
+**It says more than one stick with a Lute Airgap key partition is
+attached.**
+Another stick made from the Lute Airgap image is plugged in, perhaps an
+old key stick now used for transfers. Lute Airgap cannot tell which is its
+own, so it opens neither. Unplug every stick but the key stick and start
+again. To use an old key stick for transfers, format it first.
+
 ## Reading the screen
 
 **The text is too small or too large.**
@@ -146,6 +153,12 @@ offline.**
 Airplane mode is off, or the phone is connected to a network: Wi-Fi can
 be turned back on while airplane mode is on. Tap **Turn on airplane mode**
 or **Turn off Wi-Fi and mobile data**, change the setting, and come back.
+
+**The keys stay locked because USB or wireless debugging is on.**
+A computer allowed to debug the phone can read the screen and tap for
+you. Turn off **USB debugging** and **Wireless debugging** in
+**Settings** > **System** > **Developer options**, then Developer options
+itself.
 
 **The keys stay locked because of an accessibility service.**
 An accessibility service can read the screen and tap for you, so Lute

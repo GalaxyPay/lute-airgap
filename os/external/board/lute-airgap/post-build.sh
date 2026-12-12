@@ -40,7 +40,7 @@ if [ "${LUTE_AIRGAP_TEST:-0}" != "1" ]; then
 	done
 fi
 echo "lute-airgap post-build: signer trusts release keys: ${KEYS:-none}"
-chmod 0755 "$TARGET_DIR/usr/bin/lute-airgap-session" "$TARGET_DIR/usr/sbin/lute-airgap-init"
+chmod 0755 "$TARGET_DIR/usr/bin/lute-airgap-session"
 mkdir -p "$TARGET_DIR/data" "$TARGET_DIR/root"
 
 # The test image also runs the signer on the first serial port, so QEMU can

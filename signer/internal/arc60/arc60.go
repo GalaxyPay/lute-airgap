@@ -5,7 +5,9 @@
 //
 // It follows what Lute and Pera sign, which is the draft's formula, not its
 // prose: the signature is over sha256(data) || sha256(authenticatorData),
-// 64 bytes, with no prefix. The checks are Lute's (src/classes/LuteData.ts),
+// 64 bytes, with no prefix. Since nothing separates those bytes from what
+// Algorand verifies elsewhere, 64 bytes that start like a logic signature's
+// are refused (keys.CheckData). The checks are Lute's (src/classes/LuteData.ts),
 // in its order, apart from the one that compares the domain with the site
 // that asked: the device cannot see the site, so it shows the domain
 // instead. A few are stricter: the account address must be an address, and
@@ -78,6 +80,10 @@ func (e *Error) Error() string { return e.msg }
 
 func errf(format string, a ...any) error { return &Error{fmt.Sprintf(format, a...)} }
 
+// checkData is keys.CheckData; a test replaces it, since no honest
+// message's hash can be ground to a refused prefix in a test's time.
+var checkData = keys.CheckData
+
 // Caps on each field of the message, in bytes. The whole message is
 // already capped at format.MaxDataBytes.
 const (
@@ -123,7 +129,13 @@ func Check(req *format.DataRequest) (*Message, error) {
 	if *siwa.Type != scheme {
 		return nil, errf("The message names the %q scheme, but the request asks for %q", printable(*siwa.Type), printable(scheme))
 	}
-	return &Message{Request: req, SIWA: *siwa, Scheme: scheme}, nil
+	m := &Message{Request: req, SIWA: *siwa, Scheme: scheme}
+	// Not one of Lute's checks: the bytes signed must not be valid as a
+	// logic signature (keys.CheckData). Keys.SignData checks again.
+	if err := checkData(m.ToSign()); err != nil {
+		return nil, &Error{err.Error()}
+	}
+	return m, nil
 }
 
 // CheckKey checks the message against the key asked to sign it: of type t,

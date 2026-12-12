@@ -104,7 +104,12 @@ internal class FakeBackend : Backend {
     override fun review(request: ByteArray): Review { live(); reviewed += request.decodeToString(); return nextReview }
     override fun discard(reviewId: String) { discarded += reviewId }
     var signed = "signed".toByteArray()
-    override fun sign(reviewId: String, facts: String): ByteArray { live(); return signed }
+    var removeNote = ""
+    override fun removeNote(addr: String) = removeNote
+    var acknowledged = -1
+    override fun sign(reviewId: String, acknowledged: Int, facts: String): ByteArray {
+        live(); this.acknowledged = acknowledged; return signed
+    }
     override fun policy(facts: String) = Policy(true, false, emptyList())
     override fun policyRestrictions() = listOf("no_install_apps")
     override fun checkUpdate(data: ByteArray): UpdateInfo {

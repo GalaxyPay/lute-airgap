@@ -301,14 +301,53 @@ func (k *Key) Sign(tx types.Transaction) ([]byte, error) {
 	return nil, fmt.Errorf("unknown key type %q", k.Type)
 }
 
+// refusedDataPrefixes are the domains Algorand verifies an Ed25519
+// signature under that 64 bytes of hash output could fall into:
+//
+//   - "Program" || program: a delegated logic signature, which carries no
+//     address. Grinding the two hashes so the 64 bytes read "Program" and a
+//     tiny program that always approves (about 2^77 SHA-256, done once)
+//     would turn one sign-in by any account into permission to spend all
+//     of that account's funds.
+//   - "MsigProgram" || address || program and "ProgData" || hash || data:
+//     each fixes 40 bytes or more, far out of reach, but refused all the
+//     same: no honest sign-in ever starts with them.
+//
+// Not refused: "TX", since a transaction that the network accepts does not
+// fit in the 62 bytes left; and "MX", which signs arbitrary bytes for
+// applications and is never checked on chain. Each is two bytes, so
+// refusing it would fail about one honest sign-in in 65,000 for no gain.
+var refusedDataPrefixes = []string{"Program", "MsigProgram", "ProgData"}
+
+// ErrDataPrefix is returned for a sign-in whose bytes to sign start with a
+// prefix Algorand verifies signatures under.
+var ErrDataPrefix = errors.New("This sign-in's bytes happen to read as a smart-contract authorization, so it is refused. Ask the site to try again: a new sign-in will differ.")
+
+// CheckData refuses 64 bytes to sign that start with a prefix in
+// refusedDataPrefixes. ARC-60 signs them with no domain of its own, so
+// this check is what keeps a sign-in signature from being valid anywhere
+// else on Algorand.
+func CheckData(msg [64]byte) error {
+	for _, p := range refusedDataPrefixes {
+		if bytes.HasPrefix(msg[:], []byte(p)) {
+			return ErrDataPrefix
+		}
+	}
+	return nil
+}
+
 // SignData signs an ARC-60 message: the 64 bytes arc60.Message.ToSign
 // makes, sha256(data) || sha256(authenticatorData). It is only ever called
 // from core, with bytes the device built itself; the fixed length is what
-// keeps it from signing a transaction, whose bytes to sign are longer. It
-// returns the bare signature: Ed25519 for algo25 and xhd keys, a compressed
-// Falcon-1024 signature for falcon25, as Lute makes them. The signature is
-// verified before it is returned.
+// keeps it from signing a transaction, whose bytes to sign are longer, and
+// CheckData keeps it from signing anything a logic signature or contract
+// would accept. It returns the bare signature: Ed25519 for algo25 and xhd
+// keys, a compressed Falcon-1024 signature for falcon25, as Lute makes
+// them. The signature is verified before it is returned.
 func (k *Key) SignData(msg [64]byte) ([]byte, error) {
+	if err := CheckData(msg); err != nil {
+		return nil, err
+	}
 	switch k.Type {
 	case Algo25:
 		if k.ed == nil {

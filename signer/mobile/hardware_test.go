@@ -115,13 +115,13 @@ func TestBindingSurvivesPassphraseChange(t *testing.T) {
 	if err := s.Setup(pass, offline); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ChangePassphrase(pass, "another passphrase"); err != nil {
+	if err := s.ChangePassphrase(pass, "another walnut harbor"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keystore.Open(dir, "another passphrase"); !errors.Is(err, keystore.ErrBoundElsewhere) {
+	if _, err := keystore.Open(dir, "another walnut harbor"); !errors.Is(err, keystore.ErrBoundElsewhere) {
 		t.Fatalf("after a change, opened with Argon2id alone: %v", err)
 	}
-	if err := newSigner(dir, hw).Unlock("another passphrase", offline); err != nil {
+	if err := newSigner(dir, hw).Unlock("another walnut harbor", offline); err != nil {
 		t.Fatal(err)
 	}
 }

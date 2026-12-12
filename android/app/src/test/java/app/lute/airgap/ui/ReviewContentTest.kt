@@ -66,10 +66,12 @@ class ReviewContentTest {
     @get:Rule val rule = createComposeRule()
 
     private var signed = 0
+    // The danger count the screen passed with the last signature.
+    private var acknowledged = -1
     private var rejected = 0
 
     private fun show(r: Review) = rule.setContent {
-        AirgapTheme { ReviewContent(r, onSign = { signed++ }, onReject = { rejected++ }) }
+        AirgapTheme { ReviewContent(r, onSign = { signed++; acknowledged = it }, onReject = { rejected++ }) }
     }
 
     /** Scrolls the page to its end, as reading it does. */
@@ -127,6 +129,26 @@ class ReviewContentTest {
         rule.waitForIdle()
         rule.slide(1.2f)
         assertEquals(1, signed)
+        assertEquals(1, acknowledged)
+    }
+
+    @Test fun signingPassesEveryAcknowledgedDanger() {
+        // One danger on the first page, two on the last: the core counts three.
+        val r = review(txns = 2, warnings = listOf(danger, danger.copy(text = "Closes the account."), caution)).let {
+            it.copy(txns = listOf(it.txns[0].copy(warnings = listOf(danger)), it.txns[1]))
+        }
+        show(r)
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("acknowledge"))
+        rule.onNodeWithTag("acknowledge").performClick()
+        rule.waitForIdle()
+        next()
+        rule.onNodeWithTag("page").performScrollToNode(hasTestTag("acknowledge"))
+        rule.onNodeWithTag("acknowledge").performClick()
+        rule.waitForIdle()
+        read()
+        rule.slide(1.2f)
+        assertEquals(1, signed)
+        assertEquals(3, acknowledged)
     }
 
     @Test fun aDangerWarningHoldsBackNext() {
@@ -147,6 +169,7 @@ class ReviewContentTest {
         rule.onNodeWithTag("page").performScrollToNode(hasTestTag("page-end"))
         rule.slide(1.2f)
         assertEquals(1, signed)
+        assertEquals("a caution is not a danger", 0, acknowledged)
     }
 
     @Test fun rawShowsTheTransactionAndKeepsTheWarnings() {

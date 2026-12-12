@@ -151,7 +151,7 @@ fun AppRoot(app: App) {
                 is Screen.Phrase -> ShownPhrase(app, s.account, s.words)
                 Screen.Export -> Export(app)
                 Screen.Scan -> Scan(app)
-                is Screen.Reviewing -> ReviewContent(s.review, onSign = { app.sign(s.review) }, onReject = { app.reject(s.review) })
+                is Screen.Reviewing -> ReviewContent(s.review, onSign = { app.sign(s.review, it) }, onReject = { app.reject(s.review) })
                 is Screen.Signed -> Signed(app, s.bytes, s.count, s.signIn)
                 Screen.Settings -> SettingsScreen(app)
                 Screen.ChangePassphrase -> ChangePassphrase(app)
@@ -907,9 +907,11 @@ private fun ShownPhrase(app: App, account: Account, words: List<String>) =
 
 @Composable
 private fun DeleteAccount(app: App, account: Account) {
+    val note = remember(account.addr) { runCatching { app.backend.removeNote(account.addr) }.getOrDefault("") }
     PassphrasePage(
         app, "Remove \"${account.name}\"?",
-        "This deletes the key from this phone. Without its ${app.backend.phraseWords(account.type)}-word recovery phrase, the account and its funds are gone for good. Type your passphrase to remove it.",
+        "This deletes the key from this phone. Without its ${app.backend.phraseWords(account.type)}-word recovery phrase, the account and its funds are gone for good." +
+            (if (note.isEmpty()) "" else "\n\n$note") + "\n\nType your passphrase to remove it.",
         "Device passphrase", null, onBack = { app.go(Screen.AccountDetail(account)) }, doneLabel = "Remove",
         resetKey = app.rejections,
     ) { app.delete(account, it) }

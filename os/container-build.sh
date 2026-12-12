@@ -23,8 +23,7 @@ fi
 # without Unix permissions, and nothing here should write back into it.
 rsync -a --delete "$SRC/os/external/" "$BUILD/external/"
 chmod 0755 "$BUILD"/external/board/lute-airgap/*.sh \
-	"$BUILD"/external/board/lute-airgap/rootfs-overlay/usr/bin/* \
-	"$BUILD"/external/board/lute-airgap/rootfs-overlay/usr/sbin/*
+	"$BUILD"/external/board/lute-airgap/rootfs-overlay/usr/bin/*
 cp "$SRC/signer/dist/lute-airgap-signer" "$BUILD/lute-airgap-signer"
 
 export BR2_DL_DIR=$BUILD/dl

@@ -245,11 +245,18 @@ func (a *app) setup(dir string) bool {
 		}
 	}
 	ui.Busy("Setting up", "Creating the encrypted key storage...")
-	ks, err := keystore.Create(dir, pass, a.kdf)
+	// The key partition is checked again here, after the welcome pages:
+	// a stick enumerated late is seen before any keystore is written.
+	err := a.platform.CheckKeys()
+	var ks *keystore.Keystore
+	if err == nil {
+		ks, err = keystore.Create(dir, pass, a.kdf)
+	}
 	if err != nil {
 		ui.Final("Key storage could not be created", ui.Para(err.Error(), tui.Red), a.offLabel())
 		return false
 	}
+	ks.SetWriteGuard(a.platform.CheckKeys)
 	a.ks = ks
 	ui.Step("Key storage created", ui.Para("Next, create your first account, or restore one from a recovery phrase you already have.", nil), "")
 	return true
@@ -337,8 +344,13 @@ func (a *app) unlock(dir string) bool {
 			return false
 		}
 		ui.Busy("Unlock", "Checking the passphrase...")
-		ks, err := keystore.Open(dir, pass)
+		err := a.platform.CheckKeys()
+		var ks *keystore.Keystore
 		if err == nil {
+			ks, err = keystore.Open(dir, pass)
+		}
+		if err == nil {
+			ks.SetWriteGuard(a.platform.CheckKeys)
 			a.ks = ks
 			return true
 		}
@@ -497,6 +509,12 @@ func (a *app) chooseAutoLock() {
 		Intro:     ui.Para("How long the device waits without a key press before it locks the keys and asks for the passphrase again.", nil),
 	})
 	if !ok || choice == current.Name {
+		return
+	}
+	// Keeping the keys open for longer takes the passphrase, so a device
+	// posing as a keyboard cannot turn auto-lock off and wait.
+	next := findAutoLock(choice)
+	if (next.After == 0 || next.After > current.After) && current.After != 0 && !a.reauth("Auto-lock") {
 		return
 	}
 	a.settings.AutoLock = choice
@@ -968,14 +986,14 @@ func (a *app) reviewScreens(name string, rv review.File) bool {
 	// and need nothing more.
 	dangers := core.Dangers(rv)
 	cautions := core.Flagged(rv) - dangers
-	network := rv.Network.Name
+	var unknown func(string) string
 	if !rv.Network.Known {
-		network = tui.Yellow(network)
+		unknown = tui.Yellow
 	}
 	fee := review.FormatAmount(rv.FeeToSign, 6) + " " + rv.Network.Unit
-	overview := []string{"Request     " + review.Printable(name, 60)}
+	overview := join(a.labeled("Request", review.Printable(name, 60), nil),
+		a.labeled("Network", rv.Network.Name, unknown))
 	overview = append(overview,
-		"Network     "+network,
 		fmt.Sprintf("To sign     %d of %d %s, with keys on this device", rv.SignCount, n, plural(n, "transaction", "transactions")),
 		"Total fee   "+fee,
 	)
@@ -1096,7 +1114,7 @@ func (a *app) dataScreen(name string, rv review.Data) bool {
 			dangers++
 		}
 	}
-	overview := []string{"Request     " + review.Printable(name, 60), ""}
+	overview := join(a.labeled("Request", review.Printable(name, 60), nil), blank)
 	overview = append(overview, ui.Para(rv.Headline, tui.Bold)...)
 	overview = append(overview, ui.Para("Signing proves to the site that you hold this account's key. It moves no funds and is not a transaction.", tui.Dim)...)
 	if rv.Status != review.Sign {
@@ -1202,6 +1220,26 @@ func (a *app) decide(summary []string, warned bool) bool {
 		return a.decide(summary, warned)
 	}
 	return true
+}
+
+// labeled lays out a field of the review overview: its label in a
+// 12-column gutter, and its value wrapped beside it, so that a value from
+// the request, however long or wide, stays on the screen.
+func (a *app) labeled(label, value string, paint func(string) string) []string {
+	const gutter = "            "
+	lines := tui.Wrap(value, a.ui.Cols(), gutter)
+	for i, l := range lines {
+		l = strings.TrimPrefix(l, gutter)
+		if paint != nil {
+			l = paint(l)
+		}
+		head := gutter
+		if i == 0 {
+			head = label + gutter[len(label):]
+		}
+		lines[i] = head + l
+	}
+	return lines
 }
 
 // warningLines shows warnings by severity: dangers in red, cautions in
@@ -1388,7 +1426,7 @@ func (a *app) accountFlow(addr string) error {
 		}
 		switch action {
 		case "rename":
-			if name, ok := a.askName(k.Name); ok {
+			if name, ok := a.askName(k.Name, addr); ok {
 				if err := a.ks.Rename(addr, name); err != nil {
 					return err
 				}
@@ -1412,10 +1450,18 @@ func (a *app) accountFlow(addr string) error {
 				return err
 			}
 		case "remove":
+			others, err := a.ks.SamePhrase(addr)
+			if err != nil {
+				return err
+			}
+			intro := join(a.accountLines(k), blank,
+				ui.Para("This erases the key from the stick. The account and its funds stay on the blockchain, but you will only be able to sign for it again by restoring it from its "+fmt.Sprint(k.Type.Words())+"-word recovery phrase. If you do not have that phrase on paper, STOP.", tui.Red))
+			if len(others) > 0 {
+				intro = join(intro, blank, ui.Para(core.SamePhraseNote(others, "stick"), tui.Yellow))
+			}
 			_, ok := ui.Input("Remove account", tui.InputOpts{
-				Label: "Type REMOVE to confirm, or press Esc",
-				Intro: join(a.accountLines(k), blank,
-					ui.Para("This erases the key from the stick. The account and its funds stay on the blockchain, but you will only be able to sign for it again by restoring it from its "+fmt.Sprint(k.Type.Words())+"-word recovery phrase. If you do not have that phrase on paper, STOP.", tui.Red)),
+				Label:     "Type REMOVE to confirm, or press Esc",
+				Intro:     intro,
 				MaxLength: 8,
 				Validate: func(v string) string {
 					if strings.ToUpper(strings.TrimSpace(v)) == "REMOVE" {
@@ -1424,7 +1470,9 @@ func (a *app) accountFlow(addr string) error {
 					return "Type the word REMOVE, or press Esc"
 				},
 			})
-			if ok {
+			// A device posing as a keyboard could type REMOVE; it cannot
+			// type the passphrase.
+			if ok && a.reauth("Remove account") {
 				return a.ks.Remove(addr)
 			}
 		}
@@ -1446,7 +1494,10 @@ func (a *app) reauth(title string) bool {
 	return false
 }
 
-func (a *app) askName(initial string) (string, bool) {
+// askName asks for an account's name. except is the account being renamed,
+// "" for a new one: no two accounts may share a name, so that one planted
+// beside another cannot pass for it in a review.
+func (a *app) askName(initial, except string) (string, bool) {
 	name, ok := a.ui.Input("Account name", tui.InputOpts{
 		Label:     "Name",
 		Initial:   initial,
@@ -1456,14 +1507,23 @@ func (a *app) askName(initial string) (string, bool) {
 			if strings.TrimSpace(v) == "" {
 				return "Give the account a name"
 			}
+			if a.ks.NameInUse(v, except) {
+				return "Another account has that name"
+			}
 			return ""
 		},
 	})
 	return strings.TrimSpace(name), ok
 }
 
+// defaultName is the first "Account N" not in use, counting from the
+// number of accounts.
 func (a *app) defaultName() string {
-	return fmt.Sprintf("Account %d", len(a.ks.List())+1)
+	for n := len(a.ks.List()) + 1; ; n++ {
+		if name := fmt.Sprintf("Account %d", n); !a.ks.NameInUse(name, "") {
+			return name
+		}
+	}
 }
 
 func (a *app) askType(title string, restoring bool) (keys.Type, bool) {
@@ -1605,7 +1665,7 @@ func (a *app) createKey(t keys.Type) (done bool, err error) {
 			break
 		}
 	}
-	name, ok := a.askName(a.defaultName())
+	name, ok := a.askName(a.defaultName(), "")
 	if !ok || name == "" {
 		name = a.defaultName()
 	}
@@ -1687,12 +1747,30 @@ func (a *app) restoreFlow() error {
 			return nil
 		}
 	}
+	// The words could have been typed by a device posing as a keyboard,
+	// from a phrase the attacker knows: an account it could then sign for,
+	// labeled as this device's own in every review. Only the owner knows
+	// the passphrase.
+	if !a.reauthRetry("Restore an account") {
+		return nil
+	}
 	return a.saveAccount(t, seed, p)
+}
+
+// reauthRetry is reauth, offering another try after a wrong passphrase. It
+// is false when the user gives up.
+func (a *app) reauthRetry(title string) bool {
+	for !a.reauth(title) {
+		if !a.ui.Confirm(title, a.ui.Para("Try the passphrase again? Nothing is saved without it.", nil), "Try again", "Cancel") {
+			return false
+		}
+	}
+	return true
 }
 
 // saveAccount names the account at p of seed and saves it.
 func (a *app) saveAccount(t keys.Type, seed []byte, p keys.Path) error {
-	name, ok := a.askName(a.defaultName())
+	name, ok := a.askName(a.defaultName(), "")
 	if !ok || name == "" {
 		name = a.defaultName()
 	}

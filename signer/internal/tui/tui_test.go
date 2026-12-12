@@ -49,6 +49,29 @@ func TestWrapAndAddressLines(t *testing.T) {
 	}
 }
 
+func TestCellsAndWideWrap(t *testing.T) {
+	for s, want := range map[string]int{
+		"abc": 3, "署名": 4, "ＡＢ": 4, "e\u0301": 1, "a\u200bb": 2, "한국": 4, "": 0,
+	} {
+		if got := Cells(s); got != want {
+			t.Errorf("Cells(%q) = %d, want %d", s, got, want)
+		}
+	}
+	text := "Ｓｉｇｎ ｉｎ " + strings.Repeat("署名", 50) + " ok " + strings.Repeat("x", 45)
+	for _, cols := range []int{10, 30, 31, 76} {
+		lines := Wrap(text, cols, "  ")
+		for _, line := range lines {
+			if Cells(line) > cols {
+				t.Fatalf("cols %d: line of %d cells: %q", cols, Cells(line), line)
+			}
+		}
+		joined := strings.ReplaceAll(strings.Join(lines, ""), " ", "")
+		if joined != strings.ReplaceAll(text, " ", "") {
+			t.Fatalf("cols %d: text changed by wrapping", cols)
+		}
+	}
+}
+
 func TestWordlistIsTheOneTheSDKUses(t *testing.T) {
 	if len(wordlist.English) != 2048 {
 		t.Fatalf("%d words", len(wordlist.English))

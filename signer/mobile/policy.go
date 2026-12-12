@@ -25,7 +25,8 @@ type FactsJSON struct {
 	// AccessibilityServices are the enabled services not part of Android
 	// itself. Any of them could read the screen and tap Sign.
 	AccessibilityServices []string `json:"accessibilityServices"`
-	// DebuggingEnabled is USB or wireless debugging.
+	// DebuggingEnabled is USB or wireless debugging. It keeps keys locked,
+	// except in the dev build.
 	DebuggingEnabled bool `json:"debuggingEnabled"`
 	// DeviceOwner is true when this app is the device owner (tier 2).
 	DeviceOwner bool `json:"deviceOwner"`
@@ -126,8 +127,16 @@ func evaluate(f FactsJSON) PolicyJSON {
 	if f.NFCOn {
 		add("warn", "NFC is on. Turn it off.")
 	}
+	// A computer the phone has allowed to debug it can do all an
+	// accessibility service can, and more: read the screen, record the
+	// touches that type the passphrase, tap, and carry what it gets out over
+	// the cable, without any network. The dev build is debugged on purpose.
 	if f.DebuggingEnabled {
-		add("warn", "USB debugging is on. Turn it off in Developer options.")
+		if dev {
+			add("warn", "USB debugging is on. Fine for the dev build; never with real keys.")
+		} else {
+			add("block", "USB or wireless debugging is on: a connected computer could read the screen and tap for you, so keys stay locked. Turn it off in Settings > System > Developer options.")
+		}
 	}
 
 	if f.DeviceOwner {

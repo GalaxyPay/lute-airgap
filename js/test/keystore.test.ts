@@ -72,7 +72,7 @@ function device() {
   const seen: SigningRequest[] = [];
   const present = vi.fn(async (req: SigningRequest) => {
     seen.push(req);
-    req.submit(await deviceSigns(req.bytes));
+    await req.submit(await deviceSigns(req.bytes));
   });
   return { present, seen };
 }

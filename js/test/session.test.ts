@@ -29,7 +29,7 @@ describe("a signing request", () => {
     expect(req.signedFileName).toBe(`lute-${req.id}.signed.json`);
     expect(req.lastValid).toBe(1000n);
 
-    req.submit(await deviceSigns(req.text));
+    await req.submit(await deviceSigns(req.text));
     const blobs = await req.result;
     expect(req.settled).toBe(true);
     expect(blobs[1]).toBeNull();
@@ -46,17 +46,17 @@ describe("a signing request", () => {
   it("stays open when the wrong file is submitted", async () => {
     const a = createSigningRequest([pay(edAddr, 1)], [edAddr]);
     const b = createSigningRequest([pay(edAddr, 1)], [edAddr]);
-    expect(() => a.submit(a.text)).toThrow(/not been signed/);
+    await expect(a.submit(a.text)).rejects.toThrow(/not been signed/);
     const answerToB = await deviceSigns(b.text);
-    expect(() => a.submit(answerToB)).toThrow(FormatError);
-    expect(() => a.submit(answerToB)).toThrow(
+    await expect(a.submit(answerToB)).rejects.toThrow(FormatError);
+    await expect(a.submit(answerToB)).rejects.toThrow(
       expect.objectContaining({ code: "wrong-request" })
     );
     expect(a.settled).toBe(false);
     const answer = await deviceSigns(a.text);
-    a.submit(answer);
+    await a.submit(answer);
     await expect(a.result).resolves.toHaveLength(1);
-    expect(() => a.submit(answer)).toThrow(
+    await expect(a.submit(answer)).rejects.toThrow(
       expect.objectContaining({ code: "closed" })
     );
   });

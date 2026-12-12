@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -168,5 +169,44 @@ func TestWriteSystemReplacesTheFileAndLeavesNothingBehind(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(final))
 	if len(entries) != 1 {
 		t.Fatalf("left behind: %v", entries)
+	}
+}
+
+// The search for the key partition waits for disks to settle, so a second
+// stick that appears soon after the first is seen; it stops at once when
+// there are two, and gives up in the end when there is none.
+func TestWaitForKeys(t *testing.T) {
+	type moment struct {
+		at    time.Duration
+		found []string
+	}
+	run := func(script []moment) ([]string, time.Duration) {
+		var clock time.Duration
+		scan := func() []string {
+			var found []string
+			for _, m := range script {
+				if clock >= m.at {
+					found = m.found
+				}
+			}
+			return found
+		}
+		base := time.Unix(0, 0)
+		got := waitForKeys(scan, func() time.Time { return base.Add(clock) }, func(d time.Duration) { clock += d })
+		return got, clock
+	}
+	got, took := run([]moment{{0, nil}, {time.Second, []string{"sda2"}}})
+	if strings.Join(got, " ") != "sda2" || took < time.Second+keysSettle || took > time.Second+keysSettle+keysPoll {
+		t.Fatalf("one stick: %v after %v", got, took)
+	}
+	// The transfer stick's partition shows first; this stick's comes 1.5 s
+	// later, before the first has settled: both are seen.
+	got, _ = run([]moment{{0, []string{"sdb1"}}, {1500 * time.Millisecond, []string{"sda2", "sdb1"}}})
+	if len(got) != 2 {
+		t.Fatalf("a second stick was missed: %v", got)
+	}
+	got, took = run([]moment{{0, nil}})
+	if got != nil || took < keysWait || took > keysWait+keysPoll {
+		t.Fatalf("none: %v after %v", got, took)
 	}
 }

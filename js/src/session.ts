@@ -9,6 +9,8 @@ import {
   DATA_FORMAT,
   type DataFields,
   type DataFile,
+  dataBytesToSign,
+  type FalconVerifier,
   fileFormat,
   FormatError,
   matchSignedData,
@@ -21,6 +23,7 @@ import {
   type AssetHint,
   type FileContents,
   type TxnsFile,
+  truncateBytes,
   unsignedFileName,
   verifyDataSignature,
 } from "./format.ts";
@@ -46,6 +49,12 @@ export interface RequestOptions {
   created?: string | false;
   /** What the wallet knows about the assets moved, keyed by asset id. */
   assets?: Record<string, AssetHint>;
+  /**
+   * Verifies Falcon signatures before the request completes; see
+   * SignatureCheck. Without it, a Falcon signature is only checked to be
+   * by the signer's key.
+   */
+  verifyFalcon?: FalconVerifier;
 }
 
 /**
@@ -88,6 +97,7 @@ export class SigningRequest implements CarriedRequest {
   private resolve!: (blobs: (Uint8Array | null)[]) => void;
   private reject!: (err: Error) => void;
   private done = false;
+  private readonly verifyFalcon?: FalconVerifier;
 
   constructor(
     readonly group: readonly Transaction[],
@@ -116,6 +126,7 @@ export class SigningRequest implements CarriedRequest {
     });
     this.text = serialize(this.file);
     this.lastValid = lastValidOf(group);
+    this.verifyFalcon = options.verifyFalcon;
     this.result = new Promise((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
@@ -151,13 +162,20 @@ export class SigningRequest implements CarriedRequest {
 
   /**
    * Checks a file from the device against this request and, if it answers
-   * it, completes the request with its signatures. Throws FormatError,
-   * leaving the request open, if it does not: the user can try another.
+   * it, completes the request with its signatures, each verified. Rejects
+   * with FormatError, leaving the request open, if it does not: the user
+   * can try another.
    */
-  submit(contents: FileContents): (Uint8Array | null)[] {
+  async submit(contents: FileContents): Promise<(Uint8Array | null)[]> {
     if (this.done)
       throw new FormatError("This request is already closed", "closed");
-    const blobs = matchSignedToRequest(this.file, parseTxnsFile(contents));
+    const blobs = await matchSignedToRequest(
+      this.file,
+      parseTxnsFile(contents),
+      { verifyFalcon: this.verifyFalcon }
+    );
+    if (this.done)
+      throw new FormatError("This request is already closed", "closed");
     this.done = true;
     this.resolve(blobs);
     return blobs;
@@ -189,11 +207,33 @@ export interface CarriedRequest {
 }
 
 /**
+ * Verifies a sign-in signature that is not ed25519 (a Falcon account's)
+ * over the 64 bytes the device signs. The wallet knows the account's public
+ * key; this package does not.
+ */
+export type DataVerifier = (
+  message: Uint8Array,
+  signature: Uint8Array
+) => boolean | Promise<boolean>;
+
+export interface DataRequestOptions extends Omit<
+  RequestOptions,
+  "assets" | "verifyFalcon"
+> {
+  /**
+   * Checks a Falcon signature before the request completes, so a bad one
+   * leaves it open for another try, as a bad ed25519 one does.
+   */
+  verify?: DataVerifier;
+}
+
+/**
  * A sign-in (ARC-60, AUTH scope) out for signing. The device signs
  * sha256(data) || sha256(authenticatorData) with the signer's key, after
  * showing the message. submit() resolves with the signature once it is
- * checked: every field must come back as it was sent, and an ed25519
- * signature must verify. `result` then resolves with the same signature.
+ * checked: every field must come back as it was sent, and the signature
+ * must verify (ed25519 here; Falcon with the options' verify). `result`
+ * then resolves with the same signature.
  */
 export class DataSigningRequest implements CarriedRequest {
   readonly file: DataFile;
@@ -203,11 +243,10 @@ export class DataSigningRequest implements CarriedRequest {
   private resolve!: (sig: Uint8Array) => void;
   private reject!: (err: Error) => void;
   private done = false;
+  private readonly verify?: DataVerifier;
 
-  constructor(
-    fields: DataFields,
-    options: Omit<RequestOptions, "assets"> = {}
-  ) {
+  constructor(fields: DataFields, options: DataRequestOptions = {}) {
+    this.verify = options.verify;
     const created =
       options.created === false
         ? undefined
@@ -258,7 +297,10 @@ export class DataSigningRequest implements CarriedRequest {
         "wrong-format"
       );
     const sig = matchSignedData(this.file, parseDataFile(contents));
-    if ((await verifyDataSignature(this.file, sig)) === false)
+    let ok = await verifyDataSignature(this.file, sig);
+    if (ok === undefined && this.verify)
+      ok = await this.verify(await dataBytesToSign(this.file), sig);
+    if (ok === false)
       throw new FormatError(
         "The signature on this sign-in does not verify. Sign it on the device again.",
         "bad-signature"
@@ -285,7 +327,7 @@ export class DataSigningRequest implements CarriedRequest {
  */
 export function createDataRequest(
   fields: DataFields,
-  options?: Omit<RequestOptions, "assets">
+  options?: DataRequestOptions
 ) {
   return new DataSigningRequest(fields, options);
 }
@@ -361,8 +403,13 @@ export async function assetHints(
     if (!hint) continue;
     hints[id.toString()] = {
       decimals: hint.decimals,
-      ...(hint.name !== undefined ? { name: hint.name.slice(0, 64) } : {}),
-      ...(hint.unit !== undefined ? { unit: hint.unit.slice(0, 16) } : {}),
+      // The device's limits are in UTF-8 bytes.
+      ...(hint.name !== undefined
+        ? { name: truncateBytes(hint.name, 64) }
+        : {}),
+      ...(hint.unit !== undefined
+        ? { unit: truncateBytes(hint.unit, 16) }
+        : {}),
     };
   }
   return Object.keys(hints).length ? hints : undefined;

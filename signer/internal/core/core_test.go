@@ -6,8 +6,6 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,13 +220,11 @@ func TestSignXHDAndRefuseAMovedPath(t *testing.T) {
 		t.Fatal("signature does not verify")
 	}
 
-	file := filepath.Join(dir, keystore.File)
-	b, _ := os.ReadFile(file)
-	moved := bytes.Replace(b, []byte(`"account": 2`), []byte(`"account": 4`), 1)
-	if bytes.Equal(moved, b) {
-		t.Fatal("no path in the keystore file")
+	// The vault cannot be changed without the master key; someone who has
+	// it, or a bug, still cannot make a record sign for another account.
+	if err := keystore.MovePathForTest(ks, meta.Addr, keys.Path{Account: 4, Index: 3}); err != nil {
+		t.Fatal(err)
 	}
-	os.WriteFile(file, moved, 0o600)
 	again, err := keystore.Open(dir, "correct horse")
 	if err != nil {
 		t.Fatal(err)

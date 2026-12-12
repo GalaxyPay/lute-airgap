@@ -64,8 +64,9 @@ func IsNoReview(err error) bool { return errors.Is(err, errNoReview) }
 // locking would throw the unsaved key away.
 const phraseIdle = 15 * time.Minute
 
-// maxReviews caps the reviews kept open at once.
-const maxReviews = 4
+// maxKDFKiB is the most Argon2id memory the app may ask for, 2 GiB: more
+// would not run on the phones the app is for.
+const maxKDFKiB = 2 * 1024 * 1024
 
 // Signer is one device's keys. Its methods are safe to call from any
 // thread.
@@ -99,17 +100,21 @@ type pendingReview struct {
 	rv   review.File
 	msg  *arc60.Message
 	data review.Data
+	// dangers is how many danger warnings the review raised: Sign needs
+	// the app to say that many were acknowledged.
+	dangers int
 }
 
 // NewSigner opens the signer whose keystore lives in dataDir, the app's
 // private storage. kdfMiB sets the Argon2id memory for a keystore created or
-// re-encrypted here; 0 keeps the stick's default. Give it a HardwareKey
+// re-encrypted here, in MiB: more than the stick's default if the app asks,
+// never less, and 0 keeps the default. Give it a HardwareKey
 // (SetHardwareKey) before Setup or Unlock.
 func NewSigner(dataDir string, kdfMiB int) *Signer {
 	kdf := keystore.DefaultKDF
 	kdf.HW = keystore.HWAndroid
-	if kdfMiB > 0 {
-		kdf.M = uint32(kdfMiB) * 1024
+	if m := uint64(kdfMiB) * 1024; kdfMiB > 0 && m > uint64(kdf.M) && m <= maxKDFKiB {
+		kdf.M = uint32(m)
 	}
 	return &Signer{
 		dir: dataDir, kdf: kdf, keys: release.Keys(), now: time.Now,
@@ -436,6 +441,22 @@ func (s *Signer) Rename(addr, name string) error {
 	return s.ks.Rename(addr, strings.TrimSpace(name))
 }
 
+// RemoveNote is what the remove screen of account addr adds to its warning,
+// or "": for an HD account, that its recovery phrase stays on the phone in
+// the other accounts made from it.
+func (s *Signer) RemoveNote(addr string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	others, err := s.ks.SamePhrase(addr)
+	if err != nil {
+		return "", err
+	}
+	return core.SamePhraseNote(others, "phone"), nil
+}
+
 // Delete removes an account's key from this device. The passphrase must be
 // typed again: without the recovery phrase, this cannot be undone.
 func (s *Signer) Delete(addr, passphrase string) error {
@@ -684,11 +705,18 @@ func (s *Signer) DiscardNewKey() {
 	}
 }
 
+// name is the name to save an account under: the one given, or the first
+// "Account N" no other account has. A name already in use is refused when
+// the account is saved (keystore.ErrNameTaken).
 func (s *Signer) name(name string) string {
 	if name = strings.TrimSpace(name); name != "" {
 		return name
 	}
-	return fmt.Sprintf("Account %d", len(s.ks.List())+1)
+	for n := len(s.ks.List()) + 1; ; n++ {
+		if name := fmt.Sprintf("Account %d", n); !s.ks.NameInUse(name, "") {
+			return name
+		}
+	}
 }
 
 // RestorePreview returns the address the words give for keyType, so the
@@ -927,7 +955,7 @@ func (s *Signer) Review(request []byte) (string, error) {
 		own[k.Addr] = k.Name
 	}
 	rv := review.Review(req, review.Context{Own: own})
-	id := s.keep(&pendingReview{req: req, rv: rv})
+	id := s.keep(&pendingReview{req: req, rv: rv, dangers: core.Dangers(rv)})
 	return marshal(reviewJSON(id, rv))
 }
 
@@ -945,20 +973,16 @@ func (s *Signer) reviewData(request []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	id := s.keep(&pendingReview{msg: m, data: rv})
+	id := s.keep(&pendingReview{msg: m, data: rv, dangers: dataDangers(rv)})
 	return marshal(dataReviewJSON(id, rv))
 }
 
-// keep holds a review open for Sign, dropping one if too many are open.
+// keep holds a review open for Sign. The app shows one review at a time,
+// so a new one closes any other: only what is on screen can be signed.
 // s.mu is held.
 func (s *Signer) keep(p *pendingReview) string {
 	id := newID()
-	if len(s.reviews) >= maxReviews {
-		for k := range s.reviews {
-			delete(s.reviews, k)
-			break
-		}
-	}
+	clear(s.reviews)
 	s.reviews[id] = p
 	return id
 }
@@ -970,10 +994,17 @@ func (s *Signer) Discard(reviewID string) {
 	delete(s.reviews, reviewID)
 }
 
+// errUnacknowledged is Sign's error when the app's count of acknowledged
+// danger warnings is not the review's.
+var errUnacknowledged = errors.New("Every red warning must be acknowledged before signing. Review the request again.")
+
 // Sign signs the request reviewed as reviewID, exactly as it was reviewed,
-// and returns the signed file for Lute. facts are the airgap facts now.
-// Each review can be signed once.
-func (s *Signer) Sign(reviewID, facts string) ([]byte, error) {
+// and returns the signed file for Lute. acknowledged is the number of
+// danger warnings the user acknowledged on screen: it must be the number
+// the review raised (ReviewJSON's dangers), or nothing is signed and the
+// review is closed. facts are the airgap facts now. Each review can be
+// signed once.
+func (s *Signer) Sign(reviewID string, acknowledged int, facts string) ([]byte, error) {
 	if err := s.CheckAirgap(facts); err != nil {
 		return nil, err
 	}
@@ -987,6 +1018,9 @@ func (s *Signer) Sign(reviewID, facts string) ([]byte, error) {
 		return nil, errNoReview
 	}
 	delete(s.reviews, reviewID)
+	if acknowledged != p.dangers {
+		return nil, errUnacknowledged
+	}
 	if p.msg != nil {
 		sig, err := core.SignData(s.ks, p.msg, p.data)
 		if err != nil {

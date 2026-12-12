@@ -299,3 +299,46 @@ func TestXHDSigning(t *testing.T) {
 		t.Fatal("disposed key still signs")
 	}
 }
+
+func TestCheckDataPrefixes(t *testing.T) {
+	msg := func(prefix string) [64]byte {
+		var m [64]byte
+		for i := range m {
+			m[i] = byte(0xA0 + i)
+		}
+		copy(m[:], prefix)
+		return m
+	}
+	for _, p := range []string{"Program", "MsigProgram", "ProgData", "Program\x0a\x80\x35"} {
+		if err := CheckData(msg(p)); err != ErrDataPrefix {
+			t.Errorf("%q: got %v, want ErrDataPrefix", p, err)
+		}
+	}
+	// "TX" cannot be a transaction in 64 bytes, and "MX" is not checked on
+	// chain: neither is refused. Nor is a near miss.
+	for _, p := range []string{"", "TX", "MX", "Progra", "program", "PQProgram"} {
+		if err := CheckData(msg(p)); err != nil {
+			t.Errorf("%q: refused: %v", p, err)
+		}
+	}
+}
+
+func TestSignDataRefusesLogicSigPrefix(t *testing.T) {
+	var m [64]byte
+	copy(m[:], "Program")
+	for _, kt := range []Type{Algo25, XHD, Falcon25} {
+		key, err := Derive(kt, vectorSeed(), Path{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sig, err := key.SignData(m); err != ErrDataPrefix || sig != nil {
+			t.Errorf("%s: got %x, %v; want ErrDataPrefix", kt, sig, err)
+		}
+		m2 := m
+		m2[0] = 'Q'
+		if _, err := key.SignData(m2); err != nil {
+			t.Errorf("%s: an ordinary message: %v", kt, err)
+		}
+		key.Dispose()
+	}
+}

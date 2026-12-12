@@ -127,27 +127,52 @@ export interface QrScan {
   stop(): void;
 }
 
-/** Why the camera could not start, in words for the user. */
+/**
+ * Why the camera could not start, as a kind a wallet can word its own help
+ * for (an extension, for one, must send the user to a tab to allow it):
+ * - `denied`: the user or the browser refused camera access;
+ * - `not-found`: no camera, or none that fits;
+ * - `in-use`: another app holds the camera;
+ * - `other`: anything else.
+ */
+export type CameraFailure = "denied" | "not-found" | "in-use" | "other";
+
+/** What kind of failure a getUserMedia error is. */
+export function cameraFailure(err: unknown): CameraFailure {
+  switch ((err as { name?: string })?.name) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return "denied";
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "not-found";
+    case "NotReadableError":
+      return "in-use";
+  }
+  return "other";
+}
+
+/** Why the camera could not start: `message` in words for the user, `reason` for the wallet. */
 export class CameraError extends Error {
+  readonly reason: CameraFailure;
   constructor(
     message: string,
     readonly cause: unknown
   ) {
     super(message);
     this.name = "CameraError";
+    this.reason = cameraFailure(cause);
   }
 }
 
 /** Turns a getUserMedia failure into words for the user. */
 export function cameraErrorMessage(err: unknown): string {
-  switch ((err as { name?: string })?.name) {
-    case "NotAllowedError":
-    case "SecurityError":
+  switch (cameraFailure(err)) {
+    case "denied":
       return "Camera access was refused. Allow it in the browser's settings for this site, or use the USB stick instead.";
-    case "NotFoundError":
-    case "OverconstrainedError":
+    case "not-found":
       return "No camera was found. Use the USB stick instead.";
-    case "NotReadableError":
+    case "in-use":
       return "The camera is in use by another app. Close it and try again.";
   }
   return `The camera could not be started: ${(err as Error)?.message ?? err}`;

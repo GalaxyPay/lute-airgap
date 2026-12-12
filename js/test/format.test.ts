@@ -11,6 +11,8 @@ import { verifyCompressed } from "falcon-1024";
 import { describe, expect, it } from "vitest";
 import {
   buildAccountsFile,
+  buildTxnsFile,
+  byteLength,
   FormatError,
   MAX_FILE_BYTES,
   matchSignedToRequest,
@@ -18,6 +20,7 @@ import {
   parseTxnsFile,
   serialize,
   serializeBytes,
+  truncateBytes,
 } from "../src/format.ts";
 import { ED25519, FALCON, signerFile, XHD } from "./helpers.ts";
 
@@ -27,8 +30,8 @@ describe("files written by the Go signer", () => {
   const request = parseTxnsFile(fixture("request.unsigned.json"));
   const signed = parseTxnsFile(fixture("request.signed.json"));
 
-  it("answer the request that was made", () => {
-    const blobs = matchSignedToRequest(request.file, signed);
+  it("answer the request that was made", async () => {
+    const blobs = await matchSignedToRequest(request.file, signed);
     expect(blobs.map((b) => !!b)).toEqual([true, true, true, false]);
   });
 
@@ -98,22 +101,79 @@ describe("checks", () => {
   const request = parseTxnsFile(fixture("request.unsigned.json"));
   const signed = parseTxnsFile(fixture("request.signed.json"));
 
-  it("refuse a signed file for another request", () => {
+  /** The signed file with item i's signed blob changed by edit. */
+  const withBlob = (i: number, edit: (blob: Uint8Array) => Uint8Array) =>
+    parseTxnsFile(
+      serialize({
+        ...signed.file,
+        txns: signed.file.txns.map((t, j) =>
+          j === i
+            ? {
+                ...t,
+                stxn: Buffer.from(edit(signed.items[i]!.signed!.blob)).toString(
+                  "base64"
+                ),
+              }
+            : t
+        ),
+      })
+    );
+
+  it("verify an Ed25519 signature", async () => {
+    // Flip a bit of the signature itself: same encoding, wrong signature.
+    const sig = decodeSignedTransaction(signed.items[1]!.signed!.blob).sig!;
+    const bad = withBlob(1, (blob) => {
+      const out = blob.slice();
+      const at = Buffer.from(out).indexOf(Buffer.from(sig));
+      out[at + 10]! ^= 1;
+      return out;
+    });
+    await expect(matchSignedToRequest(request.file, bad)).rejects.toThrow(
+      expect.objectContaining({ code: "bad-signature" })
+    );
+  });
+
+  it("verify Falcon signatures with the wallet's verifier", async () => {
+    const verifyFalcon = (m: Uint8Array, sig: Uint8Array, pk: Uint8Array) =>
+      verifyCompressed(pk, sig, m);
+    await expect(
+      matchSignedToRequest(request.file, signed, { verifyFalcon })
+    ).resolves.toHaveLength(4);
+    await expect(
+      matchSignedToRequest(request.file, signed, { verifyFalcon: () => false })
+    ).rejects.toThrow(expect.objectContaining({ code: "bad-signature" }));
+  });
+
+  it("refuse a signature by another key than the one asked for", async () => {
+    // The request asks the ed25519 account to sign item 0, which the device
+    // signed with the Falcon key.
+    const asked = {
+      ...request.file,
+      txns: request.file.txns.map((t, i) =>
+        i === 0 ? { ...t, signer: ED25519 } : t
+      ),
+    };
+    await expect(matchSignedToRequest(asked, signed)).rejects.toThrow(
+      FormatError
+    );
+  });
+
+  it("refuse a signed file for another request", async () => {
     const other = parseTxnsFile(
       serialize({ ...signed.file, id: "someotherid" })
     );
-    expect(() => matchSignedToRequest(request.file, other)).toThrow(
+    await expect(matchSignedToRequest(request.file, other)).rejects.toThrow(
       /different request/
     );
   });
 
-  it("refuse a request that has not been signed", () => {
-    expect(() => matchSignedToRequest(request.file, request)).toThrow(
+  it("refuse a request that has not been signed", async () => {
+    await expect(matchSignedToRequest(request.file, request)).rejects.toThrow(
       /not been signed/
     );
   });
 
-  it("refuse a signature over a different transaction", () => {
+  it("refuse a signature over a different transaction", async () => {
     // The device signed item 0 and the file claims it for item 1.
     const swapped = parseTxnsFile(
       serialize({
@@ -123,12 +183,12 @@ describe("checks", () => {
         ),
       })
     );
-    expect(() => matchSignedToRequest(request.file, swapped)).toThrow(
+    await expect(matchSignedToRequest(request.file, swapped)).rejects.toThrow(
       /not the transaction that was requested/
     );
   });
 
-  it("compare with the request held, not the file's own transactions", () => {
+  it("compare with the request held, not the file's own transactions", async () => {
     // A stick that rewrites both the transaction and its signature.
     const forged = parseTxnsFile(
       serialize({
@@ -138,12 +198,12 @@ describe("checks", () => {
         ),
       })
     );
-    expect(() => matchSignedToRequest(request.file, forged)).toThrow(
+    await expect(matchSignedToRequest(request.file, forged)).rejects.toThrow(
       FormatError
     );
   });
 
-  it("refuse a signed transaction that is not canonically encoded", () => {
+  it("refuse a signed transaction that is not canonically encoded", async () => {
     // The same map, its header written as map16 instead of fixmap: it
     // decodes to the same transaction, but the bytes sent would differ
     // from the ones checked.
@@ -158,9 +218,51 @@ describe("checks", () => {
         ),
       })
     );
-    expect(() => matchSignedToRequest(request.file, recoded)).toThrow(
+    await expect(matchSignedToRequest(request.file, recoded)).rejects.toThrow(
       /standard encoding/
     );
+  });
+
+  it("refuse an accounts file with an address twice or a hidden character", () => {
+    const { accounts } = parseAccountsFile(fixture("accounts.json"));
+    expect(() =>
+      parseAccountsFile(
+        serialize(buildAccountsFile([accounts[0]!, accounts[0]!]))
+      )
+    ).toThrow(/listed twice/);
+    for (const name of ["Sav\u202eings", "Sav\u200bings", "Sav\nings"])
+      expect(() =>
+        parseAccountsFile(
+          serialize(buildAccountsFile([{ ...accounts[1]!, name }]))
+        )
+      ).toThrow(/invisible/);
+    expect(
+      parseAccountsFile(
+        serialize(
+          buildAccountsFile([{ ...accounts[1]!, name: "Épargne 貯金" }])
+        )
+      ).accounts[0]!.name
+    ).toBe("Épargne 貯金");
+  });
+
+  it("count lengths in UTF-8 bytes, as the device does", () => {
+    expect(byteLength("é署")).toBe(5);
+    expect(truncateBytes("ab署名", 6)).toBe("ab署");
+    expect(truncateBytes("ab署名", 4)).toBe("ab");
+    const items = request.items.map(({ txn, signer }) => ({ txn, signer }));
+    const build = (extra: Parameters<typeof buildTxnsFile>[2]) =>
+      buildTxnsFile(request.file.id, items, extra);
+    expect(build({ origin: "é".repeat(64) }).origin).toBe("é".repeat(64));
+    expect(() => build({ origin: "é".repeat(65) })).toThrow(/origin/);
+    expect(() =>
+      build({ assets: { "31566704": { decimals: 6, name: "署".repeat(22) } } })
+    ).toThrow(/asset name/);
+    expect(() => build({ assets: { "31566704": { decimals: 20 } } })).toThrow(
+      /decimals/
+    );
+    expect(() =>
+      buildTxnsFile(request.file.id, [{ ...items[0]!, signer: "NOTANADDRESS" }])
+    ).toThrow(/invalid signer/);
   });
 
   it("refuse a Falcon account whose key is not its address", () => {
@@ -200,10 +302,10 @@ describe("checks", () => {
     );
   });
 
-  it("say why in a code, for a wallet that words its own message", () => {
-    const codeOf = (fn: () => unknown) => {
+  it("say why in a code, for a wallet that words its own message", async () => {
+    const codeOf = async (fn: () => unknown) => {
       try {
-        fn();
+        await fn();
       } catch (err) {
         expect(err).toBeInstanceOf(FormatError);
         return (err as FormatError).code;
@@ -224,18 +326,22 @@ describe("checks", () => {
     const { accounts } = parseAccountsFile(fixture("accounts.json"));
     const falcon = buildAccountsFile([{ ...accounts[0]!, addr: ED25519 }]);
     expect({
-      big: codeOf(() => parseTxnsFile(new Uint8Array(MAX_FILE_BYTES + 1))),
-      utf8: codeOf(() => parseTxnsFile(new Uint8Array([0xff, 0xfe]))),
-      json: codeOf(() => parseTxnsFile("{")),
-      format: codeOf(() => parseAccountsFile(text)),
-      version: codeOf(() => parseTxnsFile(text.replace('"v": 1', '"v": 2'))),
-      id: codeOf(() =>
+      big: await codeOf(() =>
+        parseTxnsFile(new Uint8Array(MAX_FILE_BYTES + 1))
+      ),
+      utf8: await codeOf(() => parseTxnsFile(new Uint8Array([0xff, 0xfe]))),
+      json: await codeOf(() => parseTxnsFile("{")),
+      format: await codeOf(() => parseAccountsFile(text)),
+      version: await codeOf(() =>
+        parseTxnsFile(text.replace('"v": 1', '"v": 2'))
+      ),
+      id: await codeOf(() =>
         parseTxnsFile(text.replace(/"id": "[^"]*"/, '"id": "!"'))
       ),
-      other: codeOf(() => matchSignedToRequest(request.file, other)),
-      unsigned: codeOf(() => matchSignedToRequest(request.file, request)),
-      swapped: codeOf(() => matchSignedToRequest(request.file, swapped)),
-      falcon: codeOf(() => parseAccountsFile(serialize(falcon))),
+      other: await codeOf(() => matchSignedToRequest(request.file, other)),
+      unsigned: await codeOf(() => matchSignedToRequest(request.file, request)),
+      swapped: await codeOf(() => matchSignedToRequest(request.file, swapped)),
+      falcon: await codeOf(() => parseAccountsFile(serialize(falcon))),
     }).toEqual({
       big: "too-big",
       utf8: "unreadable",

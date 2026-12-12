@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -191,7 +192,12 @@ type testPlatform struct {
 	// came and typed once the last screen was on view.
 	late  string
 	looks int
+	// keysErr, when set, is what CheckKeys says: another stick with a key
+	// partition appeared.
+	keysErr error
 }
+
+func (p *testPlatform) CheckKeys() error { return p.keysErr }
 
 func (p *testPlatform) ReleaseTransfer() { p.released++ }
 func (p *testPlatform) TrustKeyboards()  { p.trusted++ }
@@ -215,16 +221,19 @@ func runWith(t *testing.T, root string, steps []step, suspect string) (*scripted
 }
 
 type runOptions struct {
-	suspect string
-	late    string
-	keys    []release.PublicKey
-	want    Exit
+	// cols and rows set the screen size; 0 is the default.
+	cols, rows int
+	keysErr    error
+	suspect    string
+	late       string
+	keys       []release.PublicKey
+	want       Exit
 }
 
 func runOpts(t *testing.T, root string, steps []step, o runOptions) (*scripted, *testPlatform) {
 	t.Helper()
-	term := &scripted{steps: steps}
-	p := &testPlatform{Dev: &platform.Dev{Root: root}, suspect: o.suspect, late: o.late}
+	term := &scripted{steps: steps, cols: o.cols, rows: o.rows}
+	p := &testPlatform{Dev: &platform.Dev{Root: root}, suspect: o.suspect, late: o.late, keysErr: o.keysErr}
 	keys := o.keys
 	if keys == nil {
 		keys = []release.PublicKey{}
@@ -567,6 +576,69 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
+// TestWideTextStaysOnScreen shows a sign-in whose statement is fullwidth
+// and CJK text, with no spaces to wrap at, on the screen sizes of the
+// stick's three text sizes. Every line must fit the screen, and the last
+// question must show the code to type and the prompt, however much is
+// above it.
+func TestWideTextStaysOnScreen(t *testing.T) {
+	for _, size := range [][2]int{{80, 25}, {102, 42}, {136, 42}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			root := t.TempDir()
+			addr, _ := createAccount(t, root)
+			var file map[string]any
+			json.Unmarshal(testutil.SignIn("signinwide", addr, addr, "example.com", "falcon-1024-det"), &file)
+			msg, _ := base64.StdEncoding.DecodeString(file["data"].(string))
+			wide := "Ｓｉｇｎ ｉｎ ｔｏ ｔｈｅ ｅｘａｍｐｌｅ ｓｉｔｅ " + strings.Repeat("署名", 70)
+			msg = []byte(strings.Replace(string(msg), "Sign in to the example site", wide, 1))
+			file["data"] = base64.StdEncoding.EncodeToString(msg)
+			raw, _ := json.Marshal(file)
+			os.WriteFile(lutePath(root, "lute-signinwide.json"), raw, 0o644)
+
+			steps := []step{
+				{when: "Unlock", keys: typed(pass + enter)},
+				{when: "Main menu", keys: pick("Sign a request"), repeat: true},
+				// Enter through the sign-in to the code; reject there.
+				{when: "", repeat: true, keys: func(screen string) string {
+					switch {
+					case strings.Contains(screen, "Main menu"):
+						return quit
+					case strings.Contains(screen, "type this code"):
+						return esc
+					}
+					return enter
+				}},
+			}
+			term, _ := runOpts(t, root, steps, runOptions{cols: size[0], rows: size[1], suspect: "A second keyboard was plugged in."})
+			for _, screen := range term.screens {
+				lines := strings.Split(strings.TrimSuffix(screen, "\n"), "\n")
+				if len(lines) > size[1] {
+					t.Fatalf("%d lines on a %d-row screen:\n%s", len(lines), size[1], screen)
+				}
+				for _, l := range lines {
+					if n := tui.Cells(l); n > size[0] {
+						t.Fatalf("line of %d cells on a %d-column screen: %q", n, size[0], l)
+					}
+				}
+			}
+			if !strings.Contains(term.shown(), "署名署名") {
+				t.Fatal("the statement was never shown")
+			}
+			var sign string
+			for _, screen := range term.screens {
+				if strings.Contains(screen, "Sign?") {
+					sign = screen
+				}
+			}
+			for _, want := range []string{"LUTE AIRGAP", "Sign?", "type this code", "Code:", "Enter  Confirm"} {
+				if !strings.Contains(sign, want) {
+					t.Errorf("%q not on the last question:\n%s", want, sign)
+				}
+			}
+		})
+	}
+}
+
 func TestDangerousRequestWarnsAndEscSignsNothing(t *testing.T) {
 	root := t.TempDir()
 	addr, _ := createAccount(t, root)
@@ -871,6 +943,7 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 		{when: "All words entered", keys: typed(enter)},
 		// Saving is first here, so Enter carries on after the typing.
 		{when: "Save this account?", keys: typed(enter)},
+		{when: "Type your passphrase again", keys: typed(pass + enter)},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
 		{when: "Main menu", keys: typed(quit)},
@@ -878,8 +951,11 @@ func TestRestoreEd25519FromTypedWords(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(term.shown()), ""), want) {
 		t.Fatal("restored address never shown")
 	}
-	raw, _ := os.ReadFile(filepath.Join(root, "data", "keystore.json"))
-	if !strings.Contains(string(raw), want) {
+	ks, err := keystore.Open(filepath.Join(root, "data"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ks.Get(want); !ok {
 		t.Fatal("restored account not in the keystore")
 	}
 }
@@ -920,6 +996,7 @@ func TestRestoreXHDAndAddAnAccount(t *testing.T) {
 		{when: "Choose the account of this phrase", keys: typed(esc)},
 		{when: "Leave without saving?", keys: typed(enter)},
 		{when: "Choose the account of this phrase", keys: pick("Use this account"), repeat: true},
+		{when: "Type your passphrase again", keys: typed(pass + enter)},
 		{when: "Account name", keys: typed(enter)},
 		{when: "Account ready", keys: typed(enter)},
 		{when: "Main menu", keys: pick("Accounts (1)"), repeat: true},
@@ -1064,6 +1141,7 @@ func TestAutoLockIsChosenAndRemembered(t *testing.T) {
 		{when: "How long the device waits", keys: typed(esc)},
 		{when: "Update Lute Airgap", keys: pick("Auto-lock"), repeat: true},
 		{when: "How long the device waits", keys: pick("30 minutes"), repeat: true},
+		{when: "Type your passphrase again", keys: typed(pass + enter)},
 		{when: "Update Lute Airgap", keys: typed(esc)},
 		{when: "Main menu", keys: typed(quit)},
 	})
@@ -1084,6 +1162,7 @@ func TestAutoLockIsChosenAndRemembered(t *testing.T) {
 		{when: "Main menu", keys: pick("Device"), repeat: true},
 		{when: "Locks after 30 minutes", keys: pick("Auto-lock"), repeat: true},
 		{when: "How long the device waits", keys: pick("Disabled"), repeat: true},
+		{when: "Type your passphrase again", keys: typed(pass + enter)},
 		{when: "Disabled: lock with F9", keys: typed(esc)},
 		{when: "Main menu", keys: typed(quit)},
 	})
@@ -1246,4 +1325,88 @@ func TestRawLinesKeepTheIndentation(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %q", got)
 	}
+}
+
+// A device posing as a keyboard can type menus, words and REMOVE, but not
+// the passphrase: without it, no account is restored (so none can be
+// planted under the name of the owner's own) and none is removed. Names
+// are unique, so a second "Savings" is refused even with the passphrase.
+func TestKeystoreChangesNeedThePassphrase(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	seed := []byte("an attacker's seed of 32 bytes..")
+	mn, _ := mnemonic.FromKey(seed)
+	words := strings.Fields(mn)
+	planted, _, _ := keys.PublicInfo(keys.Algo25, seed, keys.Path{})
+	typeWords := func(screen string) string {
+		n, _ := strconv.Atoi(wordOfRE.FindStringSubmatch(screen)[1])
+		return words[n-1] + " "
+	}
+	run(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		{when: "Create a new account", keys: pick("Restore an account"), repeat: true},
+		{when: "Which kind of account", keys: pick("Algo25"), repeat: true},
+		{when: "Word ", repeat: true, keys: typeWords},
+		{when: "All words entered", keys: typed(enter)},
+		{when: "Save this account?", keys: typed(enter)},
+		{when: "Type your passphrase again", keys: typed("not the passphrase" + enter)},
+		{when: "not right", keys: typed(enter)},
+		{when: "Try the passphrase again?", keys: pick("Cancel"), repeat: true},
+		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		{when: "Create a new account", keys: pick("Savings"), repeat: true},
+		{when: "Remove from this device", keys: pick("Remove from this device"), repeat: true},
+		{when: "Type REMOVE", keys: typed("REMOVE" + enter)},
+		{when: "Type your passphrase again", keys: typed("not the passphrase" + enter)},
+		{when: "not right", keys: typed(enter)},
+		{when: "Remove from this device", keys: typed(esc)},
+		{when: "Create a new account", keys: typed(esc)},
+		// With the passphrase, the planted phrase still cannot take the
+		// name "Savings".
+		{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		{when: "Create a new account", keys: pick("Restore an account"), repeat: true},
+		{when: "Which kind of account", keys: pick("Algo25"), repeat: true},
+		{when: "Word ", repeat: true, keys: typeWords},
+		{when: "All words entered", keys: typed(enter)},
+		{when: "Save this account?", keys: typed(enter)},
+		{when: "Type your passphrase again", keys: typed(pass + enter)},
+		{when: "Account name", keys: typed(strings.Repeat("\x7f", 12) + "savings" + enter)},
+		{when: "Another account has that name", keys: typed(strings.Repeat("\x7f", 7) + "Attacker" + enter)},
+		{when: "Account ready", keys: typed(enter)},
+		{when: "Main menu", keys: typed(quit)},
+	})
+	ks, err := keystore.Open(filepath.Join(root, "data"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := ks.Get(addr); !ok || m.Name != "Savings" {
+		t.Fatalf("the owner's account: %+v, %v", m, ok)
+	}
+	if m, ok := ks.Get(planted); !ok || m.Name != "Attacker" || len(ks.List()) != 2 {
+		t.Fatalf("restored with the passphrase: %+v, %v, %d accounts", m, ok, len(ks.List()))
+	}
+}
+
+// When the key partition has become ambiguous since the start, no keystore
+// is created or opened.
+func TestNoKeystoreWhileKeyPartitionIsAmbiguous(t *testing.T) {
+	two := errors.New("More than one stick with a Lute Airgap key partition is attached")
+	root := t.TempDir()
+	term, _ := runOpts(t, root, append(append([]step{}, firstSetup...), []step{
+		{when: "Choose a passphrase", keys: typed(pass + enter)},
+		{when: "Type it again", keys: typed(pass + enter)},
+		{when: "Key storage could not be created", keys: typed(enter)},
+	}...), runOptions{keysErr: two, want: Quit})
+	if !strings.Contains(term.shown(), "More than one stick") {
+		t.Fatal("the reason was not shown")
+	}
+	if keystore.Exists(filepath.Join(root, "data")) {
+		t.Fatal("a keystore was written")
+	}
+
+	createAccount(t, root)
+	runOpts(t, root, []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Key storage cannot be read", keys: typed(enter)},
+	}, runOptions{keysErr: two, want: Quit})
 }

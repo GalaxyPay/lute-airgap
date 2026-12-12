@@ -14,7 +14,7 @@ is the
   sign.
 - **A lost or stolen device.** The keys on the stick or the phone are
   locked with your passphrase. A long passphrase of several random words
-  makes guessing it impractical.
+  (at least 16 characters) makes guessing it impractical.
 - **The offline device going online by accident.**
   - The stick contains no software able to operate a network card, Wi-Fi,
     Bluetooth or a mobile modem. It checks at every start, and refuses to
@@ -145,6 +145,10 @@ starting, and plug the transfer stick straight into the computer.
 If you are asked for a code and you did not plug in a keyboard, treat the
 transfer stick as suspect and replace it.
 
+For the same reason, the stick asks for your passphrase again before it
+restores an account, removes one, or lets it wait longer before locking
+itself: a stick that types cannot know your passphrase.
+
 ### On the phone: the slide
 
 The phone has no USB keyboard to fake, so it needs no code. You sign by
@@ -154,7 +158,8 @@ red warning must be acknowledged first.
 
 Other apps cannot sign for you. Taps are ignored while another app draws
 over Lute Airgap's screen, and your keys stay locked while any
-accessibility service, the kind of app that can tap for you, is turned on.
+accessibility service, the kind of app that can tap for you, is turned on,
+or while USB or wireless debugging lets a computer do the same.
 
 ## How much to trust it
 

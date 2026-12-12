@@ -38,6 +38,11 @@ interface Backend {
     fun accounts(): List<Account>
     fun rename(addr: String, name: String)
     fun delete(addr: String, passphrase: String)
+    /**
+     * What the remove screen of [addr] adds to its warning, or "": for an HD
+     * account, that its phrase stays on the phone in the others made from it.
+     */
+    fun removeNote(addr: String): String
     /** Throws unless [passphrase] is the current one. */
     fun checkPassphrase(passphrase: String)
     /** An account's recovery words, once the passphrase is typed again. */
@@ -73,7 +78,11 @@ interface Backend {
 
     fun review(request: ByteArray): Review
     fun discard(reviewId: String)
-    fun sign(reviewId: String, facts: String): ByteArray
+    /**
+     * Signs the review [reviewId]. [acknowledged] is how many danger warnings
+     * the user acknowledged: the core refuses unless it is all of them.
+     */
+    fun sign(reviewId: String, acknowledged: Int, facts: String): ByteArray
 
     fun policy(facts: String): Policy
     /**
@@ -136,6 +145,7 @@ class GoBackend(dataDir: File, kdfMiB: Long, hardwareKey: HardwareKey, deriver: 
     override fun isLocked(e: Throwable) = e is Exception && Mobile.isLocked(e)
 
     override fun accounts() = Account.list(signer.accounts())
+    override fun removeNote(addr: String): String = signer.removeNote(addr)
     override fun rename(addr: String, name: String) = signer.rename(addr, name)
     override fun delete(addr: String, passphrase: String) = signer.delete(addr, passphrase)
     override fun checkPassphrase(passphrase: String) = signer.checkPassphrase(passphrase)
@@ -164,7 +174,8 @@ class GoBackend(dataDir: File, kdfMiB: Long, hardwareKey: HardwareKey, deriver: 
 
     override fun review(request: ByteArray) = Review.parse(signer.review(request))
     override fun discard(reviewId: String) = signer.discard(reviewId)
-    override fun sign(reviewId: String, facts: String): ByteArray = signer.sign(reviewId, facts)
+    override fun sign(reviewId: String, acknowledged: Int, facts: String): ByteArray =
+        signer.sign(reviewId, acknowledged.toLong(), facts)
 
     override fun policy(facts: String) = Policy.parse(Mobile.policy(facts))
     override fun checkUpdate(data: ByteArray) = Mobile.checkUpdate(data).let { UpdateInfo(it.version, it.keyID, it.apk) }

@@ -6,7 +6,7 @@
 //
 // Every function that opens a picker must be called from a click: browsers
 // allow a picker only in answer to one.
-import { FormatError, TRANSFER_DIR } from "./format.ts";
+import { FormatError, MAX_FILE_BYTES, TRANSFER_DIR } from "./format.ts";
 import type { CarriedRequest } from "./session.ts";
 
 /** Saves the request as a download, under its own file name. */
@@ -100,6 +100,19 @@ async function readIfThere(folder: FileSystemDirectoryHandle, name: string) {
 }
 
 /**
+ * A picked or found file's bytes, refused before reading when larger than
+ * any file the device writes, so a huge file is never read into memory.
+ */
+export async function readFileBytes(file: Blob): Promise<Uint8Array> {
+  if (file.size > MAX_FILE_BYTES)
+    throw new FormatError(
+      "This file is too big to be from the device",
+      "too-big"
+    );
+  return new Uint8Array(await file.arrayBuffer());
+}
+
+/**
  * Removes the request's files from the stick. Until it expires, a signed
  * transaction can be sent by anyone holding the stick, and afterwards it is
  * still a record of the user's transactions. Best effort: a file left
@@ -136,7 +149,7 @@ export async function loadFromFolder(
   if (perm && perm !== "granted") return false;
   const signed = await readIfThere(folder, request.signedFileName);
   if (signed) {
-    await request.submit(await signed.text());
+    await request.submit(await readFileBytes(signed));
     await deleteRequestFiles(folder, request);
     return true;
   }
@@ -169,7 +182,12 @@ export async function pickFile(): Promise<string | null | undefined> {
         },
       ],
     });
-    return await (await handle!.getFile()).text();
+    const bytes = await readFileBytes(await handle!.getFile());
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new FormatError("This file is not UTF-8 text", "unreadable");
+    }
   } catch (err) {
     if (isAbort(err)) return undefined;
     throw err;

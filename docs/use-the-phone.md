@@ -11,8 +11,10 @@ Wi-Fi off. Lute Airgap keeps your keys locked until it is.
 Tap **Get started**. You are asked for a **device passphrase**. It locks
 the keys on the phone, and you will type it every time you open the app.
 
-- Use several unrelated words, such as four or five picked at random. Long
-  and typeable beats short and clever.
+- Use several unrelated words, such as four or five picked at random, like
+  `violin tundra pebble mosaic`. Long and typeable beats short and clever.
+  It must be at least 16 characters, and common passwords, keyboard runs
+  such as `qwerty`, and well-known phrases are refused.
 - Make it new. It is not your recovery phrase, and should not be a
   password you use anywhere else.
 - It protects you if the phone is lost or stolen.
@@ -107,6 +109,12 @@ below say the same in words.
 A request is only valid for a limited time, about 45 minutes; Lute shows
 how long. If it runs out, cancel and start again. Nothing is lost.
 
+If Lute was closed or reloaded before you loaded the signed code, open
+the menu beside your Airgap account in Lute's account list and choose
+**Finish a signed request**. This works for transactions you started in
+Lute and signed entirely on the device. One that a site asked for is gone
+when Lute closes: start it again from the site.
+
 If a code will not read, tap **Slower** under it (on the phone or in
 Lute), and check that the screen is bright and not reflecting a light.
 Both remember the speed you choose.
@@ -131,7 +139,9 @@ treat you as the owner of the account, so:
 Scroll to the end, then slide to sign, or tap **Reject**. Lute reads the
 signed code back as it does for a transaction. A request the phone cannot
 sign safely, such as one whose message is not for the domain it names, is
-refused before it is shown.
+refused before it is shown. Very rarely, a sign-in is refused because its
+bytes happen to read as permission to spend from the account. Ask the site
+to sign in again: a new sign-in is different.
 
 ## 5. Locking
 
@@ -187,6 +197,16 @@ more accounts of the same phrase later, open the saved account and tap
 **Add an account from this phrase**, which starts at the next account.
 Lute shows each HD account's path, such as `44'/283'/2'/0/0`: the account
 number is the third number (here 2).
+
+## Removing an account
+
+Open the account under **Accounts** and tap **Remove from this phone**,
+then type your passphrase. Make sure you have the account's recovery phrase first: without it,
+the account and its funds are gone.
+
+An HD account shares its 24 words with the other accounts made from the
+same phrase. While any of them is still on the phone, so is the phrase; the
+screen names them. To erase the phrase from the phone, remove them all.
 
 ## Updating
 

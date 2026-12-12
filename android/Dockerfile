@@ -3,10 +3,14 @@
 # library, and a JDK and Gradle for the app. Debian rather than Alpine: the
 # NDK needs glibc.
 #
-# Every download is pinned: the base image by digest, the command-line
-# tools by checksum, and the SDK packages by version. gomobile and gobind
-# are not installed here; android/build.sh installs them at the version
-# signer/go.mod records.
+# What is pinned, and how: the base image by digest; the command-line
+# tools and Gradle by a SHA-256 written here; the SDK packages by version
+# only (sdkmanager checks them against Google's repository listing, not
+# against anything in this repository); the JDK and unzip not at all (apt,
+# from Debian, signed by Debian). The app's own plugins and libraries are
+# checked by Gradle against android/app/gradle/verification-metadata.xml.
+# gomobile and gobind are not installed here; android/build.sh installs
+# them at the version signer/go.mod records, checked against go.sum.
 FROM golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
 
 RUN apt-get update \

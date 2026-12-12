@@ -156,13 +156,19 @@ func fieldsJSON(fields []review.Field) []FieldJSON {
 	return out
 }
 
-func dataReviewJSON(id string, rv review.Data) ReviewJSON {
-	dangers := 0
+// dataDangers counts a sign-in review's danger warnings.
+func dataDangers(rv review.Data) int {
+	n := 0
 	for _, w := range rv.Warnings {
 		if w.Severity == review.Danger {
-			dangers++
+			n++
 		}
 	}
+	return n
+}
+
+func dataReviewJSON(id string, rv review.Data) ReviewJSON {
+	dangers := dataDangers(rv)
 	canSign := rv.Status == review.Sign
 	toSign := 0
 	if canSign {

@@ -12,6 +12,14 @@
 // On the phone the key that wraps the master key also passes through a key
 // held in the phone's secure hardware (KDF.HW), so the file opens only on
 // that phone. The stick's keystore has no such step.
+//
+// Only the KDF parameters and the wrapped master key are readable without
+// the passphrase. Everything else (the accounts' names, addresses, types,
+// paths and Falcon public keys, with each seed sealed again inside) is one
+// "vault" sealed under the master key, so a thief learns nothing about what
+// the file holds, and no part of it can be changed, removed or added to
+// without the passphrase. The KDF parameters are bound to the wrapped
+// master key as associated data.
 package keystore
 
 import (
@@ -36,7 +44,10 @@ import (
 const (
 	Format        = "lute-airgap/keystore"
 	File          = "keystore.json"
-	MinPassphrase = 10
+	MinPassphrase = 16
+	// Version is the file's format version. Version 1 (before signer 0.19)
+	// kept the accounts in the clear and is not read: no release used it.
+	Version = 2
 )
 
 // KDF holds Argon2id parameters. M is memory in KiB.
@@ -98,12 +109,25 @@ type record struct {
 	Seed sealed `json:"seed"`
 }
 
+// file is the keystore as written.
+type file struct {
+	Format string `json:"format"`
+	V      int    `json:"v"`
+	KDF    KDF    `json:"kdf"`
+	MK     sealed `json:"mk"`
+	Vault  sealed `json:"vault"`
+}
+
+// vault is what the file's vault holds, sealed under the master key.
+type vault struct {
+	Keys []record `json:"keys"`
+}
+
+// data is the keystore in memory.
 type data struct {
-	Format string   `json:"format"`
-	V      int      `json:"v"`
-	KDF    KDF      `json:"kdf"`
-	MK     sealed   `json:"mk"`
-	Keys   []record `json:"keys"`
+	KDF  KDF
+	MK   sealed
+	Keys []record
 }
 
 // ErrWrongPassphrase is returned by Open for a passphrase that does not
@@ -112,10 +136,30 @@ var ErrWrongPassphrase = errors.New("Wrong passphrase")
 
 var b64 = base64.StdEncoding
 
-const mkAAD = "lute-airgap:mk:v1"
+// mkAAD binds the wrapped master key to the KDF parameters it was wrapped
+// under, the hardware binding included.
+func mkAAD(kdf KDF) []byte {
+	params, err := json.Marshal(kdf)
+	if err != nil {
+		panic(err) // plain strings and numbers
+	}
+	return append([]byte("lute-airgap:mk:v2:"), params...)
+}
+
+const vaultAAD = "lute-airgap:vault:v2"
 
 func keyAAD(t keys.Type, addr string) []byte {
-	return []byte(fmt.Sprintf("lute-airgap:key:v1:%s:%s", t, addr))
+	return []byte(fmt.Sprintf("lute-airgap:key:v2:%s:%s", t, addr))
+}
+
+// ErrNameTaken is returned for an account name another account has.
+var ErrNameTaken = errors.New("Another account has that name. Choose a different one.")
+
+// sameName compares names as a person reading them would: ignoring case,
+// surrounding space and the form of each character.
+func sameName(a, b string) bool {
+	clean := func(s string) string { return norm.NFKC.String(strings.TrimSpace(s)) }
+	return strings.EqualFold(clean(a), clean(b))
 }
 
 func gcm(key []byte) (cipher.AEAD, error) {
@@ -229,13 +273,19 @@ func checkedKEK(derive Derive, passphrase string, kdf KDF) ([]byte, error) {
 }
 
 // PassphraseProblem returns what is wrong with a new passphrase, or "".
+// A stolen stick can be guessed at offline without limit, so the rule
+// refuses what a guesser tries first: anything short, a pattern, and the
+// long passphrases on published password lists (weak.go).
 func PassphraseProblem(passphrase string) string {
 	runes := []rune(passphrase)
 	if len(runes) < MinPassphrase {
-		return fmt.Sprintf("Use at least %d characters", MinPassphrase)
+		return fmt.Sprintf("Use at least %d characters: several random words are best", MinPassphrase)
 	}
 	if strings.Trim(passphrase, string(runes[0])) == "" {
-		return "That is one character repeated"
+		return "That is one character repeated. Use several random words"
+	}
+	if why := weakPassphrase(passphrase); why != "" {
+		return why + ". Use several random words"
 	}
 	return ""
 }
@@ -283,7 +333,14 @@ type Keystore struct {
 	data   data
 	mk     []byte
 	derive Derive
+	// guard, when set, runs before every write and stops it with an error.
+	guard func() error
 }
+
+// SetWriteGuard sets a check to run before every write of the file. The
+// stick uses it to confirm, each time, that the folder is still on its own
+// key partition and not on another stick that appeared since.
+func (ks *Keystore) SetWriteGuard(guard func() error) { ks.guard = guard }
 
 // Exists reports whether dir holds a keystore.
 func Exists(dir string) bool {
@@ -305,7 +362,7 @@ func CreateWith(dir, passphrase string, kdf KDF, derive Derive) (*Keystore, erro
 		return nil, err
 	}
 	ks := &Keystore{dir: dir, mk: make([]byte, 32), derive: derive}
-	ks.data = data{Format: Format, V: 1, Keys: []record{}}
+	ks.data = data{Keys: []record{}}
 	if _, err := rand.Read(ks.mk); err != nil {
 		ks.Lock()
 		return nil, err
@@ -348,7 +405,7 @@ func DeriveNew(passphrase string, kdf KDF, derive Derive) (*NewWrap, error) {
 func (w *NewWrap) Wipe() { zero(w.kek) }
 
 func (ks *Keystore) apply(w *NewWrap) error {
-	mk, err := seal(w.kek, ks.mk, []byte(mkAAD))
+	mk, err := seal(w.kek, ks.mk, mkAAD(w.kdf))
 	if err != nil {
 		return err
 	}
@@ -379,40 +436,85 @@ func OpenWith(dir, passphrase string, derive Derive) (*Keystore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Cannot read the keystore: %v", err)
 	}
-	var d data
-	if err := json.Unmarshal(raw, &d); err != nil || d.Format != Format || d.V != 1 {
-		return nil, errors.New("Cannot read the keystore: it is damaged, or from a newer version")
+	var f file
+	if err := json.Unmarshal(raw, &f); err != nil || f.Format != Format || f.V != Version {
+		return nil, errors.New("Cannot read the keystore: it is damaged, or from another version")
 	}
-	if err := d.KDF.Check(); err != nil {
+	if err := f.KDF.Check(); err != nil {
 		return nil, fmt.Errorf("Cannot read the keystore: %v", err)
 	}
-	// A wrapped key that is not even well formed is damage, not a wrong
+	// A sealed value that is not even well formed is damage, not a wrong
 	// passphrase: saying "wrong passphrase" forever would mislead.
-	if _, _, err := decodeSealed(d.MK); err != nil {
+	if _, _, err := decodeSealed(f.MK); err != nil {
 		return nil, errors.New("Cannot read the keystore: it is damaged")
 	}
-	ks := &Keystore{dir: dir, data: d, derive: derive}
-	kek, err := checkedKEK(derive, passphrase, d.KDF)
+	if _, _, err := decodeSealed(f.Vault); err != nil {
+		return nil, errors.New("Cannot read the keystore: it is damaged")
+	}
+	ks := &Keystore{dir: dir, data: data{KDF: f.KDF, MK: f.MK}, derive: derive}
+	kek, err := checkedKEK(derive, passphrase, f.KDF)
 	if err != nil {
 		return nil, err
 	}
 	defer zero(kek)
-	ks.mk, err = open(kek, d.MK, []byte(mkAAD))
+	ks.mk, err = open(kek, f.MK, mkAAD(f.KDF))
 	if err != nil {
 		return nil, ErrWrongPassphrase
 	}
+	// The passphrase is right, so a vault that does not open, or does not
+	// parse, has been damaged or changed.
+	plain, err := open(ks.mk, f.Vault, []byte(vaultAAD))
+	if err != nil {
+		ks.Lock()
+		return nil, errors.New("Cannot read the keystore: it is damaged")
+	}
+	defer zero(plain)
+	var v vault
+	if err := json.Unmarshal(plain, &v); err != nil || v.Keys == nil {
+		ks.Lock()
+		return nil, errors.New("Cannot read the keystore: it is damaged")
+	}
+	ks.data.Keys = v.Keys
 	// The passphrase was right, so this is the owner: delete a backup an
 	// older version left.
 	removeOldBackup(dir)
 	return ks, nil
 }
 
-func (ks *Keystore) save() error {
-	out, err := json.MarshalIndent(ks.data, "", "  ")
+func (ks *Keystore) save() error { return ks.saveAs(ks.mk, ks.data) }
+
+// saveAs writes d, sealing its accounts under mk with a fresh nonce.
+func (ks *Keystore) saveAs(mk []byte, d data) error {
+	if ks.guard != nil {
+		if err := ks.guard(); err != nil {
+			return err
+		}
+	}
+	plain, err := json.Marshal(vault{Keys: d.Keys})
+	if err != nil {
+		return err
+	}
+	sealedVault, err := seal(mk, plain, []byte(vaultAAD))
+	zero(plain)
+	if err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(file{Format: Format, V: Version, KDF: d.KDF, MK: d.MK, Vault: sealedVault}, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeAtomic(ks.dir, File, append(out, '\n'))
+}
+
+// NameInUse reports whether an account other than except is named name, as
+// a person would read it.
+func (ks *Keystore) NameInUse(name, except string) bool {
+	for _, k := range ks.data.Keys {
+		if k.Addr != except && sameName(k.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // List returns the stored accounts.
@@ -444,6 +546,9 @@ func (ks *Keystore) Add(t keys.Type, seed []byte, p keys.Path, name string) (Met
 	}
 	if _, ok := ks.Get(addr); ok {
 		return Meta{}, errors.New("That account is already on this device")
+	}
+	if ks.NameInUse(name, "") {
+		return Meta{}, ErrNameTaken
 	}
 	s, err := seal(ks.mk, seed, keyAAD(t, addr))
 	if err != nil {
@@ -486,23 +591,13 @@ func (ks *Keystore) NextAccount(addr string) (uint32, error) {
 	if !ok || meta.Type != keys.XHD {
 		return 0, errors.New("Not an HD account")
 	}
-	mine, err := ks.Seed(addr)
+	family, err := ks.samePhrase(addr)
 	if err != nil {
 		return 0, err
 	}
-	defer zero(mine)
 	var next uint32
-	for _, k := range ks.data.Keys {
-		if k.Type != keys.XHD {
-			continue
-		}
-		seed, err := ks.Seed(k.Addr)
-		if err != nil {
-			return 0, err
-		}
-		same := subtle.ConstantTimeCompare(seed, mine) == 1
-		zero(seed)
-		if same && k.Path != nil && k.Path.Account >= next {
+	for _, k := range family {
+		if k.Path != nil && k.Path.Account >= next {
 			next = k.Path.Account + 1
 		}
 	}
@@ -512,10 +607,61 @@ func (ks *Keystore) NextAccount(addr string) (uint32, error) {
 	return next, nil
 }
 
+// SamePhrase lists the other accounts made from the same recovery phrase
+// as the xHD account addr: while one of them is held, removing addr leaves
+// the phrase on the device. It is empty for other key types, whose phrase
+// is the account's alone.
+func (ks *Keystore) SamePhrase(addr string) ([]Meta, error) {
+	meta, ok := ks.Get(addr)
+	if !ok || meta.Type != keys.XHD {
+		return nil, nil
+	}
+	family, err := ks.samePhrase(addr)
+	if err != nil {
+		return nil, err
+	}
+	var out []Meta
+	for _, k := range family {
+		if k.Addr != addr {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+// samePhrase returns the xHD accounts, addr's own included, whose seed is
+// addr's. It decrypts each xHD seed to compare them.
+func (ks *Keystore) samePhrase(addr string) ([]Meta, error) {
+	mine, err := ks.Seed(addr)
+	if err != nil {
+		return nil, err
+	}
+	defer zero(mine)
+	var out []Meta
+	for _, k := range ks.data.Keys {
+		if k.Type != keys.XHD {
+			continue
+		}
+		seed, err := ks.Seed(k.Addr)
+		if err != nil {
+			return nil, err
+		}
+		same := subtle.ConstantTimeCompare(seed, mine) == 1
+		zero(seed)
+		if same {
+			out = append(out, k.Meta)
+		}
+	}
+	return out, nil
+}
+
 // Rename changes an account's display name.
 func (ks *Keystore) Rename(addr, name string) error {
 	for i := range ks.data.Keys {
 		if ks.data.Keys[i].Addr == addr {
+			if ks.NameInUse(name, addr) {
+				return ErrNameTaken
+			}
 			old := ks.data.Keys[i].Name
 			ks.data.Keys[i].Name = name
 			if err := ks.save(); err != nil {
@@ -572,7 +718,7 @@ func (c Checker) Check(passphrase string) error {
 		return err
 	}
 	defer zero(kek)
-	mk, err := open(kek, c.mk, []byte(mkAAD))
+	mk, err := open(kek, c.mk, mkAAD(c.kdf))
 	zero(mk)
 	if err != nil {
 		return ErrWrongPassphrase
@@ -619,19 +765,17 @@ func (ks *Keystore) Rewrap(w *NewWrap) error {
 		}
 		next.Keys[i] = r
 	}
-	wrapped, err := seal(w.kek, mk, []byte(mkAAD))
+	wrapped, err := seal(w.kek, mk, mkAAD(w.kdf))
 	if err != nil {
 		zero(mk)
 		return err
 	}
 	next.KDF, next.MK = w.kdf, wrapped
-	old := ks.data
-	ks.data = next
-	if err := ks.save(); err != nil {
-		ks.data = old
+	if err := ks.saveAs(mk, next); err != nil {
 		zero(mk)
 		return err
 	}
+	ks.data = next
 	zero(ks.mk)
 	ks.mk = mk
 	return nil
