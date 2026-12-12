@@ -32,7 +32,8 @@ object Facts {
             .put("bluetoothOn", setting(context, Settings.Global.BLUETOOTH_ON) == BLUETOOTH_RADIO_ON)
             .put("nfcOn", NfcAdapter.getDefaultAdapter(context)?.isEnabled == true)
             .put("accessibilityServices", JSONArray(accessibilityServices(context)))
-            .put("debuggingEnabled", global(context, Settings.Global.ADB_ENABLED))
+            // Wireless debugging (Android 11) is adb too, with its own switch.
+            .put("debuggingEnabled", global(context, Settings.Global.ADB_ENABLED) || global(context, ADB_WIFI_ENABLED))
             .put("deviceOwner", dpm?.isDeviceOwnerApp(context.packageName) == true)
             .put("lockTask", AndroidDevice.lockTask(context))
             .put("restrictions", JSONArray(AndroidDevice.restrictions(context)))
@@ -56,6 +57,9 @@ object Facts {
     // (it was on before). bluetooth_on: 0 off, 1 on, 2 off for airplane mode.
     // Seen on a phone in airplane mode: wifi_on 3, bluetooth_on 2.
     private val WIFI_RADIO_ON = setOf(1, 2)
+    // Settings.Global.ADB_WIFI_ENABLED is hidden from apps; the name is stable
+    // since Android 11, and reads as 0 where it does not exist.
+    private const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
     private const val BLUETOOTH_RADIO_ON = 1
 
     /**

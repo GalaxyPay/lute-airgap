@@ -445,7 +445,7 @@ class App(
         message = "Request rejected. Nothing was signed."
     }
 
-    fun sign(review: Review) = run("Signing", { backend.sign(review.id, facts()) }) {
+    fun sign(review: Review, acknowledged: Int) = run("Signing", { backend.sign(review.id, acknowledged, facts()) }) {
         screen = Screen.Signed(it, review.toSign, signIn = review.data != null)
     }
 }

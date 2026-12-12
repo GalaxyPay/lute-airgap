@@ -8,8 +8,10 @@ yet, [make the stick](make-the-stick.md) first.
 The first time, you are asked for a **device passphrase**. It locks the
 keys on the stick, and you will type it at every start.
 
-- Use several unrelated words, such as four or five picked at random. Long
-  and typeable beats short and clever.
+- Use several unrelated words, such as four or five picked at random, like
+  `violin tundra pebble mosaic`. Long and typeable beats short and clever.
+  It must be at least 16 characters, and common passwords, keyboard runs
+  such as `qwerty`, and well-known phrases are refused.
 - Make it new. It is not your recovery phrase, and should not be a
   password you use anywhere else.
 - It protects you if the stick is lost or stolen.
@@ -121,6 +123,12 @@ it is not already running):
 A request is only valid for a limited time, about 45 minutes; Lute shows
 how long. If it runs out, cancel and start again. Nothing is lost.
 
+If Lute was closed or reloaded before you loaded the signed file, open
+the menu beside your Airgap account in Lute's account list and choose
+**Finish a signed request**. This works for transactions you started in
+Lute and signed entirely on the device. One that a site asked for is gone
+when Lute closes: start it again from the site.
+
 ### Signing in to a site
 
 Some sites ask you to prove you hold an account by signing a short message
@@ -142,7 +150,10 @@ account, so:
 
 Enter signs and Esc rejects, as for a transaction; Tab shows the message
 raw. A request the device cannot sign safely, such as one whose message is
-not for the domain it names, is refused before it is shown.
+not for the domain it names, is refused before it is shown. Very rarely, a
+sign-in is refused because its bytes happen to read as permission to spend
+from the account. Ask the site to sign in again: a new sign-in is
+different.
 
 ### Clearing old requests
 
@@ -162,7 +173,8 @@ your keys stay encrypted on the stick.
 
 If you leave it for 5 minutes without pressing a key, Lute Airgap locks
 itself and asks for the passphrase again. To wait longer (10 or 30
-minutes), or never lock by itself, open **Device**, then **Auto-lock**.
+minutes), or never lock by itself, open **Device**, then **Auto-lock**,
+and type your passphrase to confirm.
 Press **F9** to lock it straight away, from any screen.
 
 The bottom row of every screen lists the keys that work there. The arrows
@@ -188,7 +200,8 @@ If the key stick is lost, damaged or you forget the passphrase, make a new
 key stick, then choose **Restore an account** and type the 24 or 25 words.
 Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the screen shows the address
-so you can check.
+so you can check. Before the account is saved, you type your passphrase
+again.
 
 After a 24-word phrase, the stick shows the address of the phrase's first
 account, account 0. For another account of the phrase, choose **Next
@@ -203,6 +216,16 @@ A recovery phrase also works in Lute itself (Add account, then _Falcon25
 account_, _Algo25 account_ or an HD wallet, Import). Doing that puts the
 key on an online computer, which is exactly what Lute Airgap exists to
 avoid; treat it as a last resort.
+
+## Removing an account
+
+Choose the account under **Accounts**, then **Remove from this device**.
+Type `REMOVE`, then your passphrase. Make sure you have the account's recovery phrase first: without it,
+the account and its funds are gone.
+
+An HD account shares its 24 words with the other accounts made from the
+same phrase. While any of them is still on the stick, so is the phrase; the
+screen names them. To erase the phrase from the stick, remove them all.
 
 ## Updating
 

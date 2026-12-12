@@ -85,8 +85,8 @@ It must say **Signature and comment signature verified**, followed by
 `lute-airgap-android` and the version you meant to download. Anything
 else: do not use the file.
 
-Your everyday computer could in principle lie about the result, so the
-phone checks for itself too: see step 3.
+Your everyday computer could in principle lie about the result. If you
+can, check the signature on a second computer that you trust, too.
 
 </details>
 
@@ -171,6 +171,11 @@ can never be locked away from you.
 4. Uninstall or disable every app you can do without, and install nothing
    else. Turn off any accessibility service: Lute Airgap keeps your keys
    locked while one is on.
+5. If you turned on **Developer options** (for USB debugging, say), turn
+   USB debugging and wireless debugging off, then Developer options
+   itself, in **Settings** > **System** > **Developer options**. A
+   computer allowed to debug the phone can read its screen and tap for
+   you, so Lute Airgap keeps your keys locked while either is on.
 
 ## 3. Check that the app is genuine
 
@@ -189,6 +194,11 @@ and the release keys must be `40FBC83D9EDBD382`.
 
 If either is different, this is not the official app. Do not use it:
 reset the phone and start again from a download you have checked.
+
+This page is the app's own word about itself: an app that was tampered
+with could show the right values anyway. It catches a mistake, such as
+the wrong file, but the signature check in step 1, on a computer you
+trust, is what proves the app is genuine.
 
 The same page shows the airgap check. A locked-down phone shows **Locked
 down**; a plain install shows **Not locked down**. Anything in red keeps

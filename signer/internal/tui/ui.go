@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/width"
 )
 
 // Full-screen widgets. Every screen is redrawn whole from a list of lines,
@@ -41,6 +43,48 @@ var (
 // Plain strips styling.
 func Plain(s string) string { return ansiRE.ReplaceAllString(s, "") }
 
+// Cells is how many screen columns unstyled text takes: East Asian wide
+// and fullwidth characters take two, combining marks and other zero-width
+// characters none, everything else one. Text is measured this way, not by
+// counting runes, wherever it is wrapped, cut or padded, so that a line of
+// wide characters from a request cannot run past the edge of the screen
+// and push the lines below it, or the prompt, off the bottom.
+func Cells(s string) int {
+	n := 0
+	for _, r := range s {
+		n += runeCells(r)
+	}
+	return n
+}
+
+func runeCells(r rune) int {
+	switch {
+	case r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfeff:
+		return 0
+	case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
+		return 0
+	}
+	switch width.LookupRune(r).Kind() {
+	case width.EastAsianWide, width.EastAsianFullwidth:
+		return 2
+	}
+	return 1
+}
+
+// cutCells splits s after at most n cells, and after at least one rune, so
+// a caller that loops on it always makes progress.
+func cutCells(s string, n int) (string, string) {
+	used := 0
+	for i, r := range s {
+		w := runeCells(r)
+		if used+w > n && i > 0 {
+			return s[:i], s[i:]
+		}
+		used += w
+	}
+	return s, ""
+}
+
 // Wrap word-wraps unstyled text to cols. Text is unstyled by definition
 // here, so any control character but a newline, ESC included, becomes "?":
 // an error message can carry a file's name or bytes.
@@ -59,23 +103,25 @@ func Wrap(text string, cols int, indent string) []string {
 	for _, para := range strings.Split(text, "\n") {
 		line := ""
 		for _, word := range strings.Split(para, " ") {
-			w := []rune(word)
-			// A token longer than the line (a hash, a key) is cut to fit.
-			for len(w) > room {
+			w := word
+			// A token longer than the line (a hash, a key, a run of text
+			// with no spaces) is cut to fit.
+			for Cells(w) > room {
 				if line != "" {
 					out = append(out, line)
 					line = ""
 				}
-				out = append(out, indent+string(w[:room]))
-				w = w[room:]
+				var head string
+				head, w = cutCells(w, room)
+				out = append(out, indent+head)
 			}
-			candidate := indent + string(w)
+			candidate := indent + w
 			if line != "" {
-				candidate = line + " " + string(w)
+				candidate = line + " " + w
 			}
-			if utf8.RuneCountInString(candidate) > cols && line != "" {
+			if Cells(candidate) > cols && line != "" {
 				out = append(out, line)
-				line = indent + string(w)
+				line = indent + w
 			} else {
 				line = candidate
 			}
@@ -216,15 +262,12 @@ func (u *UI) toastLines(total, room int) []string {
 	text := Wrap(t.text, width, "")
 	if fit := room - 4; len(text) > fit {
 		text = text[:fit]
-		last := []rune(text[fit-1])
-		if len(last) > width-3 {
-			last = last[:width-3]
-		}
-		text[fit-1] = string(last) + "..."
+		last, _ := cutCells(text[fit-1], width-3)
+		text[fit-1] = last + "..."
 	}
 	block := 0
 	for _, l := range text {
-		block = max(block, utf8.RuneCountInString(l))
+		block = max(block, Cells(l))
 	}
 	paint := t.paint
 	if paint == nil {
@@ -235,7 +278,7 @@ func (u *UI) toastLines(total, room int) []string {
 	empty := indent + paint("|") + strings.Repeat(" ", block+4) + paint("|")
 	out := []string{rule, empty}
 	for _, l := range text {
-		out = append(out, indent+paint("|")+"  "+paintExcept(l, paint, t.plain)+strings.Repeat(" ", block-utf8.RuneCountInString(l)+2)+paint("|"))
+		out = append(out, indent+paint("|")+"  "+paintExcept(l, paint, t.plain)+strings.Repeat(" ", block-Cells(l)+2)+paint("|"))
 	}
 	return append(out, empty, rule)
 }
@@ -514,7 +557,7 @@ func (u *UI) draw(title string, body []string, legend []string, scroll int) {
 	heading := "  " + Bold(title)
 	if len(body) > rows {
 		more := fmt.Sprintf("lines %d-%d of %d", scroll+1, end, len(body))
-		if pad := total - 3 - utf8.RuneCountInString(Plain(title)) - len(more) - 1; pad >= 2 {
+		if pad := total - 3 - Cells(Plain(title)) - len(more) - 1; pad >= 2 {
 			heading += strings.Repeat(" ", pad) + Dim(more)
 		}
 	}
@@ -696,13 +739,14 @@ func or(s, fallback string) string {
 // Input returns the typed text, or ok=false on Esc.
 func (u *UI) Input(title string, opts InputOpts) (string, bool) {
 	problem := ""
-	max := opts.MaxLength
-	if max == 0 {
-		max = 128
+	limit := opts.MaxLength
+	if limit == 0 {
+		limit = 128
 	}
 	// Room for the longest value, so typing never moves it and leaves a copy
 	// behind; wipe clears the whole array, backspaced runes included.
-	value := append(make([]rune, 0, max+len(opts.Initial)), []rune(opts.Initial)...)
+	value := append(make([]rune, 0, limit+len(opts.Initial)), []rune(opts.Initial)...)
+	back := 0 // lines scrolled back from the end
 	for {
 		shown := string(value)
 		if opts.Mask {
@@ -716,11 +760,33 @@ func (u *UI) Input(title string, opts InputOpts) (string, bool) {
 		if problem != "" {
 			body = append(body, u.Para(problem, Red)...)
 		}
-		u.Draw(title, body, []Hint{{"Enter", "Confirm"}, {"Esc", or(opts.Esc, "Back")}}, 0)
+		// An intro longer than the screen scrolls, and starts scrolled to
+		// its end, so the prompt (and a code to type, which ends the intro)
+		// is always on screen; Up and Down show the rest of it.
+		hints := []Hint{{"Enter", "Confirm"}, {"Esc", or(opts.Esc, "Back")}}
+		maxScroll := max(0, len(body)-u.BodyRows())
+		if maxScroll > 0 {
+			hints = append(hints, Hint{"Up/Down", "Scroll"})
+		}
+		back = min(max(back, 0), maxScroll)
+		u.Draw(title, body, hints, maxScroll-back)
 		key := u.Key()
 		switch key.Name {
+		case KeyUp:
+			back++
+		case KeyDown:
+			back--
+		case KeyPageUp:
+			back += u.BodyRows() - 1
+		case KeyPageDown:
+			back -= u.BodyRows() - 1
+		default:
+			// Typing brings the prompt back.
+			back = 0
+		}
+		switch key.Name {
 		case KeyChar:
-			if len(value) < max {
+			if len(value) < limit {
 				value = append(value, key.Ch)
 			}
 		case KeyBackspace:

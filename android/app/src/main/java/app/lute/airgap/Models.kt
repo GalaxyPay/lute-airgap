@@ -95,11 +95,13 @@ data class Review(
     companion object {
         fun parse(json: String): Review {
             val o = JSONObject(json)
-            val net = o.optJSONObject("network")
+            // Fields that decide what is shown in red or as known are read
+            // strictly: a missing one is an error, never a default.
+            val net = o.getJSONObject("network")
             return Review(
                 id = o.getString("id"),
                 request = o.getString("request"),
-                network = Network(net?.optString("name").orEmpty(), net?.optBoolean("known") ?: true, net?.optString("unit").orEmpty()),
+                network = Network(net.getString("name"), net.getBoolean("known"), net.getString("unit")),
                 toSign = o.getInt("toSign"),
                 total = o.getInt("total"),
                 fee = o.optString("fee", ""),
@@ -164,10 +166,10 @@ private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
 private fun JSONArray.strings() = (0 until length()).map { getString(it) }
 
-private fun JSONArray.warnings() = objects().map { Warning(it.getString("text"), it.optBoolean("danger")) }
+private fun JSONArray.warnings() = objects().map { Warning(it.getString("text"), it.getBoolean("danger")) }
 
 private fun JSONArray.fields() = objects().map {
-    Field(it.getString("label"), it.getString("value"), it.optBoolean("address"), it.optString("name", ""))
+    Field(it.getString("label"), it.getString("value"), it.getBoolean("address"), it.optString("name", ""))
 }
 
 private fun status(s: String) = when (s) {

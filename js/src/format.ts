@@ -7,6 +7,7 @@
 // Imports nothing but algosdk and touches neither Node nor the DOM.
 import {
   addressFromPQKey,
+  addressFromPQSig,
   base64ToBytes,
   bytesToBase64,
   decodeAddress,
@@ -126,14 +127,17 @@ export interface AccountsFile {
  * - `unsigned`: the request itself, not yet signed by the device.
  * - `missing-signature`: a transaction the device was asked to sign came
  *   back without a signature, as when it does not hold the key, or with
- *   another kind of signature than its key makes.
+ *   another kind of signature than the device makes (a multisig or logic
+ *   signature, or two at once).
  * - `not-a-transaction`: the keystore adapter was asked to sign bytes that
  *   are not a transaction, which an airgapped key never signs.
  * - `mismatch`: what came back is not what was requested: a different
  *   number of transactions, or a signature over another transaction.
  * - `key-mismatch`: a Falcon account whose address is not its public key's.
- * - `bad-signature`: a sign-in came back with a signature that does not
- *   verify under the signer's key.
+ * - `bad-signature`: a signature that does not verify under the signer's
+ *   key: on a sign-in, or on a transaction (an Ed25519 signature that fails,
+ *   a Falcon signature by another key, or one the wallet's Falcon verifier
+ *   rejects).
  * - `nothing-to-sign`: a request built with no transaction to sign.
  * - `closed`: a file submitted to a request already answered or cancelled.
  */
@@ -247,9 +251,32 @@ function checkId(id: unknown): string {
   return id;
 }
 
+/**
+ * Length in UTF-8 bytes, which is how the device (in Go) counts every
+ * length limit: a string under the limit in UTF-16 units can be over it in
+ * bytes, and the device would refuse the request.
+ */
+export function byteLength(s: string) {
+  return new TextEncoder().encode(s).length;
+}
+
+/** s cut to at most max UTF-8 bytes, never inside a character. */
+export function truncateBytes(s: string, max: number) {
+  if (byteLength(s) <= max) return s;
+  let out = "";
+  let n = 0;
+  for (const ch of s) {
+    const len = byteLength(ch);
+    if (n + len > max) break;
+    out += ch;
+    n += len;
+  }
+  return out;
+}
+
 function optionalString(v: unknown, field: string, max: number) {
   if (v === undefined) return undefined;
-  if (typeof v !== "string" || v.length > max)
+  if (typeof v !== "string" || byteLength(v) > max)
     throw new FormatError(`Malformed ${field}`, "malformed");
   return v;
 }
@@ -344,29 +371,7 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
     items.push(item);
   });
 
-  let assets: Record<string, AssetHint> | undefined;
-  if (data.assets !== undefined) {
-    if (!isObject(data.assets))
-      throw new FormatError("Malformed asset hints", "malformed");
-    assets = {};
-    for (const [key, raw] of Object.entries(data.assets)) {
-      if (!/^\d{1,20}$/.test(key) || !isObject(raw))
-        throw new FormatError("Malformed asset hints", "malformed");
-      const decimals = raw.decimals;
-      if (
-        typeof decimals !== "number" ||
-        !Number.isInteger(decimals) ||
-        decimals < 0 ||
-        decimals > 19
-      )
-        throw new FormatError(`Asset ${key} has invalid decimals`, "malformed");
-      assets[key] = {
-        decimals,
-        name: optionalString(raw.name, "asset name", 64),
-        unit: optionalString(raw.unit, "asset unit", 16),
-      };
-    }
-  }
+  const assets = checkAssets(data.assets);
 
   const file: TxnsFile = {
     format: TXNS_FORMAT,
@@ -380,6 +385,37 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
   return { file, items };
 }
 
+/** Asset hints as the device reads them, or a FormatError. */
+function checkAssets(v: unknown): Record<string, AssetHint> | undefined {
+  if (v === undefined) return undefined;
+  if (!isObject(v)) throw new FormatError("Malformed asset hints", "malformed");
+  const assets: Record<string, AssetHint> = {};
+  for (const [key, raw] of Object.entries(v)) {
+    if (!/^\d{1,20}$/.test(key) || !isObject(raw))
+      throw new FormatError("Malformed asset hints", "malformed");
+    const decimals = raw.decimals;
+    if (
+      typeof decimals !== "number" ||
+      !Number.isInteger(decimals) ||
+      decimals < 0 ||
+      decimals > 19
+    )
+      throw new FormatError(`Asset ${key} has invalid decimals`, "malformed");
+    const name = optionalString(raw.name, "asset name", 64);
+    const unit = optionalString(raw.unit, "asset unit", 16);
+    assets[key] = {
+      decimals,
+      ...(name !== undefined ? { name } : {}),
+      ...(unit !== undefined ? { unit } : {}),
+    };
+  }
+  return assets;
+}
+
+/**
+ * Builds a request, checked as the device will check it, so that a request
+ * the device would refuse fails here, where the wallet can say why.
+ */
 export function buildTxnsFile(
   id: string,
   items: { txn: Transaction; signer: string | null }[],
@@ -392,11 +428,23 @@ export function buildTxnsFile(
       `Request has more than ${MAX_TXNS} transactions`,
       "malformed"
     );
+  items.forEach((item, i) => {
+    if (item.signer !== null && !isValidAddress(item.signer))
+      throw new FormatError(
+        `Transaction ${i + 1} has an invalid signer`,
+        "malformed"
+      );
+  });
+  const created = optionalString(extra.created, "created", 64);
+  const origin = optionalString(extra.origin, "origin", 128);
+  const assets = checkAssets(extra.assets);
   return {
     format: TXNS_FORMAT,
     v: FORMAT_VERSION,
     id: checkId(id),
-    ...extra,
+    ...(created !== undefined ? { created } : {}),
+    ...(origin !== undefined ? { origin } : {}),
+    ...(assets !== undefined ? { assets } : {}),
     txns: items.map((i) => ({
       txn: bytesToBase64(i.txn.toByte()),
       signer: i.signer,
@@ -423,21 +471,69 @@ export function addSignatures(
 }
 
 /**
+ * Verifies a deterministic Falcon-1024 signature (in compressed form) over
+ * message under publicKey. This package has no Falcon of its own; a wallet
+ * that has one passes it in.
+ */
+export type FalconVerifier = (
+  message: Uint8Array,
+  signature: Uint8Array,
+  publicKey: Uint8Array
+) => boolean | Promise<boolean>;
+
+export interface SignatureCheck {
+  /**
+   * Checks Falcon signatures. Without it, a Falcon signature is only
+   * checked to be by the signer's key (its public key hashes to the
+   * signer's address), and the network checks the rest.
+   */
+  verifyFalcon?: FalconVerifier;
+}
+
+/** Ed25519 with the host's own WebCrypto. */
+async function ed25519Verify(
+  publicKey: Uint8Array,
+  message: Uint8Array,
+  signature: Uint8Array
+) {
+  if (signature.length !== 64) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    publicKey as BufferSource,
+    { name: "Ed25519" },
+    false,
+    ["verify"]
+  );
+  return crypto.subtle.verify(
+    { name: "Ed25519" },
+    key,
+    signature as BufferSource,
+    message as BufferSource
+  );
+}
+
+/**
  * The wallet's check that a signed file answers the request it made: same
- * id, same length, and every signed transaction byte-identical to the one
- * sent out. Returns the signed blobs by index, null where there was no
- * signer.
+ * id, same length, every signed transaction byte-identical to the one sent
+ * out, and signed by the key asked for. Returns the signed blobs by index,
+ * null where there was no signer.
  *
  * Everything is compared with the request the wallet holds, never with the
  * transactions written in the file, which could have been changed.
  *
- * It does not verify signatures; the network does, and a bad one can only
- * be rejected, never accepted for a different transaction.
+ * Each signature must be the one kind the device makes for its signer: a
+ * single Ed25519 signature (`sig`) or a single Falcon signature (`pqsig`),
+ * with `sgnr` naming the signer exactly when it is not the sender. An
+ * Ed25519 signature is verified here; a Falcon one must be by the key whose
+ * hash is the signer's address, and is verified when `check.verifyFalcon`
+ * is given. So what a wallet puts into a multisig or sends on is a
+ * signature it has checked, not one it trusts the file for.
  */
-export function matchSignedToRequest(
+export async function matchSignedToRequest(
   request: TxnsFile,
-  signed: DecodedTxns
-): (Uint8Array | null)[] {
+  signed: DecodedTxns,
+  check: SignatureCheck = {}
+): Promise<(Uint8Array | null)[]> {
   if (signed.file.id !== request.id)
     throw new FormatError(
       "This file is for a different request. Pick the file whose name matches the one you saved.",
@@ -450,9 +546,13 @@ export function matchSignedToRequest(
       "This request has not been signed yet. Take it to the airgapped device and sign it there first.",
       "unsigned"
     );
-  return request.txns.map((item, i) => {
+  const out: (Uint8Array | null)[] = [];
+  for (const [i, item] of request.txns.entries()) {
     const entry = signed.items[i]!.signed;
-    if (!item.signer) return null;
+    if (!item.signer) {
+      out.push(null);
+      continue;
+    }
     if (!entry)
       throw new FormatError(
         `Transaction ${i + 1} was not signed. The airgapped device may not hold the key for ${item.signer}.`,
@@ -472,14 +572,51 @@ export function matchSignedToRequest(
         `Signed transaction ${i + 1} is not the transaction that was requested`,
         "mismatch"
       );
-    const { sig, pqsig, msig, lsig } = entry.stxn;
-    if (!sig && !pqsig && !msig && !lsig)
+    const { txn, sig, pqsig, msig, lsig, sgnr } = entry.stxn;
+    if (msig || lsig || (sig && pqsig) || (!sig && !pqsig))
       throw new FormatError(
-        `Transaction ${i + 1} carries no signature`,
+        `Transaction ${i + 1} does not carry a signature by the key of ${item.signer}`,
         "missing-signature"
       );
-    return entry.blob;
-  });
+    const authorizer =
+      item.signer === txn.sender.toString() ? undefined : item.signer;
+    if (sgnr?.toString() !== authorizer)
+      throw new FormatError(
+        `Signed transaction ${i + 1} names another signer than the one asked for`,
+        "mismatch"
+      );
+    const message = txn.bytesToSign();
+    const bad = () =>
+      new FormatError(
+        `The signature on transaction ${i + 1} is not by the key of ${item.signer}. Sign the request on the device again.`,
+        "bad-signature"
+      );
+    if (sig) {
+      if (
+        !(await ed25519Verify(
+          decodeAddress(item.signer).publicKey,
+          message,
+          sig
+        ))
+      )
+        throw bad();
+    } else {
+      let by: string;
+      try {
+        by = addressFromPQSig(pqsig!).toString();
+      } catch {
+        throw bad();
+      }
+      if (by !== item.signer) throw bad();
+      if (
+        check.verifyFalcon &&
+        !(await check.verifyFalcon(message, pqsig!.sig, pqsig!.pk))
+      )
+        throw bad();
+    }
+    out.push(entry.blob);
+  }
+  return out;
 }
 
 /**
@@ -543,7 +680,7 @@ function checkDataFields(f: DataFields) {
       "The data to sign is missing or too big",
       "malformed"
     );
-  if (typeof f.domain !== "string" || !f.domain || f.domain.length > 255)
+  if (typeof f.domain !== "string" || !f.domain || byteLength(f.domain) > 255)
     throw new FormatError("Missing or malformed domain", "malformed");
   if (
     b64(f.authenticatorData, "The authenticator data").length >
@@ -556,12 +693,16 @@ function checkDataFields(f: DataFields) {
     ["scheme", 32],
   ] as const) {
     const v = f[k];
-    if (v !== undefined && (typeof v !== "string" || !v || v.length > max))
+    if (v !== undefined && (typeof v !== "string" || !v || byteLength(v) > max))
       throw new FormatError(`Malformed ${k}`, "malformed");
   }
   if (!Number.isInteger(f.scope))
     throw new FormatError("The request has no scope", "malformed");
-  if (typeof f.encoding !== "string" || !f.encoding || f.encoding.length > 32)
+  if (
+    typeof f.encoding !== "string" ||
+    !f.encoding ||
+    byteLength(f.encoding) > 32
+  )
     throw new FormatError("Missing or malformed encoding", "malformed");
 }
 
@@ -676,19 +817,10 @@ export async function verifyDataSignature(
   signature: Uint8Array
 ): Promise<boolean | undefined> {
   if ((file.scheme ?? "ed25519") !== "ed25519") return undefined;
-  if (signature.length !== 64) return false;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    decodeAddress(file.signer).publicKey as BufferSource,
-    { name: "Ed25519" },
-    false,
-    ["verify"]
-  );
-  return crypto.subtle.verify(
-    { name: "Ed25519" },
-    key,
-    signature as BufferSource,
-    (await dataBytesToSign(file)) as BufferSource
+  return ed25519Verify(
+    decodeAddress(file.signer).publicKey,
+    await dataBytesToSign(file),
+    signature
   );
 }
 
@@ -699,13 +831,17 @@ export function buildAccountsFile(accounts: AirgapAccount[]): AccountsFile {
 /**
  * Reads the accounts file the device writes. A Falcon entry must carry the
  * public key its address is a hash of, so a mismatched pair is refused here
- * instead of producing an account that can never be signed for.
+ * instead of producing an account that can never be signed for. An address
+ * may appear once, and a name may hold no control or invisible formatting
+ * characters, which could make two names look alike or reorder the text
+ * around them.
  */
 export function parseAccountsFile(contents: FileContents): AccountsFile {
   const data = parseJson(contents, "Accounts file");
   checkHeader(data, ACCOUNTS_FORMAT, "a Lute Airgap accounts file");
   if (!Array.isArray(data.accounts) || data.accounts.length > 1024)
     throw new FormatError("Accounts file has no account list", "malformed");
+  const seen = new Set<string>();
   const accounts = data.accounts.map((raw: unknown, i: number) => {
     const n = i + 1;
     if (!isObject(raw))
@@ -717,8 +853,19 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
         `Account ${n} has an unknown key type`,
         "malformed"
       );
+    if (seen.has(raw.addr))
+      throw new FormatError(
+        `Account ${raw.addr} is listed twice. Export the accounts from the device again.`,
+        "malformed"
+      );
+    seen.add(raw.addr);
     const acct: AirgapAccount = { addr: raw.addr, type: raw.type };
     const name = optionalString(raw.name, "account name", 64);
+    if (name && /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name))
+      throw new FormatError(
+        `Account ${n} has a name with control or invisible characters`,
+        "malformed"
+      );
     if (name) acct.name = name;
     if (raw.type === "falcon25") {
       const pk = b64(raw.falconPk, `Account ${n} public key`);

@@ -64,10 +64,16 @@ This is a request after signing. Before signing there is no `stxn`.
   transaction that is included only so the person signing can see the whole
   atomic group.
 - `txns[].stxn`: added by the signer; see [Signatures](#signatures).
-- `assets`: optional, keyed by asset id. `decimals` is required in each entry.
-- `created`, `origin`: optional, for troubleshooting. Neither is shown when
-  the request is reviewed.
+- `assets`: optional, keyed by asset id (1 to 20 digits). `decimals` is
+  required in each entry, an integer from 0 to 19; `name` is at most 64
+  bytes and `unit` at most 16.
+- `created`, `origin`: optional, for troubleshooting, at most 64 and 128
+  bytes. Neither is shown when the request is reviewed.
 - At most 256 transactions and 4 MiB.
+
+Every length limit in these files is in bytes of UTF-8, as the signer (in
+Go) counts them, not in characters: a name of 30 CJK characters is 90
+bytes.
 
 A wallet must put **every** transaction of an atomic group in the file, in
 group order, whether or not the device signs it. The signer recomputes each
@@ -103,10 +109,17 @@ any Algorand tool can send the result as it is.
 A wallet accepting this file must check that the `id` and length match its
 request, that each `stxn` is the canonical encoding of what it decodes to
 (so the bytes it sends are the bytes it checked), and that the transaction
-inside each `stxn` is byte-identical to the one it sent. It compares with the request it holds itself, not with the
-`txn` fields of the returned file, which a compromised stick could change.
-`matchSignedToRequest` in the npm package ([js/src/format.ts](../js/src/format.ts))
-does this, and `SigningRequest.submit` calls it.
+inside each `stxn` is byte-identical to the one it sent. It compares with
+the request it holds itself, not with the `txn` fields of the returned
+file, which a compromised stick could change. It should then check the
+signature: exactly one of `sig` and `pqsig`, never `msig` or `lsig`;
+`sgnr` set to the requested signer exactly when that is not the sender; an
+Ed25519 signature that verifies under the signer's address; a Falcon
+signature whose public key hashes to the signer's address, and that
+verifies. `matchSignedToRequest` in the npm package
+([js/src/format.ts](../js/src/format.ts)) does all of this (Falcon
+verification with a verifier the wallet passes in), and
+`SigningRequest.submit` calls it.
 
 ## Sign-ins: `lute-airgap/data`
 
@@ -144,11 +157,11 @@ The fields are ARC-60's `StdSigData` and metadata, except `signer`:
   account the account's address (a hash of its public key).
 - `data`: base64 of the message, a SIWA object written as canonical JSON
   (RFC 8785), at most 16 KiB.
-- `domain`: the site asking.
+- `domain`: the site asking, at most 255 bytes.
 - `authenticatorData`: base64, at most 1024 bytes, starting with
   `sha256(domain)`.
-- `requestId`, `hdPath`, `scheme`: optional. `scheme` is `ed25519` (the
-  default) or `falcon-1024-det`.
+- `requestId`, `hdPath`, `scheme`: optional, at most 128, 64 and 32 bytes.
+  `scheme` is `ed25519` (the default) or `falcon-1024-det`.
 - `scope`: `1` (AUTH). `encoding`: `base64`.
 - `signature`: added by the signer: a bare 64-byte Ed25519 signature, or a
   compressed Falcon-1024 signature, base64.
@@ -174,6 +187,13 @@ Lute checks them (`src/classes/LuteData.ts`):
    and `xhd`, `falcon-1024-det` for `falcon25`.
 6. `hdPath`, when present, is the xhd account's own path; it is refused for
    other keys.
+7. The 64 bytes to sign, `sha256(data) || sha256(authenticatorData)`, do
+   not begin with `Program`, `MsigProgram` or `ProgData`, the prefixes
+   under which Algorand verifies an Ed25519 signature for a logic
+   signature or a program. A site that could grind its message to one of
+   them would get a sign-in signature that authorizes spending; see
+   [security-model.md, Signing in](security-model.md#signing-in). Lute
+   refuses the same prefixes for every sign-in.
 
 The signer then signs `sha256(data) || sha256(authenticatorData)`, 64
 bytes it computes itself, as Lute and Pera do. ARC-60 is still a draft, and
@@ -227,6 +247,9 @@ field are as it sent them, and should verify the signature.
   a wallet must derive the address from it and refuse a mismatch, as the npm
   package's `parseAccountsFile` does. A wallet needs the key to shape fee
   simulations before any signature exists.
+- `name`: optional, at most 64 bytes. Names are unique on a device. The npm
+  package refuses a file that lists an address twice, or a name with
+  control or invisible formatting characters.
 
 ## QR transfer: `LA1`
 

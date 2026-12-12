@@ -37,8 +37,14 @@ type Platform interface {
 	// Appliance is true on the booted stick and false in development.
 	Appliance() bool
 	Airgap() AirgapReport
-	// DataDir is the folder holding the keystore.
+	// DataDir is the folder holding the keystore. On the stick it finds
+	// and mounts the key partition first.
 	DataDir() (string, error)
+	// CheckKeys confirms that the folder DataDir gave is still on the only
+	// key partition attached. It is called before the keystore is created,
+	// opened or written: a stick that appeared since the start would make
+	// the key partition ambiguous.
+	CheckKeys() error
 	// MountTransfer mounts whatever transfer media are attached.
 	MountTransfer() []Volume
 	// ReleaseTransfer flushes and unmounts; the stick can then be pulled.
@@ -221,18 +227,96 @@ func mountedAt(point string) (device string, ok bool) {
 	return "", false
 }
 
-func (*Appliance) DataDir() (string, error) {
-	if _, ok := mountedAt(dataMount); !ok {
-		return "", errors.New("The key storage partition of this stick could not be opened. The stick may be damaged or was not written completely. Create it again from the official image.")
+// keysLock serializes DataDir between sessions; /run is a tmpfs.
+const keysLock = "/run/lute-airgap-keys.lock"
+
+// errNoKeys is DataDir's error when no key partition is found or mounted.
+var errNoKeys = errors.New("The key storage partition of this stick could not be opened. The stick may be damaged or was not written completely. Create it again from the official image.")
+
+// DataDir finds this stick's key partition and mounts it at /data, unless
+// it is mounted already (the signer was restarted). Only an ext4 file
+// system labeled LUTEKEYS counts, found by reading superblocks: nothing on
+// another stick is mounted to find it, and when two disks offer one,
+// neither is mounted.
+func (a *Appliance) DataDir() (string, error) {
+	// The test image runs a second session on the serial port: one at a
+	// time decides and mounts.
+	if lock, err := os.OpenFile(keysLock, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		defer lock.Close()
+		_ = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
 	}
-	if err := oneKeysPartition(keysPartitions()); err != nil {
+	if _, ok := mountedAt(dataMount); !ok {
+		found := waitForKeys(keysPartitions, time.Now, time.Sleep)
+		if err := oneKeysPartition(found); err != nil {
+			return "", err
+		}
+		if len(found) == 0 {
+			return "", errNoKeys
+		}
+		flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC | unix.MS_NOATIME)
+		if err := unix.Mount("/dev/"+found[0], dataMount, "ext4", flags, ""); err != nil {
+			return "", errNoKeys
+		}
+		_ = os.Chmod(dataMount, 0o700)
+	}
+	if err := a.CheckKeys(); err != nil {
 		return "", err
 	}
 	return dataMount, nil
 }
 
+// CheckKeys confirms that /data is mounted from the only key partition
+// attached.
+func (*Appliance) CheckKeys() error {
+	dev, ok := mountedAt(dataMount)
+	if !ok {
+		return errNoKeys
+	}
+	found := keysPartitions()
+	if err := oneKeysPartition(found); err != nil {
+		return err
+	}
+	if len(found) != 1 || "/dev/"+found[0] != dev {
+		return errNoKeys
+	}
+	return nil
+}
+
+// Waiting for the key partition: a USB stick can take a few seconds to
+// appear after the kernel starts, and a second one may appear after the
+// first. The search ends when what is found has stayed the same for
+// keysSettle, or at once when two are found, and gives up after keysWait.
+const (
+	keysSettle = 2 * time.Second
+	keysWait   = 20 * time.Second
+	keysPoll   = 250 * time.Millisecond
+)
+
+// waitForKeys polls scan until its answer settles. now and sleep are the
+// clock, which tests replace.
+func waitForKeys(scan func() []string, now func() time.Time, sleep func(time.Duration)) []string {
+	start := now()
+	last := scan()
+	since := start
+	for {
+		t := now()
+		switch {
+		case len(last) > 1:
+			return last
+		case len(last) == 1 && t.Sub(since) >= keysSettle:
+			return last
+		case t.Sub(start) >= keysWait:
+			return last
+		}
+		sleep(keysPoll)
+		if next := scan(); strings.Join(next, " ") != strings.Join(last, " ") {
+			last, since = next, now()
+		}
+	}
+}
+
 // keysLabel is the label of the keys partition (post-image.sh), by which
-// init finds it and mounts it at /data.
+// DataDir finds it and mounts it at /data.
 const keysLabel = "LUTEKEYS"
 
 // keysPartitions lists the block devices holding an ext4 file system
@@ -268,9 +352,10 @@ func ext4Label(sb []byte) string {
 }
 
 // oneKeysPartition refuses when more than one disk offers a keys partition.
-// Init mounts whichever it finds first, so a transfer stick carrying one
-// could be taken for this stick's own: a keystore set up or restored there
-// would then travel to the online computer.
+// Nothing tells two such partitions apart (every stick is written from the
+// same image), so a transfer stick carrying one could be taken for this
+// stick's own: a keystore set up or restored there would then travel to the
+// online computer.
 func oneKeysPartition(found []string) error {
 	if len(found) > 1 {
 		return fmt.Errorf("More than one stick with a Lute Airgap key partition is attached (%s), so this stick's own cannot be told apart. Unplug every stick but this one, then start again.", strings.Join(found, ", "))
@@ -685,6 +770,8 @@ func (*Dev) Airgap() AirgapReport {
 		"Use only throwaway keys here.",
 	}}
 }
+
+func (*Dev) CheckKeys() error { return nil }
 
 func (d *Dev) DataDir() (string, error) {
 	dir := filepath.Join(d.Root, "data")

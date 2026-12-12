@@ -25,6 +25,10 @@
 #   ./build.sh apk-keygen OUT makes the APK signing key (PKCS#12) at OUT, outside
 #                             the repository, and its release/lute-airgap-apk.sha256
 #   ./build.sh aar            signer/mobile as android/app/libs/signer.aar (arm64)
+#   ./build.sh gradle-verify  rewrites android/app/gradle/verification-metadata.xml,
+#                             the SHA-256 of every plugin and library Gradle
+#                             downloads, after a dependency changes; Gradle
+#                             refuses any artifact whose hash is not listed
 #   ./build.sh shell          a shell in the build container
 #
 # The release public keys are built in, as for the stick (signer/build.sh):
@@ -252,11 +256,24 @@ aar)
 	aar "${VERSION:-$(cat "$repo/signer/VERSION")}" "$(keys_from $keyfiles)"
 	echo "android/app/libs/signer.aar"
 	;;
+gradle-verify)
+	# Every task a build runs, so every artifact any of them resolves is
+	# listed, from an empty Gradle home: with a warm cache Gradle leaves out
+	# metadata it already holds (BOMs, parent POMs), which a fresh machine
+	# such as CI then downloads and refuses. Review the diff before
+	# committing it: a hash that changed for a version that did not is a
+	# substituted artifact.
+	aar dev ""
+	# Removed in the container, which wrote it, as root.
+	run -w /repo/android/app -- sh -c 'rm -f gradle/verification-metadata.xml && home=$(mktemp -d) && gradle --no-daemon -q --gradle-user-home "$home" \
+		--write-verification-metadata sha256 clean assembleDebug assembleRelease testDebugUnitTest'
+	echo "android/app/gradle/verification-metadata.xml"
+	;;
 shell)
 	run -it -- bash
 	;;
 *)
-	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|demo-screens|aar|shell]" >&2
+	echo "usage: $0 [app|app-dev|dev-update|release|sign|verify-apk|apk-keygen|app-test|demo-screens|aar|gradle-verify|shell]" >&2
 	exit 2
 	;;
 esac

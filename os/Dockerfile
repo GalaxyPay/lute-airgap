@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         bc bison build-essential bzip2 ca-certificates cpio file flex git gzip \
         libelf-dev libncurses-dev libssl-dev patch perl python3 rsync sed tar \
         unzip wget xz-utils zstd \
-        dosfstools fdisk mtools ovmf python3-pexpect qemu-system-x86 \
+        dosfstools e2fsprogs fdisk mtools ovmf python3-pexpect qemu-system-x86 \
     && rm -rf /var/lib/apt/lists/*
 
 # Buildroot refuses some steps as root, and a build should not need it.

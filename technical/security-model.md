@@ -51,20 +51,52 @@ disks cannot be read or written. The system runs entirely from RAM. There
 is no swap, hibernation, suspend or core dump, and freed memory is zeroed
 (`INIT_ON_FREE_DEFAULT_ON`).
 
+### The keys partition
+
+[platform.go](../signer/internal/platform/platform.go), `DataDir`. The
+keystore is on the boot stick's ext4 partition labeled `LUTEKEYS`. The
+signer finds it itself, reading only the superblock of each block device,
+and mounts it `nosuid,nodev,noexec`; no script or BusyBox tool looks for it
+by label (BusyBox's `findfs` and `blkid`, which would match a FAT volume
+labeled `LUTEKEYS` too, are not built in).
+
+- Before looking, it waits for the USB devices to settle (no change for 2
+  seconds, at most 20).
+- Exactly one such partition must exist. Every stick is written from the
+  same image, so nothing tells two apart: a transfer stick carrying one
+  could otherwise be taken for the boot stick's own, and a keystore set up
+  or restored there would travel to the online computer. With more than
+  one, the signer refuses to open or create a keystore.
+- The count is checked again before the keystore is created or opened, and
+  before every write to it, so a stick that appears later is caught before
+  anything is written.
+- A lock file keeps two sessions from writing at once.
+
+The transfer stick, which the online computer writes, is read only as FAT
+or exFAT.
+
 ### Keys at rest
 
 [keystore.go](../signer/internal/keystore/keystore.go). The keystore is a file on the
-boot stick's second partition.
+boot stick's second partition (format version 2).
 
 - A random 256-bit master key encrypts each account's 32-byte seed with
   AES-256-GCM: for an xHD account, the 32 bytes of BIP39 entropy, stored
   again in a record of its own for each account of the phrase. The account
   type and address are bound in as associated data, so a record moved
-  under another address fails to decrypt. An xHD record's path is not
-  encrypted, but it determines the address with the seed, so a changed path
-  fails the check below.
+  under another address fails to decrypt.
+- The list of accounts (names, addresses, key types, xHD paths, Falcon
+  public keys, and each sealed seed) is itself sealed under the master key,
+  as one AES-256-GCM blob with a fresh nonce at every save. Nothing about
+  the accounts can be read from the file, or changed in it, without the
+  passphrase: the file shows only that a keystore exists and its Argon2id
+  parameters. Seeds stay sealed inside it, so each is decrypted only when
+  it is used.
 - The master key is wrapped under a key derived from the passphrase with
-  Argon2id: 512 MiB, 3 passes, 4 lanes, random 16-byte salt.
+  Argon2id: 512 MiB, 3 passes, 4 lanes, random 16-byte salt. The whole KDF
+  block (salt, cost, and on the phone the hardware binding) is bound into
+  the wrapped key as associated data, so a file whose cost was lowered, or
+  whose binding was removed, does not open.
 - On use, the address is re-derived from the decrypted seed and compared
   with the record before anything is signed.
 - Writes go to a temporary file, are flushed, and renamed into place, so a
@@ -79,11 +111,21 @@ boot stick's second partition.
   held, not accounts added since.
 - A file whose Argon2id cost is out of bounds (over 4 GiB, over 64 passes)
   or whose wrapped master key is malformed is reported as damaged, never
-  as a wrong passphrase.
+  as a wrong passphrase. Version 1 files, from before the first public
+  release, are not read.
+- Account names are unique (compared after Unicode normalization, trimmed
+  and without regard to case), so an account cannot be added under the
+  name of one the owner already knows.
 
 A stolen stick therefore gives an attacker an offline guessing attack
 against the passphrase, at about one guess per second per 512 MiB of memory
-they commit. The passphrase should be several random words.
+they commit. The passphrase rule
+([weak.go](../signer/internal/keystore/weak.go), `PassphraseProblem`)
+asks for at least 16 characters, and refuses ones that are mostly a
+keyboard or alphabet run, a repeated unit, a common word or password, or a
+famous phrase, once those are taken out (what is left must be at least 8
+characters). This is a floor, not a strength meter: the advice is several
+random words.
 
 ### Key generation
 
@@ -137,12 +179,18 @@ transaction bytes in the request.
 - The group id of every atomic group is recomputed from the transactions in
   the file. A group with a member missing is flagged, because the missing
   transactions would execute together with the signed ones.
-- Text taken from the file has control characters replaced before it
-  reaches the screen (`Printable` in
-  [review.go](../signer/internal/review/review.go)), and so do invisible
-  format characters: bidirectional overrides, which on the phone could show
-  a name in a different order from its bytes, and zero-width characters,
-  which could make two different names look the same. Every screen is also written through one filter
+- Text taken from the file has control characters replaced with `?`
+  before it reaches the screen (`Printable` in
+  [review.go](../signer/internal/review/review.go)): C0 and C1 controls,
+  DEL, invalid UTF-8, every Unicode format character (category Cf, which
+  includes the bidirectional overrides and isolates, zero-width spaces and
+  joiners, the word joiner and the byte order mark), and the line and
+  paragraph separators. Bidirectional overrides could show a name on the
+  phone in a different order from its bytes; zero-width characters could
+  make two different names look the same. On the stick, wide (East Asian)
+  characters are measured as two columns when text is wrapped, so a line of
+  them cannot run off the screen and push the prompt below it out of view
+  ([ui.go](../signer/internal/tui/ui.go), `Cells`). Every screen is also written through one filter
   (`Safe` in [ui.go](../signer/internal/tui/ui.go)) that lets through no
   control sequence but the interface's own colors, so text that arrives by
   another path, such as a file name inside an error message, cannot move
@@ -166,6 +214,22 @@ a site treat the person as the account's owner.
   msgpack transaction, which with a sender and a genesis hash alone is over
   64 bytes. `Key.SignData` in [keys.go](../signer/internal/keys/keys.go)
   takes only those 64 bytes.
+- Those 64 bytes are refused if they begin with `Program`, `MsigProgram`
+  or `ProgData` (`CheckData` in [keys.go](../signer/internal/keys/keys.go),
+  run when the request is checked and again in `SignData`, for every key
+  type). The two hashes are the site's to choose, through the message's
+  nonce, so with about 2^77 SHA-256 operations, done once, someone could
+  find a message whose 64 bytes read `Program` followed by a tiny program
+  that always approves. Algorand verifies a delegated logic signature as an
+  Ed25519 signature over `Program` and the program, with no address in it:
+  one sign-in by any account would then let its holder spend everything in
+  that account. `MsigProgram` (the same for a multisig account) and
+  `ProgData` (data signed for a program to check) are refused as a cheap
+  backstop. `TX` is not, since no transaction is that short, and neither is
+  `MX`, the prefix of the older message signing, which nothing on chain
+  verifies. A refused sign-in simply fails, and the site can ask again: a
+  new one differs. Lute applies the same refusal to every sign-in it
+  signs, airgapped or not.
 - Every field of the message is shown, the account and the key that signs
   (when they differ) in full, with the message raw on Tab or Show raw. Two
   cautions stand on every sign-in: the device cannot see which site asked,
@@ -185,9 +249,12 @@ asks for depends on what could be wrong:
 
 | Situation                          | To sign          |
 | ---------------------------------- | ---------------- |
-| Nothing flagged                    | Enter            |
-| The review raised any warning      | the word `yes`   |
+| Nothing flagged, or cautions only  | Enter            |
+| The review raised a red warning    | the word `yes`   |
 | The keyboard may not be the user's | a six-digit code |
+
+Yellow cautions are shown, on the transaction's screen and again in the
+summary, and need nothing more.
 
 The word guards against agreeing by habit. The code guards against blind
 keystroke injection: a transfer stick with malicious firmware can present
@@ -230,7 +297,12 @@ that injects keystrokes through a keyboard the user already trusts (a
 compromised hub or KVM that both carries the real keyboard and types on its
 own) is not detected, and would need only Enter for a request without
 warnings. Opening the keystore and showing a recovery phrase always require
-the passphrase.
+the passphrase, and so does every change to the keystore that a typing
+device could use: restoring an account (which could plant a key the
+attacker holds under a familiar name), removing one, and making auto-lock
+longer or turning it off. Creating an account and adding one from a phrase
+already on the device need no passphrase: the attacker cannot know those
+keys.
 
 ### Why the transfer files are not on the boot stick
 
@@ -269,14 +341,23 @@ checked over the bytes held in memory, and those bytes are what is written.
 A stick that started clean therefore only ever runs releases.
 
 The boot partition is mounted only while an update is written, and only by
-the signer. The new system file is written beside the old one, read back,
-then renamed over it, so a failure leaves the old system in place. The keys
-partition is not touched.
+the signer. The new system file is written beside the old one, flushed,
+read back and compared, then renamed over it. The read-back may come from
+the kernel's cache rather than the stick, so it catches a short write, not
+a stick that stores something else. The boot partition is FAT, where a
+rename is not atomic: power lost at that moment can leave neither file in
+place. There is no fallback system to start instead, and writing the image
+again erases the keys partition, so the recovery phrases are the way back.
+The keys partition is not touched by an update.
 
 What this adds to the attack surface: whoever holds a release key can make
 an update that every stick will accept, if its owner chooses to install it.
-The key lives only in the release workflow's secrets and an offline backup;
-see README, Releasing, for replacing it. Version numbers only go up, so an
+The key lives only in the release workflow's secrets and an offline backup.
+The workflow uses it in a job of its own that runs none of the build's
+third-party code (npm, Gradle, Buildroot): the jobs that build have no
+secrets, and only hand over what they built
+([release.yml](../.github/workflows/release.yml)). See README, Releasing,
+for that and for replacing the key. Version numbers only go up, so an
 older signed release with a known flaw cannot be installed over a newer one.
 
 ### Locking
@@ -337,8 +418,13 @@ its API to the app.
 - Seeds and the master key never leave Go. The app gets accounts,
   reviews and signed files, as JSON or bytes.
 - A request, transactions or a sign-in, is signed only as it was
-  reviewed: `Review` keeps the request and returns an id, and `Sign` takes that id, signs those bytes once, and
-  forgets them. Kotlin cannot substitute other bytes.
+  reviewed: `Review` keeps the request and returns an id, and `Sign` takes
+  that id, signs those bytes once, and forgets them. Kotlin cannot
+  substitute other bytes. Only one review is held at a time: a new one
+  discards the last.
+- `Sign` also takes the number of red warnings the user acknowledged, and
+  refuses unless it is all of them, as Go counted them. A bug in the UI
+  that let the slide through early still signs nothing.
 - The rules the stick applies are the same code, moved into
   [internal/core](../signer/internal/core/core.go): signing, the rule for
   when a review needs extra care, and the update check.
@@ -369,13 +455,13 @@ code. Android has networking, radios and other apps, and the app cannot
 remove them. It can refuse to use them itself, and refuse to open keys
 when the phone is not offline:
 
-| Layer      | Mechanism                                                                                                                                                                                                                                                    | Where                                                                           |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| Permission | The manifest has no `INTERNET` permission, so Android refuses the app any socket. `ACCESS_NETWORK_STATE` lets it see networks, not use them.                                                                                                                 | [AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml)              |
-| Check      | Before keys are opened or used, the app tries to open a socket, and reports whether airplane mode is on, whether the phone has any network, and the state of Wi-Fi, Bluetooth, NFC, USB debugging and accessibility services.                                | [Facts.kt](../android/app/src/main/java/app/lute/airgap/Facts.kt)               |
-| Policy     | Keys stay locked if the socket opens, airplane mode is off, the phone is on any network (other apps and the phone itself could use it), or a third-party accessibility service is enabled. Wi-Fi or Bluetooth radios on, NFC and USB debugging are warnings. | [policy.go](../signer/mobile/policy.go)                                         |
-| Live       | A change of airplane mode or network while keys are open locks them at once.                                                                                                                                                                                 | [MainActivity.kt](../android/app/src/main/java/app/lute/airgap/MainActivity.kt) |
-| Tier 2     | Wi-Fi, Bluetooth and mobile networks cannot be configured, Bluetooth is held off, and no other app can be installed or run.                                                                                                                                  | [Lockdown.kt](../android/app/src/main/java/app/lute/airgap/Lockdown.kt)         |
+| Layer      | Mechanism                                                                                                                                                                                                                                                                      | Where                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| Permission | The manifest has no `INTERNET` permission, so Android refuses the app any socket. `ACCESS_NETWORK_STATE` lets it see networks, not use them.                                                                                                                                   | [AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml)              |
+| Check      | Before keys are opened or used, the app tries to open a socket, and reports whether airplane mode is on, whether the phone has any network, and the state of Wi-Fi, Bluetooth, NFC, USB debugging and accessibility services.                                                  | [Facts.kt](../android/app/src/main/java/app/lute/airgap/Facts.kt)               |
+| Policy     | Keys stay locked if the socket opens, airplane mode is off, the phone is on any network (other apps and the phone itself could use it), a third-party accessibility service is enabled, or USB or wireless debugging is on. Wi-Fi or Bluetooth radios on and NFC are warnings. | [policy.go](../signer/mobile/policy.go)                                         |
+| Live       | A change of airplane mode or network while keys are open locks them at once.                                                                                                                                                                                                   | [MainActivity.kt](../android/app/src/main/java/app/lute/airgap/MainActivity.kt) |
+| Tier 2     | Wi-Fi, Bluetooth and mobile networks cannot be configured, Bluetooth is held off, and no other app can be installed or run.                                                                                                                                                    | [Lockdown.kt](../android/app/src/main/java/app/lute/airgap/Lockdown.kt)         |
 
 This is a check, not a guarantee. The phone stays offline because its
 owner keeps it so: no SIM, airplane mode on, Wi-Fi off, nothing else
@@ -397,8 +483,9 @@ it on every use instead, and offers a button to the network settings
   thumbnails. `allowBackup` is off, and the data extraction rules exclude
   everything from cloud backup and from device-to-device transfer, so the
   keystore does not move to a new phone.
-- Touches are ignored while another app's window covers any part of this
-  one (`filterTouchesWhenObscured`, and the partly-obscured flag checked in
+- Touches are ignored while another app's window covers the point
+  touched (`filterTouchesWhenObscured`), and, from Android 10, while one
+  covers any part of this window (the partly-obscured flag, checked in
   `dispatchTouchEvent`), so an overlay cannot show a false review above
   the slider. From Android 12 other apps' overlays are hidden over the
   window altogether.
@@ -451,10 +538,11 @@ read the screen and perform gestures. Keys stay locked while any that is
 not part of the system image is enabled, whether or not it is running at
 that moment ([Facts.kt](../android/app/src/main/java/app/lute/airgap/Facts.kt)
 reads the enabled list from Android's settings as well as asking which are
-running); in tier 2, only the system's are permitted at all. USB debugging
-is a warning, not a block: an attached computer with debugging allowed
-could inject taps, so the guide has it off. Overlays are handled by `filterTouchesWhenObscured`
-above.
+running); in tier 2, only the system's are permitted at all. USB and wireless
+debugging lock the keys too: a computer with debugging allowed can read
+the screen and inject taps (the dev build only warns, for emulators). In
+tier 2 the lockdown turns debugging off before keys are first made.
+Overlays are handled by `filterTouchesWhenObscured` above.
 
 ### Keys at rest on the phone
 
@@ -470,9 +558,13 @@ The file records the binding (`"hw": "android-keystore"` in its KDF), and
 it opens nowhere else:
 
 - A copy of the file taken off the phone cannot be attacked with
-  passphrase guesses on other machines. Each guess needs this phone's
-  hardware key, so guesses run one at a time, on the phone, at the full
-  Argon2id cost, by an attacker who must first run code as the app.
+  passphrase guesses on other machines alone: each guess needs one HMAC by
+  this phone's hardware key, which only code running as the app can ask
+  for. Such an attacker can run Argon2id for its guesses elsewhere, on
+  hardware of its own, and use the phone only for the HMAC step, so for
+  them the phone's rate is that of the HMAC, not of Argon2id; the guesses
+  are limited by the hardware's speed and by staying on the phone, not by
+  the passphrase's cost.
 - Go decides: it makes the hardware key when the keystore is set up (and
   never over an existing keystore), refuses a keystore without the binding,
   and refuses a key Android reports as held in software (the dev build
@@ -548,7 +640,9 @@ applied at every resume of the app, so anything lifted comes back:
 
 "Release this phone" undoes all of it and gives up device ownership. It
 takes the passphrase, but neither open keys nor a passing airgap check, so
-a lockdown that goes wrong can always be undone. It is on the Device
+a lockdown that goes wrong can be undone. Checking the passphrase needs the
+keystore and the hardware key, so a phone that has lost either can only be
+released by a factory reset, which is never restricted. It is on the Device
 screen, and, kept out of the way, on the help page behind the Unlock
 screen's **?**, which explains the lockdown.
 
@@ -556,10 +650,15 @@ screen's **?**, which explains the lockdown.
 
 The first install is trusted on first use, as writing the stick is. The
 guide has the user check the APK's minisign signature (trusted comment
-`lute-airgap-android <version>`) on the computer, and then compare the
-APK signing certificate's SHA-256, which the app shows on its Device
-page, with the published one
+`lute-airgap-android <version>`), and then compare the APK signing
+certificate's SHA-256, which the app shows on its Device page, with the
+published one
 ([release/lute-airgap-apk.sha256](../release/lute-airgap-apk.sha256)).
+Both checks are only as good as the computer that runs them, and the
+Device page is the app's own claim about itself: an app that was swapped
+would show what it liked. So the guide has the signature checked on a
+second computer, and the certificate is best checked from the APK file
+there too (`apksigner verify --print-certs`).
 
 Updates come on a USB stick, as `lute-airgap-android-update-<version>.tar`
 ([file-format.md](file-format.md#update-packages)),
@@ -622,6 +721,10 @@ no independent review):
 4. **The camera and QR decoder are attack surface**, though memory-safe.
 5. **Updates bring back a USB file system** for the moment one is read,
    parsed by Android, in tier 2 as in tier 1.
+6. **External pointer movement is not filtered.** Touches and key presses
+   from external devices are ignored, but hover and scroll events from an
+   external mouse are not yet. They cannot press a button or slide, but
+   they can scroll a review page to its end.
 
 ## Limits
 

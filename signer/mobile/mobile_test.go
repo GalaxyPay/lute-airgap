@@ -126,7 +126,8 @@ func TestPolicy(t *testing.T) {
 		{"socket", facts(FactsJSON{AirplaneMode: true, SocketOpened: true}), false, false},
 		{"connected to Wi-Fi in airplane mode", facts(FactsJSON{AirplaneMode: true, WifiOn: true, NetworkConnected: true}), false, false},
 		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []string{"com.evil/.Tapper"}}), false, false},
-		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true, DebuggingEnabled: true}), true, false},
+		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true}), true, false},
+		{"debugging", facts(FactsJSON{AirplaneMode: true, DebuggingEnabled: true}), dev, false},
 		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
 		{"owner, restriction missing", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()[1:]}), true, false},
 		{"bluetooth setting on, radio held off", facts(FactsJSON{AirplaneMode: true, BluetoothOn: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
@@ -309,19 +310,19 @@ func TestReviewAndSign(t *testing.T) {
 
 	// Signing re-checks the airgap, and failing it locks.
 	var ae *AirgapError
-	if _, err := s.Sign(rv.ID, facts(FactsJSON{})); !errors.As(err, &ae) {
+	if _, err := s.Sign(rv.ID, rv.Dangers, facts(FactsJSON{})); !errors.As(err, &ae) {
 		t.Fatalf("signed with airplane mode off: %v", err)
 	}
 	if s.Unlocked() {
 		t.Fatal("still unlocked after the airgap failed")
 	}
 	s.Unlock(pass, offline)
-	if _, err := s.Sign(rv.ID, offline); !IsNoReview(err) {
+	if _, err := s.Sign(rv.ID, rv.Dangers, offline); !IsNoReview(err) {
 		t.Fatalf("a review survived a lock: %v", err)
 	}
 
 	rv = decode[ReviewJSON](t)(s.Review(req))
-	signed, err := s.Sign(rv.ID, offline)
+	signed, err := s.Sign(rv.ID, rv.Dangers, offline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,10 +342,10 @@ func TestReviewAndSign(t *testing.T) {
 	if file.Txns[0].Stxn == "" || file.Txns[1].Stxn == "" || file.Txns[2].Stxn != "" {
 		t.Fatal("signatures are not where they belong")
 	}
-	if _, err := s.Sign(rv.ID, offline); !IsNoReview(err) {
+	if _, err := s.Sign(rv.ID, rv.Dangers, offline); !IsNoReview(err) {
 		t.Fatalf("signed the same review twice: %v", err)
 	}
-	if _, err := s.Sign("made-up", offline); !IsNoReview(err) {
+	if _, err := s.Sign("made-up", 0, offline); !IsNoReview(err) {
 		t.Fatalf("signed an unknown review: %v", err)
 	}
 }
@@ -362,7 +363,7 @@ func TestReviewAndSignSignIn(t *testing.T) {
 		!strings.Contains(rv.Data.Raw, `"domain": "example.com"`) {
 		t.Fatalf("data %+v, warnings %+v", rv.Data, rv.Warnings)
 	}
-	signed, err := s.Sign(rv.ID, offline)
+	signed, err := s.Sign(rv.ID, rv.Dangers, offline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +380,7 @@ func TestReviewAndSignSignIn(t *testing.T) {
 	if !ed25519.Verify(pk[:], msg[:], got.Signature) {
 		t.Fatal("the signature does not verify")
 	}
-	if _, err := s.Sign(rv.ID, offline); !IsNoReview(err) {
+	if _, err := s.Sign(rv.ID, rv.Dangers, offline); !IsNoReview(err) {
 		t.Fatalf("signed the same review twice: %v", err)
 	}
 
@@ -389,7 +390,7 @@ func TestReviewAndSignSignIn(t *testing.T) {
 	if rv.CanSign || rv.Data.Status != "noKey" {
 		t.Fatalf("review %+v", rv)
 	}
-	if _, err := s.Sign(rv.ID, offline); err == nil {
+	if _, err := s.Sign(rv.ID, rv.Dangers, offline); err == nil {
 		t.Fatal("signed without the key")
 	}
 	// One that does not suit the key is refused before review.
@@ -433,7 +434,7 @@ func TestNothingToSign(t *testing.T) {
 	if rv.CanSign || rv.Txns[0].Status != "noKey" {
 		t.Fatalf("review %+v", rv)
 	}
-	if _, err := s.Sign(rv.ID, offline); err == nil {
+	if _, err := s.Sign(rv.ID, rv.Dangers, offline); err == nil {
 		t.Fatal("signed a request with nothing to sign")
 	}
 }
@@ -564,7 +565,7 @@ func TestKeyDeriverIsUsedForEveryPassphrase(t *testing.T) {
 	if err := s.Unlock(pass, offline); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ChangePassphrase(pass, "another passphrase"); err != nil {
+	if err := s.ChangePassphrase(pass, "another walnut harbor"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Delete("NOSUCHADDRESS", "wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
@@ -577,14 +578,14 @@ func TestKeyDeriverIsUsedForEveryPassphrase(t *testing.T) {
 
 	// A keystore made elsewhere opens in process, and the reverse.
 	in := newSigner(dir, hw)
-	if err := in.Unlock("another passphrase", offline); err != nil {
+	if err := in.Unlock("another walnut harbor", offline); err != nil {
 		t.Fatal(err)
 	}
 
 	// The other process's failure is what the user sees.
 	s.Lock()
 	d.err = errors.New("Not enough memory to unlock. Close other apps and try again.")
-	if err := s.Unlock("another passphrase", offline); err != d.err {
+	if err := s.Unlock("another walnut harbor", offline); err != d.err {
 		t.Fatalf("Unlock: %v", err)
 	}
 	if s.Unlocked() {
@@ -609,7 +610,7 @@ func TestNoLockHeldWhileDeriving(t *testing.T) {
 	d := &elsewhere{}
 	s.SetKeyDeriver(d)
 	d.during = func() { s.Lock() }
-	if err := s.ChangePassphrase(pass, "another passphrase"); !IsLocked(err) {
+	if err := s.ChangePassphrase(pass, "another walnut harbor"); !IsLocked(err) {
 		t.Fatalf("ChangePassphrase: %v", err)
 	}
 	d.during = nil
@@ -795,6 +796,9 @@ func TestXHDAccounts(t *testing.T) {
 	if n, _ := s.NextAccount(got.Addr); n != 2 {
 		t.Fatalf("next account after 1: %d", n)
 	}
+	if note, err := s.RemoveNote(first.Addr); err != nil || !strings.Contains(note, "stays on this phone") || !strings.Contains(note, `"`+got.Name+`"`) {
+		t.Fatalf("remove note: %q, %v", note, err)
+	}
 	for _, bad := range []int{-1, 1 << 31} {
 		if _, err := s.DeriveAddress(first.Addr, bad); err == nil {
 			t.Fatalf("account %d accepted", bad)
@@ -806,6 +810,9 @@ func TestXHDAccounts(t *testing.T) {
 	}
 	if _, err := s.NextAccount(classic.Addr); err == nil {
 		t.Fatal("next account of a classic account")
+	}
+	if note, err := s.RemoveNote(classic.Addr); err != nil || note != "" {
+		t.Fatalf("remove note of a classic account: %q, %v", note, err)
 	}
 
 	words := decode[[]string](t)(s.RecoveryPhrase(got.Addr, pass))
@@ -863,5 +870,78 @@ func TestRestoreXHDAtAPath(t *testing.T) {
 	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
 	if _, err := s.Restore("algo25", mn, 1, ""); err == nil {
 		t.Fatal("a classic phrase restored at account 1")
+	}
+}
+
+// Two accounts cannot share a name on the phone either, and an unnamed one
+// gets the first free "Account N".
+func TestNamesAreUniqueOnThePhone(t *testing.T) {
+	s, _ := newTestSigner(t)
+	words := func(fill byte) string {
+		mn, _ := keys.SeedToMnemonic(keys.Algo25, bytes.Repeat([]byte{fill}, keys.SeedBytes))
+		return mn
+	}
+	first := decode[AccountJSON](t)(s.Restore("algo25", words(1), 0, "Account 2"))
+	if _, err := s.Restore("algo25", words(2), 0, "account 2"); !errors.Is(err, keystore.ErrNameTaken) {
+		t.Fatalf("a second \"Account 2\": %v", err)
+	}
+	second := decode[AccountJSON](t)(s.Restore("algo25", words(2), 0, ""))
+	if second.Name != "Account 3" {
+		t.Fatalf("default name %q, want Account 3", second.Name)
+	}
+	if err := s.Rename(second.Addr, " ACCOUNT 2 "); !errors.Is(err, keystore.ErrNameTaken) {
+		t.Fatalf("rename onto another's name: %v", err)
+	}
+	if err := s.Rename(first.Addr, "account 2"); err != nil {
+		t.Fatalf("an account renamed to its own name: %v", err)
+	}
+}
+
+// The app may ask for more Argon2id memory than the stick's default, never
+// less: the cost of a guess is Go's decision.
+func TestKDFMemoryFloor(t *testing.T) {
+	def := keystore.DefaultKDF.M
+	for _, c := range []struct {
+		mib  int
+		want uint32
+	}{{0, def}, {1, def}, {256, def}, {-5, def}, {1024, 1024 * 1024}, {1 << 30, def}} {
+		if got := NewSigner(t.TempDir(), c.mib).kdf.M; got != c.want {
+			t.Errorf("%d MiB: memory %d KiB, want %d", c.mib, got, c.want)
+		}
+	}
+}
+
+// Go, not the app, decides that every danger warning was acknowledged: a
+// count that is not the review's signs nothing and closes the review. Only
+// the latest review can be signed.
+func TestSignNeedsEveryDangerAcknowledged(t *testing.T) {
+	s, _ := newTestSigner(t)
+	ed := restore(t, s, keys.Algo25)
+	tx := testutil.Pay(ed.Addr, testutil.RandomAddress(), 1)
+	tx.RekeyTo = testutil.Addr(testutil.RandomAddress())
+	tx.CloseRemainderTo = testutil.Addr(testutil.RandomAddress())
+	req := testutil.Unsigned("rekey2", []testutil.Item{{Txn: tx, Signer: ed.Addr}}, nil)
+
+	rv := decode[ReviewJSON](t)(s.Review(req))
+	if rv.Dangers != 2 {
+		t.Fatalf("dangers %d, want 2", rv.Dangers)
+	}
+	for _, n := range []int{0, 1, 3, -1} {
+		rv = decode[ReviewJSON](t)(s.Review(req))
+		if _, err := s.Sign(rv.ID, n, offline); err != errUnacknowledged {
+			t.Fatalf("%d acknowledged: %v", n, err)
+		}
+		if _, err := s.Sign(rv.ID, rv.Dangers, offline); !IsNoReview(err) {
+			t.Fatalf("the review survived a wrong count: %v", err)
+		}
+	}
+
+	older := decode[ReviewJSON](t)(s.Review(req))
+	newer := decode[ReviewJSON](t)(s.Review(req))
+	if _, err := s.Sign(older.ID, older.Dangers, offline); !IsNoReview(err) {
+		t.Fatalf("an older review was signed: %v", err)
+	}
+	if _, err := s.Sign(newer.ID, newer.Dangers, offline); err != nil {
+		t.Fatal(err)
 	}
 }

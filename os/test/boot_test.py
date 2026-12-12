@@ -2,13 +2,17 @@
 """Boots the test image in QEMU and uses the signer the way a person would.
 
 The machine is given a working network card on purpose: the system must
-still report that it has no network. Three boots are made, to cover:
+still report that it has no network. Five boots are made, to cover:
 
   1. first run: passphrase, a new Falcon account (recovery phrase
      check), and the accounts file written to a second USB stick;
   2. a later run: unlocking the stored keys, signing a request, and
      installing a signed update from the transfer stick;
-  3. the updated stick: it starts, and the keys still unlock.
+  3. the updated stick: it starts, and the keys still unlock;
+  4. a transfer stick whose FAT volume is labeled LUTEKEYS: ignored, the
+     keys still unlock;
+  5. a second stick with an ext4 partition labeled LUTEKEYS: the signer
+     refuses to choose between them, and mounts neither.
 
 Run through ./build.sh test, which builds the image this needs: the test
 image also shows the signer on the serial port, which release images do not.
@@ -26,7 +30,7 @@ import time
 
 import pexpect
 
-PASSPHRASE = "correct horse battery staple"
+PASSPHRASE = "violin tundra pebble mosaic"
 MIB = 1024 * 1024
 BOOT_PART = 1 * MIB
 KEYS_PART = 65 * MIB  # after the 1 MiB gap and the 64 MiB boot partition
@@ -46,13 +50,13 @@ def sh(*cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
-def make_transfer_stick(path):
+def make_transfer_stick(path, label="TRANSFER"):
     """A stick as sold: one FAT32 partition in an MBR table."""
     sh("truncate", "-s", "64M", path)
     sh("sfdisk", "--quiet", path, input=b"start=2048, type=c\n")
     part = path + ".part"
     sh("truncate", "-s", "63M", part)
-    sh("mkfs.vfat", "-F", "32", "-n", "TRANSFER", part, stdout=subprocess.DEVNULL)
+    sh("mkfs.vfat", "-F", "32", "-n", label, part, stdout=subprocess.DEVNULL)
     sh("dd", f"if={part}", f"of={path}", "bs=1M", "seek=1", "conv=notrunc",
        stderr=subprocess.DEVNULL)
     os.remove(part)
@@ -285,6 +289,39 @@ def second_boot(stick, transfer, addr, update):
     step("the stick's system file is the update, and the update file is deleted")
 
 
+def make_lookalike_keys_stick(path):
+    """A stick an online computer could prepare: one ext4 partition with
+    the label of this stick's key partition."""
+    sh("truncate", "-s", "64M", path)
+    sh("sfdisk", "--quiet", path, input=b"start=2048, type=83\n")
+    part = path + ".part"
+    sh("truncate", "-s", "63M", part)
+    sh("mkfs.ext4", "-q", "-F", "-L", "LUTEKEYS", part)
+    sh("dd", f"if={part}", f"of={path}", "bs=1M", "seek=1", "conv=notrunc",
+       stderr=subprocess.DEVNULL)
+    os.remove(part)
+
+
+def fourth_boot(stick, work):
+    transfer = os.path.join(work, "fat-lutekeys.img")
+    make_transfer_stick(transfer, label="LUTEKEYS")
+    child = qemu(stick, transfer)
+    child.expect("Unlock")
+    child.send(PASSPHRASE + ENTER)
+    child.expect("Main menu")
+    step("a FAT volume labeled LUTEKEYS is not taken for the key partition")
+    power_off(child, at_menu=True)
+
+
+def fifth_boot(stick, work):
+    other = os.path.join(work, "ext4-lutekeys.img")
+    make_lookalike_keys_stick(other)
+    child = qemu(stick, other)
+    child.expect("More than one stick with a Lute Airgap key partition")
+    step("two ext4 LUTEKEYS partitions: refused before either is mounted")
+    child.close(force=True)
+
+
 def third_boot(stick, transfer):
     child = qemu(stick, transfer)
     child.expect("Unlock")
@@ -319,13 +356,20 @@ def main():
         assert json.loads(keystore)["format"] == "lute-airgap/keystore"
         leaked = [w for w in words if len(w) > 5 and w in keystore]
         assert not leaked, f"recovery words in the keystore file: {leaked}"
-        step("keystore on the stick is encrypted")
+        assert account["addr"] not in keystore, "the address is in the keystore file"
+        step("keystore on the stick is encrypted, addresses included")
 
         print(">> Second boot", flush=True)
         second_boot(stick, transfer, account["addr"], update)
 
         print(">> Third boot", flush=True)
         third_boot(stick, transfer)
+
+        print(">> Fourth boot", flush=True)
+        fourth_boot(stick, work)
+
+        print(">> Fifth boot", flush=True)
+        fifth_boot(stick, work)
         print("PASS")
     finally:
         shutil.rmtree(work, ignore_errors=True)

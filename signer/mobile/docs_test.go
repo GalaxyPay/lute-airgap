@@ -59,8 +59,8 @@ func TestDocsDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := decode[ReviewJSON](t)(rv, nil).ID
-	signed, err := s.Sign(id, offline)
+	r := decode[ReviewJSON](t)(rv, nil)
+	signed, err := s.Sign(r.ID, r.Dangers, offline)
 	if err != nil {
 		t.Fatal(err)
 	}

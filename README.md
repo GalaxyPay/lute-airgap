@@ -185,7 +185,18 @@ the Actions tab. On the merge, [release.yml](.github/workflows/release.yml)
 runs the signer tests, the app tests and the boot test, and only if they
 pass builds the release image and the app, signs them, tags the commit
 `v<version>`, and attaches everything to a draft
-release for a maintainer to publish:
+release for a maintainer to publish.
+
+The jobs that build get no secrets: building runs npm packages, Gradle
+plugins and Buildroot downloads, none of which should be near a key. They
+upload what they built, unsigned, and a separate `sign` job, the only one
+in the `release` environment, signs it from a fresh checkout. That job runs
+only this repository's scripts: the Go signing tool, `apksigner` in the
+Android build image, and `tar`. Restrict the `release` environment to the
+`main` branch and add required reviewers, so a key is only used for a
+merge a maintainer let through.
+
+The files:
 
 | File                                  | What                                                             |
 | ------------------------------------- | ---------------------------------------------------------------- |
@@ -233,6 +244,20 @@ once:
    environment `release`. Leave `npm publish` and `npm dist-tag` unchecked,
    so it can only stage.
 3. Set the package to require two-factor authentication and disallow tokens.
+
+`npm.yml` builds, tests and packs the package in a job with no publishing
+identity; only the `stage` job gets one, and it runs npm on the packed file
+with scripts off, never `pnpm install`.
+
+### Gradle dependencies
+
+Gradle checks every plugin and library it downloads against the SHA-256
+in [verification-metadata.xml](android/app/gradle/verification-metadata.xml)
+and fails on any it does not list. After changing a dependency in
+`android/app/build.gradle.kts`, run `android/build.sh gradle-verify` and
+review the diff before committing it: a new version should add entries, and
+a hash that changed for a version that did not is an artifact that was
+swapped.
 
 ### Release signatures
 

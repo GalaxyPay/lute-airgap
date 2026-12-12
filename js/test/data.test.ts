@@ -78,6 +78,48 @@ describe("sign-ins signed by the Go signer", () => {
   });
 });
 
+describe("a Falcon sign-in request", () => {
+  const unsigned = parseDataFile(fixture("data-falcon.unsigned.json"));
+  const fields = {
+    signer: unsigned.signer,
+    data: unsigned.data,
+    domain: unsigned.domain,
+    authenticatorData: unsigned.authenticatorData,
+    requestId: unsigned.requestId,
+    scheme: unsigned.scheme,
+    scope: unsigned.scope,
+    encoding: unsigned.encoding,
+  };
+
+  it("is verified with the wallet's verifier, and stays open if it fails", async () => {
+    const { accounts } = await import("../src/format.ts").then((f) =>
+      f.parseAccountsFile(fixture("accounts.json"))
+    );
+    const pk = Buffer.from(
+      accounts.find((a) => a.addr === FALCON)!.falconPk!,
+      "base64"
+    );
+    const failing = createDataRequest(fields, {
+      id: unsigned.id,
+      created: false,
+      verify: () => false,
+    });
+    await expect(
+      failing.submit(fixture("data-falcon.signed.json"))
+    ).rejects.toMatchObject({ code: "bad-signature" });
+    expect(failing.settled).toBe(false);
+    const req = createDataRequest(fields, {
+      id: unsigned.id,
+      created: false,
+      verify: (m, sig) => verifyCompressed(pk, sig, m),
+    });
+    await expect(
+      req.submit(fixture("data-falcon.signed.json"))
+    ).resolves.toBeInstanceOf(Uint8Array);
+    expect(req.settled).toBe(true);
+  });
+});
+
 describe("a sign-in request", () => {
   const unsigned = parseDataFile(fixture("data.unsigned.json"));
   const signed = parseDataFile(fixture("data.signed.json"));

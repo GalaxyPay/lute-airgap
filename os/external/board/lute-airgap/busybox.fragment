@@ -31,8 +31,10 @@
 # CONFIG_SSL_CLIENT is not set
 # CONFIG_SYSLOGD is not set
 # CONFIG_KLOGD is not set
-CONFIG_FINDFS=y
-CONFIG_BLKID=y
-CONFIG_FEATURE_VOLUMEID_EXT=y
-CONFIG_FEATURE_VOLUMEID_FAT=y
-CONFIG_FEATURE_VOLUMEID_EXFAT=y
+# The signer finds the key partition itself, by reading ext4 superblocks
+# (platform.go, DataDir), so nothing at boot reads the labels of whatever
+# sticks are attached: a transfer stick's file system is parsed only when
+# the signer mounts it.
+# CONFIG_FINDFS is not set
+# CONFIG_BLKID is not set
+# CONFIG_VOLUMEID is not set

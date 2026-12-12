@@ -200,18 +200,17 @@ func TestChangePassphrase(t *testing.T) {
 	}
 }
 
+// A seed sealed under one account's address does not open under another's,
+// even for someone holding the master key who rewrites the vault.
 func TestRecordMovedUnderAnotherAddressIsRejected(t *testing.T) {
 	dir := t.TempDir()
 	ks, _ := Create(dir, "a passphrase", fastKDF)
 	a, _ := ks.Add(keys.Algo25, seed(1), keys.Path{}, "A")
 	b, _ := ks.Add(keys.Algo25, seed(9), keys.Path{}, "B")
-	path := filepath.Join(dir, File)
-	var d data
-	raw, _ := os.ReadFile(path)
-	json.Unmarshal(raw, &d)
-	d.Keys[0].Seed, d.Keys[1].Seed = d.Keys[1].Seed, d.Keys[0].Seed
-	out, _ := json.Marshal(d)
-	os.WriteFile(path, out, 0o600)
+	ks.data.Keys[0].Seed, ks.data.Keys[1].Seed = ks.data.Keys[1].Seed, ks.data.Keys[0].Seed
+	if err := ks.save(); err != nil {
+		t.Fatal(err)
+	}
 	again, err := Open(dir, "a passphrase")
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +219,107 @@ func TestRecordMovedUnderAnotherAddressIsRejected(t *testing.T) {
 		if _, err := again.Seed(addr); err == nil {
 			t.Fatalf("swapped record for %s decrypted", addr)
 		}
+	}
+}
+
+// Without the passphrase, the file shows nothing of the accounts, and no
+// change to any part of it opens: the vault, the wrapped key, the cost, the
+// hardware binding.
+func TestFileHidesAndBindsEverything(t *testing.T) {
+	dir := t.TempDir()
+	ks, _ := Create(dir, "a passphrase", fastKDF)
+	m, _ := ks.Add(keys.Falcon25, seed(3), keys.Path{}, "Savings")
+	x, _ := ks.Add(keys.XHD, seed(4), keys.Path{Account: 2}, "Spending")
+	ks.Lock()
+	path := filepath.Join(dir, File)
+	raw, _ := os.ReadFile(path)
+	for _, secret := range []string{m.Addr, x.Addr, "Savings", "Spending", m.FalconPK[:40], "falcon25", "xhd"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Errorf("the file shows %q", secret)
+		}
+	}
+	tamper := func(name string, change func(f *file), wrongPass bool) {
+		t.Helper()
+		var f file
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatal(err)
+		}
+		change(&f)
+		out, _ := json.Marshal(f)
+		os.WriteFile(path, out, 0o600)
+		_, err := Open(dir, "a passphrase")
+		switch {
+		case err == nil:
+			t.Errorf("%s: opened", name)
+		case wrongPass != errors.Is(err, ErrWrongPassphrase):
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	flip := func(s *sealed) {
+		ct, _ := base64.StdEncoding.DecodeString(s.CT)
+		ct[0] ^= 1
+		s.CT = base64.StdEncoding.EncodeToString(ct)
+	}
+	// The vault opens only after the passphrase proved right: damage.
+	tamper("vault", func(f *file) { flip(&f.Vault) }, false)
+	tamper("vault swapped for the key's", func(f *file) { f.Vault = f.MK }, false)
+	// Anything that changes the key derived, or the wrapped key itself,
+	// cannot be told from a wrong passphrase.
+	tamper("wrapped key", func(f *file) { flip(&f.MK) }, true)
+	tamper("memory cost", func(f *file) { f.KDF.M *= 2 }, true)
+	tamper("passes", func(f *file) { f.KDF.T++ }, true)
+	tamper("format version", func(f *file) { f.V = 1 }, false)
+	os.WriteFile(path, raw, 0o600)
+	if _, err := Open(dir, "a passphrase"); err != nil {
+		t.Fatalf("the original no longer opens: %v", err)
+	}
+}
+
+// The cost and binding are bound to the wrapped key: a key wrapped under one
+// set of parameters does not open when the file names another, even with a
+// Derive that ignores them.
+func TestKDFBoundToWrappedKey(t *testing.T) {
+	dir := t.TempDir()
+	fixed := func(string, KDF) ([]byte, error) { return bytes.Repeat([]byte{7}, 32), nil }
+	ks, err := CreateWith(dir, "a passphrase", fastKDF, fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.Lock()
+	path := filepath.Join(dir, File)
+	raw, _ := os.ReadFile(path)
+	var f file
+	json.Unmarshal(raw, &f)
+	f.KDF.HW = HWAndroid
+	out, _ := json.Marshal(f)
+	os.WriteFile(path, out, 0o600)
+	if _, err := OpenWith(dir, "a passphrase", fixed); !errors.Is(err, ErrWrongPassphrase) {
+		t.Fatalf("a changed binding opened: %v", err)
+	}
+}
+
+// Two accounts cannot share a name, as a person would read it.
+func TestNamesAreUnique(t *testing.T) {
+	dir := t.TempDir()
+	ks, _ := Create(dir, "a passphrase", fastKDF)
+	a, _ := ks.Add(keys.Algo25, seed(1), keys.Path{}, "Savings")
+	for _, name := range []string{"Savings", "savings", " SAVINGS ", "Ｓａｖｉｎｇｓ"} {
+		if _, err := ks.Add(keys.Algo25, seed(2), keys.Path{}, name); !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	b, err := ks.Add(keys.Algo25, seed(2), keys.Path{}, "Spending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Rename(b.Addr, "savings"); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("rename onto another's name: %v", err)
+	}
+	if err := ks.Rename(a.Addr, "SAVINGS"); err != nil {
+		t.Fatalf("renaming an account to its own name: %v", err)
+	}
+	if !ks.NameInUse("spending", a.Addr) || ks.NameInUse("spending", b.Addr) {
+		t.Fatal("NameInUse")
 	}
 }
 
@@ -247,11 +347,24 @@ func TestRenameRemoveAndLock(t *testing.T) {
 }
 
 func TestPassphraseProblem(t *testing.T) {
-	if PassphraseProblem("short") == "" || PassphraseProblem("aaaaaaaaaaaa") == "" {
-		t.Fatal("weak passphrase accepted")
+	for _, weak := range []string{
+		"short", "password12", "aaaaaaaaaaaaaaaaaaaa", "passwordpassword",
+		"1234567890123456", "qwertyuiopasdfgh", "Password12345678!",
+		"abcabcabcabcabcabc", "Correct Horse Battery Staple", "aabbccddeeaabbccdd",
+		"iloveyou iloveyou", "zxcvbnm1234567890", "P@ssw0rd2024abcdef",
+	} {
+		if PassphraseProblem(weak) == "" {
+			t.Errorf("%q accepted", weak)
+		}
 	}
-	if p := PassphraseProblem("correct horse battery"); p != "" {
-		t.Fatalf("good passphrase refused: %s", p)
+	for _, good := range []string{
+		"correct horse battery", "violin tundra pebble mosaic",
+		"gravel orbit lantern", "my cat ate 3 green figs",
+		"Zq7#mV2pL9xR4tKw",
+	} {
+		if p := PassphraseProblem(good); p != "" {
+			t.Errorf("%q refused: %s", good, p)
+		}
 	}
 }
 
@@ -303,6 +416,26 @@ func TestXHDAccounts(t *testing.T) {
 	if _, err := ks.NextAccount(classic.Addr); err == nil {
 		t.Fatal("next account of a classic account")
 	}
+
+	// Removing one account of a phrase leaves the phrase in the others.
+	same := func(addr string, want ...string) {
+		t.Helper()
+		others, err := ks.SamePhrase(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, o := range others {
+			got = append(got, o.Name)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("same phrase as %s: %v, want %v", addr, got, want)
+		}
+	}
+	same(first.Addr, "Index 5", "Seventh")
+	same(seventh.Addr, "First", "Index 5")
+	same(other.Addr)
+	same(classic.Addr)
 
 	again, err := Open(dir, "correct horse")
 	if err != nil {

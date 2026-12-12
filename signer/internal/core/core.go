@@ -280,3 +280,22 @@ func CheckUpdate(keys []release.PublicKey, kind, ext, running string, data []byt
 	}
 	return &Update{Version: version, Key: key, Payload: payload}, nil
 }
+
+// SamePhraseNote says, for the remove screen of an HD account, that its
+// recovery phrase stays on the device ("stick" or "phone") while the other
+// accounts made from it remain. others is what keystore.SamePhrase lists.
+func SamePhraseNote(others []keystore.Meta, device string) string {
+	if len(others) == 0 {
+		return ""
+	}
+	names := make([]string, len(others))
+	for i, o := range others {
+		names[i] = fmt.Sprintf("%q", review.Printable(o.Name, 40))
+	}
+	which, them := "another account", "it"
+	if len(others) > 1 {
+		which, them = fmt.Sprintf("%d other accounts", len(others)), "them"
+	}
+	return fmt.Sprintf("Its recovery phrase stays on this %s, in %s made from the same phrase: %s. Remove %s too to erase the phrase from this %s.",
+		device, which, strings.Join(names, ", "), them, device)
+}

@@ -7,6 +7,15 @@ name: Release
 # draft release for a maintainer to review and publish. A push that keeps an
 # already released version builds nothing.
 #
+# Building runs a great deal of code from elsewhere: npm packages, Gradle
+# plugins and libraries, Buildroot's package downloads. So the jobs that
+# build (image, android) get no secrets at all, and only upload what they
+# made, unsigned. The sign job alone holds the keys. It starts from a fresh
+# checkout, downloads those files as data, and runs nothing but this
+# repository's own scripts: the Go signing tool (its modules checked
+# against go.sum), apksigner in the Android build image, and tar. No npm,
+# Gradle or Buildroot runs where a key is present.
+#
 # Needs, in the release environment:
 # - LUTE_AIRGAP_SIGNING_KEY: the minisign secret key made by
 #   `signer/release-tool.sh keygen`, whose public half is
@@ -19,10 +28,8 @@ on:
   push:
     branches: [main]
 
-# Read-only by default. The build jobs run third-party code (npm, Buildroot
-# and Gradle downloads) before they sign, so they get no write access and
-# keep no token on disk; only version (to see draft releases) and publish
-# (to tag and draft) can write.
+# Read-only by default, and no job keeps a token on disk; only version (to
+# see draft releases) and publish (to tag and draft) can write.
 permissions:
   contents: read
 
@@ -61,7 +68,6 @@ jobs:
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    environment: release
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -86,45 +92,20 @@ jobs:
         run: os/build.sh test
       - name: Release image
         run: os/build.sh release
-      - name: Sign
-        env:
-          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
-        run: |
-          v=$VERSION
-          img="lute-airgap-stick-$v.img"
-          efi="lute-airgap-stick-update-$v.efi"
-          mv os/output/lute-airgap.img "os/output/$img"
-          mv os/output/lute-airgap.efi "os/output/$efi"
-          bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY \
-            -kind lute-airgap-stick -version "$v" "os/output/$img"
-          bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY \
-            -kind lute-airgap-stick-update -version "$v" "os/output/$efi"
-          # Check against the committed public key, which is the one built
-          # into the signer and published in the docs.
-          bash signer/release-tool.sh verify -public release/lute-airgap.pub \
-            -kind lute-airgap-stick -version "$v" "os/output/$img"
-          bash signer/release-tool.sh verify -public release/lute-airgap.pub \
-            -kind lute-airgap-stick-update -version "$v" "os/output/$efi"
-          # The update is published as one file, which the device reads as
-          # it is: the system file and its signature in a tar.
-          bash os/pack-update.sh "os/output/$efi" "os/output/lute-airgap-stick-update-$v.tar"
-          mv os/output/lute-airgap-sources.tar "os/output/lute-airgap-stick-sources-$v.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: image
+          name: image-unsigned
           if-no-files-found: error
           path: |
-            os/output/lute-airgap-stick-${{ env.VERSION }}.img
-            os/output/lute-airgap-stick-${{ env.VERSION }}.img.minisig
-            os/output/lute-airgap-stick-update-${{ env.VERSION }}.tar
-            os/output/lute-airgap-stick-sources-${{ env.VERSION }}.tar
+            os/output/lute-airgap.img
+            os/output/lute-airgap.efi
+            os/output/lute-airgap-sources.tar
 
   android:
     needs: version
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    environment: release
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -143,31 +124,82 @@ jobs:
       # and compare (android/build.sh verify-apk).
       - name: Release APK
         run: bash android/build.sh release
-      - name: Sign
-        env:
-          LUTE_AIRGAP_APK_KEY: ${{ secrets.LUTE_AIRGAP_APK_KEY }}
-          LUTE_AIRGAP_APK_KEY_PASSWORD: ${{ secrets.LUTE_AIRGAP_APK_KEY_PASSWORD }}
-          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
-        run: |
-          v=$VERSION
-          apk="android/app/out/lute-airgap-android-$v.apk"
-          # The APK signature, checked against release/lute-airgap-apk.sha256.
-          bash android/build.sh sign "android/app/out/lute-airgap-$v-unsigned.apk" "$apk"
-          # The release signature, which the app checks before an update.
-          bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY             -kind lute-airgap-android -version "$v" "$apk"
-          bash signer/release-tool.sh verify -public release/lute-airgap.pub             -kind lute-airgap-android -version "$v" "$apk"
-          bash os/pack-update.sh "$apk" "android/app/out/lute-airgap-android-update-$v.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: android
+          name: android-unsigned
+          if-no-files-found: error
+          path: android/app/out/lute-airgap-${{ env.VERSION }}-unsigned.apk
+
+  # The only job with the release keys. See the top of this file for what
+  # it may run.
+  sign:
+    needs: [version, image, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: APK signing certificate is recorded
+        run: test -s release/lute-airgap-apk.sha256
+      # Outside the checkout, so nothing downloaded can stand in for a
+      # script of this repository.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: true
+      - name: Sign
+        env:
+          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
+          LUTE_AIRGAP_APK_KEY: ${{ secrets.LUTE_AIRGAP_APK_KEY }}
+          LUTE_AIRGAP_APK_KEY_PASSWORD: ${{ secrets.LUTE_AIRGAP_APK_KEY_PASSWORD }}
+          UNSIGNED: ${{ runner.temp }}/unsigned
+        run: |
+          v=$VERSION
+          # The tools take paths inside the repository.
+          out=dist
+          mkdir -p "$out"
+          img="$out/lute-airgap-stick-$v.img"
+          efi="$out/lute-airgap-stick-update-$v.efi"
+          apk="$out/lute-airgap-android-$v.apk"
+          cp "$UNSIGNED/lute-airgap.img" "$img"
+          cp "$UNSIGNED/lute-airgap.efi" "$efi"
+          cp "$UNSIGNED/lute-airgap-sources.tar" "$out/lute-airgap-stick-sources-$v.tar"
+          cp "$UNSIGNED/lute-airgap-$v-unsigned.apk" "$out/unsigned.apk"
+          # The APK signature, checked against release/lute-airgap-apk.sha256.
+          bash android/build.sh sign "$out/unsigned.apk" "$apk"
+          rm "$out/unsigned.apk"
+          # The release signatures, which the devices check before an update.
+          for f in "img lute-airgap-stick" "efi lute-airgap-stick-update" "apk lute-airgap-android"; do
+            set -- $f
+            file=${!1}
+            bash signer/release-tool.sh sign -key-env LUTE_AIRGAP_SIGNING_KEY -kind "$2" -version "$v" "$file"
+            # Checked against the committed public key, which is the one
+            # built into the signer and published in the docs.
+            bash signer/release-tool.sh verify -public release/lute-airgap.pub -kind "$2" -version "$v" "$file"
+          done
+          # Each update is published as one file, which the device reads as
+          # it is: the system file and its signature in a tar.
+          bash os/pack-update.sh "$efi" "$out/lute-airgap-stick-update-$v.tar"
+          bash os/pack-update.sh "$apk" "$out/lute-airgap-android-update-$v.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
           if-no-files-found: error
           path: |
-            android/app/out/lute-airgap-android-${{ env.VERSION }}.apk
-            android/app/out/lute-airgap-android-${{ env.VERSION }}.apk.minisig
-            android/app/out/lute-airgap-android-update-${{ env.VERSION }}.tar
+            dist/lute-airgap-android-${{ env.VERSION }}.apk
+            dist/lute-airgap-android-${{ env.VERSION }}.apk.minisig
+            dist/lute-airgap-android-update-${{ env.VERSION }}.tar
+            dist/lute-airgap-stick-${{ env.VERSION }}.img
+            dist/lute-airgap-stick-${{ env.VERSION }}.img.minisig
+            dist/lute-airgap-stick-update-${{ env.VERSION }}.tar
+            dist/lute-airgap-stick-sources-${{ env.VERSION }}.tar
 
   publish:
-    needs: [version, image, android]
+    needs: [version, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -177,8 +209,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          name: release
           path: dist
-          merge-multiple: true
       - name: Tag and draft release
         env:
           GH_TOKEN: ${{ github.token }}

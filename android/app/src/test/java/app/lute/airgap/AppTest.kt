@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -289,9 +290,10 @@ class AppTest {
         app.reviewScanned("request".toByteArray())
         settle()
         val r = (app.screen as Screen.Reviewing).review
-        app.sign(r)
+        app.sign(r, 0)
         settle()
         assertEquals(2, (app.screen as Screen.Signed).count)
+        assertEquals("the count reaches the core", 0, backend.acknowledged)
     }
 
     @Test fun aRequestWithNothingToSignIsDiscarded() {
@@ -336,6 +338,14 @@ class ModelsTest {
         assertEquals(listOf(Warning("REKEY", true), Warning("App call", false)), r.txns[0].warnings)
         assertEquals("{\n  \"type\": \"pay\"\n}", r.txns[0].raw)
         assertEquals("", r.txns[1].raw)
+        // A field that decides what is red or known is never defaulted.
+        for (missing in listOf(
+            "{\"text\":\"MIXED NETWORKS\",\"danger\":true}" to "{\"text\":\"MIXED NETWORKS\"}",
+            "\"known\":true," to "",
+            ",\"address\":true" to "",
+        )) {
+            assertThrows(org.json.JSONException::class.java) { Review.parse(json.replace(missing.first, missing.second)) }
+        }
     }
 
     @Test fun parsesASignIn() {

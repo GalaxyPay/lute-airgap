@@ -68,7 +68,7 @@ import app.lute.airgap.Warning
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
+fun ReviewContent(review: Review, onSign: (acknowledged: Int) -> Unit, onReject: () -> Unit) {
     review.data?.let {
         DataReviewContent(review, it, onSign, onReject)
         return
@@ -104,6 +104,8 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
     val pageDone = seen[page] == true && (!needsAck(page) || acked[page] == true)
     val last = page == n - 1
     val allAcked = (0 until n).all { !needsAck(it) || acked[it] == true }
+    // The core signs only when this is every danger warning in the request.
+    fun acknowledged() = (0 until n).filter { acked[it] == true }.sumOf { p -> warningsOn(p).count { it.danger } }
     val canSlide = review.canSign && last && pageDone && allAcked
 
     Column(Modifier.fillMaxSize()) {
@@ -207,7 +209,7 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
                     SlideToSign(
                         enabled = canSlide,
                         label = "Slide to sign ${review.toSign}",
-                        onSigned = onSign,
+                        onSigned = { onSign(acknowledged()) },
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -228,7 +230,7 @@ fun ReviewContent(review: Review, onSign: () -> Unit, onReject: () -> Unit) {
  * its end and any danger warning acknowledged.
  */
 @Composable
-private fun DataReviewContent(review: Review, data: DataReview, onSign: () -> Unit, onReject: () -> Unit) {
+private fun DataReviewContent(review: Review, data: DataReview, onSign: (acknowledged: Int) -> Unit, onReject: () -> Unit) {
     val brand = LocalBrand.current
     var seen by remember(review.id) { mutableStateOf(false) }
     var acked by remember(review.id) { mutableStateOf(false) }
@@ -306,7 +308,7 @@ private fun DataReviewContent(review: Review, data: DataReview, onSign: () -> Un
                 SlideToSign(
                     enabled = canSlide,
                     label = "Slide to sign in",
-                    onSigned = onSign,
+                    onSigned = { onSign(if (acked) review.warnings.count { it.danger } else 0) },
                     modifier = Modifier.weight(1f),
                 )
             }

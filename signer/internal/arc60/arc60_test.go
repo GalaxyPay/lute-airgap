@@ -228,3 +228,25 @@ func TestCanonicalStrings(t *testing.T) {
 		}
 	}
 }
+
+// The bytes to sign go through keys.CheckData before a message is
+// accepted, so the review shows the refusal rather than signing failing.
+func TestCheckRefusesLogicSigPrefix(t *testing.T) {
+	saved := checkData
+	defer func() { checkData = saved }()
+	var seen [64]byte
+	checkData = func(msg [64]byte) error {
+		seen = msg
+		return keys.ErrDataPrefix
+	}
+	req := request(siwa(nil))
+	_, err := Check(req)
+	if err == nil || err.Error() != keys.ErrDataPrefix.Error() {
+		t.Fatalf("got %v, want the prefix refusal", err)
+	}
+	d := sha256.Sum256(req.Data)
+	a := sha256.Sum256(req.AuthenticatorData)
+	if !bytes.Equal(seen[:32], d[:]) || !bytes.Equal(seen[32:], a[:]) {
+		t.Fatal("CheckData was not given the bytes to sign")
+	}
+}

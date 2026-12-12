@@ -45,11 +45,14 @@ import { createSigningRequest } from "@galaxypay/lute-airgap/session";
 const request = createSigningRequest(group, [airgapAddr, null, airgapAddr], {
   origin: "My Wallet 1.4.0",
   assets: { "31566704": { name: "USDC", unit: "USDC", decimals: 6 } },
+  // Optional: verifies Falcon signatures too (see below).
+  verifyFalcon: (message, signature, publicKey) =>
+    verifyCompressed(publicKey, signature, message),
 });
 
 // Show your dialog. It carries request.text (or request.bytes) to the device
 // and passes back what the device returned:
-request.submit(signedFileText); // throws FormatError and stays open if it does not match
+await request.submit(signedFileText); // rejects with FormatError and stays open if it does not match
 // or the user gives up:
 request.cancel(); // result rejects with RejectedError (code 4001)
 
@@ -69,7 +72,7 @@ means the calling code is wrong.
 
 ```ts
 try {
-  request.submit(await scan.result);
+  await request.submit(await scan.result);
 } catch (err) {
   if (err instanceof FormatError && err.code === "wrong-request")
     show("That code is for a different request.");
@@ -79,8 +82,15 @@ try {
 
 `submit` compares every returned transaction byte for byte with the request
 the wallet holds, never with the transactions written in the returned file.
-It does not verify signatures: the network does, and a bad signature can only
-be rejected, never accepted for a different transaction.
+It then checks each signature is the kind the device makes, by the key asked
+for: one Ed25519 signature, verified here, or one Falcon signature whose
+public key hashes to the signer's address, verified when you pass
+`verifyFalcon` (this package has no Falcon of its own); a multisig or logic
+signature is refused, and `sgnr` must name the signer exactly when it is not
+the sender. So what you put into a multisig, or send, has been checked.
+Lengths (names, units, origin) are counted in UTF-8 bytes, as the device
+counts them, and `createSigningRequest` refuses a request the device would
+refuse.
 
 `requestSignatures(group, signers, present, options)` does the same in one
 call, given a `Presenter`: a function that opens your dialog for a request
@@ -111,7 +121,7 @@ const done = folder && (await loadFromFolder(request, folder));
 // ... or let the user pick it (null: fall back to an <input type="file">).
 if (!done) {
   const text = await pickFile();
-  if (text) request.submit(text);
+  if (text) await request.submit(text);
 }
 ```
 
@@ -131,8 +141,13 @@ loop.stop();
 const scan = scanQrLoop(video, {
   onProgress: ({ known, blocks }) => render(`${known} of ${blocks} read`),
 });
-request.submit(await scan.result); // rejects with CameraError if there is no camera
+await request.submit(await scan.result); // rejects with CameraError if there is no camera
 ```
+
+A `CameraError` has a `reason`, `denied`, `not-found`, `in-use` or `other`,
+for a wallet that words its own help: a browser extension's side panel, for
+one, cannot ask for the camera, so on `denied` it must send the user to a tab
+of its own to allow it.
 
 ## Signing in (ARC-60)
 
@@ -158,7 +173,7 @@ const request = createDataRequest({
 });
 
 // Carry it as a transaction request is carried, then:
-const signature = await request.submit(signedFileText); // async: it verifies
+const signature = await request.submit(signedFileText); // it verifies
 ```
 
 The device checks the request as Lute does: AUTH scope, base64 encoding,
@@ -167,8 +182,10 @@ canonical JSON (RFC 8785) for that domain, and a scheme that matches the
 key. It shows the message and signs `sha256(data) || sha256(authenticatorData)`.
 It cannot see which site asked; the wallet must check the domain against
 the site, as Lute does. `submit` checks that every field came back as it
-was sent and that an ed25519 signature verifies (`bad-signature` if not);
-Falcon signatures are not verified here. The web and QR transports take a
+was sent and that an ed25519 signature verifies (`bad-signature` if not).
+For a Falcon account, pass `verify` in the options, a function of the 64
+bytes signed and the signature, with the account's public key in it: then
+a bad Falcon signature leaves the request open too. The web and QR transports take a
 sign-in request as they take a transaction request.
 
 ## Adding the device's accounts
