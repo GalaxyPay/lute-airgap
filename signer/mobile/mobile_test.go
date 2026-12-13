@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,13 @@ func newSigner(dir string, hw *fakeHW) *Signer {
 }
 
 func facts(f FactsJSON) string {
+	// As the app sends them: lists are never null.
+	if f.AccessibilityServices == nil {
+		f.AccessibilityServices = []ServiceJSON{}
+	}
+	if f.Restrictions == nil {
+		f.Restrictions = []string{}
+	}
 	b, _ := json.Marshal(f)
 	return string(b)
 }
@@ -111,7 +119,7 @@ func restore(t *testing.T, s *Signer, kt keys.Type) AccountJSON {
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(kt, seed)
-	return decode[AccountJSON](t)(s.Restore(string(kt), mn, 0, ""))
+	return decode[AccountJSON](t)(s.Restore(string(kt), mn, 0, "", offline))
 }
 
 func TestPolicy(t *testing.T) {
@@ -125,7 +133,9 @@ func TestPolicy(t *testing.T) {
 		{"airplane off", facts(FactsJSON{}), false, false},
 		{"socket", facts(FactsJSON{AirplaneMode: true, SocketOpened: true}), false, false},
 		{"connected to Wi-Fi in airplane mode", facts(FactsJSON{AirplaneMode: true, WifiOn: true, NetworkConnected: true}), false, false},
-		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []string{"com.evil/.Tapper"}}), false, false},
+		{"accessibility", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []ServiceJSON{{Name: "com.evil/.Tapper"}}}), false, false},
+		{"accessibility, part of the phone", facts(FactsJSON{AirplaneMode: true, AccessibilityServices: []ServiceJSON{{Name: "com.google.android.marvin.talkback/.TalkBackService", System: true}}}), true, false},
+		{"accessibility, old shape", `{"socketOpened":false,"networkConnected":false,"airplaneMode":true,"debuggingEnabled":false,"accessibilityServices":["com.evil/.Tapper"]}`, false, false},
 		{"radios only warn", facts(FactsJSON{AirplaneMode: true, WifiOn: true, BluetoothOn: true, NFCOn: true}), true, false},
 		{"debugging", facts(FactsJSON{AirplaneMode: true, DebuggingEnabled: true}), dev, false},
 		{"locked down", facts(FactsJSON{AirplaneMode: true, DeviceOwner: true, LockTask: true, Restrictions: requiredRestrictions()}), true, true},
@@ -207,7 +217,7 @@ func TestNewKey(t *testing.T) {
 	for i := range 40 {
 		s.AddTiming(int64(i) * 1e6)
 	}
-	k := decode[NewKeyJSON](t)(s.NewKey("algo25"))
+	k := decode[NewKeyJSON](t)(s.NewKey("algo25", offline))
 	if len(k.Words) != PhraseWords("algo25") || len(k.Quiz) != 3 {
 		t.Fatalf("%d words, quiz %v", len(k.Words), k.Quiz)
 	}
@@ -243,12 +253,12 @@ func TestNewKey(t *testing.T) {
 	if _, err := s.SaveNewKey(answer(-1), "again"); err == nil {
 		t.Fatal("saved the same key twice")
 	}
-	if _, err := s.NewKey("rsa"); err == nil {
+	if _, err := s.NewKey("rsa", offline); err == nil {
 		t.Fatal("made a key of an unknown type")
 	}
 
 	// Locking throws an unsaved key away.
-	s.NewKey("algo25")
+	s.NewKey("algo25", offline)
 	s.Lock()
 	s.Unlock(pass, offline)
 	if _, err := s.SaveNewKey("a b c", ""); err == nil {
@@ -262,12 +272,12 @@ func TestRestore(t *testing.T) {
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
 	preview := decode[AccountJSON](t)(s.RestorePreview("algo25", "  "+strings.ToUpper(mn)+" "))
-	got := decode[AccountJSON](t)(s.Restore("algo25", mn, 0, ""))
+	got := decode[AccountJSON](t)(s.Restore("algo25", mn, 0, "", offline))
 	if got.Addr != preview.Addr || got.Name != "Account 1" {
 		t.Fatalf("restored %+v, previewed %+v", got, preview)
 	}
 	var exists *ExistsError
-	if _, err := s.Restore("algo25", mn, 0, ""); !errors.As(err, &exists) {
+	if _, err := s.Restore("algo25", mn, 0, "", offline); !errors.As(err, &exists) {
 		t.Fatalf("restoring twice: %v", err)
 	}
 	words := strings.Fields(mn)
@@ -689,6 +699,21 @@ func TestMissingFactsBlock(t *testing.T) {
 			t.Errorf("passed without %s", k)
 		}
 	}
+	// Nor is null "no": it would decode as false, or as no services.
+	for k := range all {
+		some := map[string]any{}
+		for kk, v := range all {
+			some[kk] = v
+		}
+		some[k] = nil
+		raw, _ := json.Marshal(some)
+		if requireAirgap(string(raw)) == nil {
+			t.Errorf("passed with %s null", k)
+		}
+	}
+	if !slices.Contains(blockingFacts, "debuggingEnabled") {
+		t.Error("debugging blocks, so its fact must be required")
+	}
 }
 
 func TestCheckPassphrase(t *testing.T) {
@@ -735,20 +760,45 @@ func TestRecoveryPhrase(t *testing.T) {
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
-	a := decode[AccountJSON](t)(s.Restore("falcon25", mn, 0, ""))
-	if _, err := s.RecoveryPhrase(a.Addr, "wrong passphrase"); !errors.Is(err, keystore.ErrWrongPassphrase) {
+	a := decode[AccountJSON](t)(s.Restore("falcon25", mn, 0, "", offline))
+	if _, err := s.RecoveryPhrase(a.Addr, "wrong passphrase", offline); !errors.Is(err, keystore.ErrWrongPassphrase) {
 		t.Fatalf("wrong passphrase: %v", err)
 	}
-	words := decode[[]string](t)(s.RecoveryPhrase(a.Addr, pass))
+	words := decode[[]string](t)(s.RecoveryPhrase(a.Addr, pass, offline))
 	if strings.Join(words, " ") != mn {
 		t.Fatalf("got %v, want %s", words, mn)
 	}
-	if _, err := s.RecoveryPhrase("NOSUCHADDRESS", pass); err == nil {
+	if _, err := s.RecoveryPhrase("NOSUCHADDRESS", pass, offline); err == nil {
 		t.Fatal("a phrase for an unknown account")
 	}
 	s.Lock()
-	if _, err := s.RecoveryPhrase(a.Addr, pass); !IsLocked(err) {
+	if _, err := s.RecoveryPhrase(a.Addr, pass, offline); !IsLocked(err) {
 		t.Fatalf("locked: %v", err)
+	}
+}
+
+// The calls that show or take recovery words check the airgap themselves,
+// and lock the keys when it fails.
+func TestWordsNeedTheAirgap(t *testing.T) {
+	online := facts(FactsJSON{AirplaneMode: true, NetworkConnected: true})
+	var ae *AirgapError
+	for name, call := range map[string]func(s *Signer, addr string) error{
+		"RecoveryPhrase": func(s *Signer, addr string) error { _, err := s.RecoveryPhrase(addr, pass, online); return err },
+		"NewKey":         func(s *Signer, _ string) error { _, err := s.NewKey("algo25", online); return err },
+		"Restore": func(s *Signer, _ string) error {
+			mn, _ := keys.SeedToMnemonic(keys.Algo25, make([]byte, keys.SeedBytes))
+			_, err := s.Restore("algo25", mn, 0, "", online)
+			return err
+		},
+	} {
+		s, _ := newTestSigner(t)
+		a := restore(t, s, keys.Falcon25)
+		if err := call(s, a.Addr); !errors.As(err, &ae) {
+			t.Errorf("%s on a connected phone: %v", name, err)
+		}
+		if s.Unlocked() {
+			t.Errorf("%s left the keys open", name)
+		}
 	}
 }
 
@@ -757,7 +807,7 @@ func TestXHDAccounts(t *testing.T) {
 	if PhraseWords("xhd") != 24 || PhraseWords("falcon25") != 25 || PhraseWords("other") != 0 {
 		t.Fatal("PhraseWords")
 	}
-	k := decode[NewKeyJSON](t)(s.NewKey("xhd"))
+	k := decode[NewKeyJSON](t)(s.NewKey("xhd", offline))
 	if len(k.Words) != 24 || len(k.Quiz) != 3 || k.Quiz[2] > 24 {
 		t.Fatalf("new xhd key: %d words, quiz %v", len(k.Words), k.Quiz)
 	}
@@ -765,7 +815,7 @@ func TestXHDAccounts(t *testing.T) {
 
 	// The library's published phrase; its account 1 index 0 is published too.
 	const phrase = "salon zoo engage submit smile frost later decide wing sight chaos renew lizard rely canal coral scene hobby scare step bus leaf tobacco slice"
-	first := decode[AccountJSON](t)(s.Restore("xhd", phrase, 0, "HD"))
+	first := decode[AccountJSON](t)(s.Restore("xhd", phrase, 0, "HD", offline))
 	if first.Path != "m/44'/283'/0'/0/0" || first.Type != "xhd" {
 		t.Fatalf("restored %+v", first)
 	}
@@ -815,7 +865,7 @@ func TestXHDAccounts(t *testing.T) {
 		t.Fatalf("remove note of a classic account: %q, %v", note, err)
 	}
 
-	words := decode[[]string](t)(s.RecoveryPhrase(got.Addr, pass))
+	words := decode[[]string](t)(s.RecoveryPhrase(got.Addr, pass, offline))
 	if strings.Join(words, " ") != phrase {
 		t.Fatalf("recovery phrase of the derived account: %v", words)
 	}
@@ -845,7 +895,7 @@ func TestRestoreXHDAtAPath(t *testing.T) {
 	if a.Addr != want.String() || a.Path != "m/44'/283'/1'/0/0" || a.Name != "" {
 		t.Fatalf("address %+v, want %s", a, want)
 	}
-	got := decode[AccountJSON](t)(s.Restore("xhd", phrase, 1, "One"))
+	got := decode[AccountJSON](t)(s.Restore("xhd", phrase, 1, "One", offline))
 	if got.Addr != want.String() || got.Path != "m/44'/283'/1'/0/0" {
 		t.Fatalf("restored %+v", got)
 	}
@@ -853,7 +903,7 @@ func TestRestoreXHDAtAPath(t *testing.T) {
 		t.Fatalf("held account %+v", a)
 	}
 	var exists *ExistsError
-	if _, err := s.Restore("xhd", phrase, 1, ""); !errors.As(err, &exists) {
+	if _, err := s.Restore("xhd", phrase, 1, "", offline); !errors.As(err, &exists) {
 		t.Fatalf("restoring a held account: %v", err)
 	}
 	if n, err := s.NextAccount(got.Addr); err != nil || n != 2 {
@@ -868,7 +918,7 @@ func TestRestoreXHDAtAPath(t *testing.T) {
 	seed := make([]byte, keys.SeedBytes)
 	rand.Read(seed)
 	mn, _ := keys.SeedToMnemonic(keys.Algo25, seed)
-	if _, err := s.Restore("algo25", mn, 1, ""); err == nil {
+	if _, err := s.Restore("algo25", mn, 1, "", offline); err == nil {
 		t.Fatal("a classic phrase restored at account 1")
 	}
 }
@@ -881,11 +931,11 @@ func TestNamesAreUniqueOnThePhone(t *testing.T) {
 		mn, _ := keys.SeedToMnemonic(keys.Algo25, bytes.Repeat([]byte{fill}, keys.SeedBytes))
 		return mn
 	}
-	first := decode[AccountJSON](t)(s.Restore("algo25", words(1), 0, "Account 2"))
-	if _, err := s.Restore("algo25", words(2), 0, "account 2"); !errors.Is(err, keystore.ErrNameTaken) {
+	first := decode[AccountJSON](t)(s.Restore("algo25", words(1), 0, "Account 2", offline))
+	if _, err := s.Restore("algo25", words(2), 0, "account 2", offline); !errors.Is(err, keystore.ErrNameTaken) {
 		t.Fatalf("a second \"Account 2\": %v", err)
 	}
-	second := decode[AccountJSON](t)(s.Restore("algo25", words(2), 0, ""))
+	second := decode[AccountJSON](t)(s.Restore("algo25", words(2), 0, "", offline))
 	if second.Name != "Account 3" {
 		t.Fatalf("default name %q, want Account 3", second.Name)
 	}

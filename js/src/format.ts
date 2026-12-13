@@ -139,7 +139,12 @@ export interface AccountsFile {
  *   a Falcon signature by another key, or one the wallet's Falcon verifier
  *   rejects).
  * - `nothing-to-sign`: a request built with no transaction to sign.
- * - `closed`: a file submitted to a request already answered or cancelled.
+ * - `cannot-verify`: a signature that could not be checked at all: a Falcon
+ *   signature when the wallet passed no Falcon verifier (and did not ask to
+ *   accept one unverified), or an Ed25519 signature in a runtime whose
+ *   WebCrypto has no Ed25519. Trying another file will not help; the wallet
+ *   must change.
+ * - `closed`: a file submitted to a request already answered or canceled.
  */
 export type FormatErrorCode =
   | "too-big"
@@ -156,6 +161,7 @@ export type FormatErrorCode =
   | "key-mismatch"
   | "bad-signature"
   | "nothing-to-sign"
+  | "cannot-verify"
   | "closed";
 
 /**
@@ -215,7 +221,9 @@ function asText(contents: FileContents, what: string) {
 
 function parseJson(contents: FileContents, what: string) {
   const text = asText(contents, what);
-  if (text.length > MAX_FILE_BYTES)
+  // The limit is in bytes, as the device counts it. The first test spares
+  // encoding a string that is too long whatever it holds.
+  if (text.length > MAX_FILE_BYTES || byteLength(text) > MAX_FILE_BYTES)
     throw new FormatError(`${what} is too big`, "too-big");
   let data: unknown;
   try {
@@ -281,14 +289,40 @@ function optionalString(v: unknown, field: string, max: number) {
   return v;
 }
 
+/**
+ * Whether s is an Algorand address in its one standard spelling. The last
+ * character of an address carries two unused bits, so each address has four
+ * spellings that decode to the same key; the device accepts only the
+ * standard one, and telling two accounts apart by their text needs it too.
+ */
+export function isCanonicalAddress(s: unknown): s is string {
+  if (typeof s !== "string" || !isValidAddress(s)) return false;
+  try {
+    return decodeAddress(s).toString() === s;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Standard padded base64, as the device reads and writes it: text that
+ * decodes and encodes back to itself. Unpadded text, or text whose last
+ * character carries stray bits, is refused: the device would refuse the
+ * first and write the second back in another spelling, so the signed file
+ * would no longer match the request.
+ */
 function b64(v: unknown, field: string): Uint8Array {
   if (typeof v !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(v))
     throw new FormatError(`${field} is not base64`, "malformed");
+  let bytes: Uint8Array;
   try {
-    return base64ToBytes(v);
+    bytes = base64ToBytes(v);
   } catch {
     throw new FormatError(`${field} is not base64`, "malformed");
   }
+  if (bytesToBase64(bytes) !== v)
+    throw new FormatError(`${field} is not standard base64`, "malformed");
+  return bytes;
 }
 
 export interface DecodedItem {
@@ -346,8 +380,7 @@ export function parseTxnsFile(contents: FileContents): DecodedTxns {
       );
     let signer: string | null;
     if (raw.signer === null || raw.signer === undefined) signer = null;
-    else if (typeof raw.signer === "string" && isValidAddress(raw.signer))
-      signer = raw.signer;
+    else if (isCanonicalAddress(raw.signer)) signer = raw.signer;
     else
       throw new FormatError(
         `Transaction ${n} has an invalid signer`,
@@ -429,7 +462,7 @@ export function buildTxnsFile(
       "malformed"
     );
   items.forEach((item, i) => {
-    if (item.signer !== null && !isValidAddress(item.signer))
+    if (item.signer !== null && !isCanonicalAddress(item.signer))
       throw new FormatError(
         `Transaction ${i + 1} has an invalid signer`,
         "malformed"
@@ -483,28 +516,58 @@ export type FalconVerifier = (
 
 export interface SignatureCheck {
   /**
-   * Checks Falcon signatures. Without it, a Falcon signature is only
-   * checked to be by the signer's key (its public key hashes to the
-   * signer's address), and the network checks the rest.
+   * Checks Falcon signatures. A wallet with Falcon accounts must pass it:
+   * without it a Falcon signature is refused (`cannot-verify`), unless
+   * allowUnverifiedFalcon is set.
    */
   verifyFalcon?: FalconVerifier;
+  /**
+   * Accepts a Falcon signature without verifying it, when no verifyFalcon
+   * is given. It is still checked to name the signer's key (its public key
+   * hashes to the signer's address), but the signature bytes are not
+   * checked: only the network will. For a wallet that has no Falcon
+   * verifier and sends the result straight to the network.
+   */
+  allowUnverifiedFalcon?: boolean;
 }
 
-/** Ed25519 with the host's own WebCrypto. */
+const NO_FALCON_VERIFIER =
+  "This wallet cannot check a Falcon signature: it was given no Falcon verifier";
+
+/**
+ * Ed25519 with the host's own WebCrypto. A runtime without it (an insecure
+ * page, where crypto.subtle is missing, or a browser from before Ed25519
+ * was added) gets a FormatError, not a signature passed unchecked.
+ */
 async function ed25519Verify(
   publicKey: Uint8Array,
   message: Uint8Array,
   signature: Uint8Array
 ) {
-  if (signature.length !== 64) return false;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    publicKey as BufferSource,
-    { name: "Ed25519" },
-    false,
-    ["verify"]
-  );
-  return crypto.subtle.verify(
+  if (signature.length !== 64 || publicKey.length !== 32) return false;
+  const subtle = globalThis.crypto?.subtle;
+  const unsupported = () =>
+    new FormatError(
+      "This browser cannot check an Ed25519 signature. Use a current browser, on a secure (https) page.",
+      "cannot-verify"
+    );
+  if (!subtle) throw unsupported();
+  let key: CryptoKey;
+  try {
+    key = await subtle.importKey(
+      "raw",
+      publicKey as BufferSource,
+      { name: "Ed25519" },
+      false,
+      ["verify"]
+    );
+  } catch (err) {
+    // A key the runtime will not take is a signature that does not verify;
+    // an algorithm it does not know is a runtime that cannot check.
+    if ((err as { name?: string })?.name === "DataError") return false;
+    throw unsupported();
+  }
+  return subtle.verify(
     { name: "Ed25519" },
     key,
     signature as BufferSource,
@@ -525,9 +588,11 @@ async function ed25519Verify(
  * single Ed25519 signature (`sig`) or a single Falcon signature (`pqsig`),
  * with `sgnr` naming the signer exactly when it is not the sender. An
  * Ed25519 signature is verified here; a Falcon one must be by the key whose
- * hash is the signer's address, and is verified when `check.verifyFalcon`
- * is given. So what a wallet puts into a multisig or sends on is a
- * signature it has checked, not one it trusts the file for.
+ * hash is the signer's address, and is verified with `check.verifyFalcon`.
+ * Without a verifier a Falcon signature is refused (`cannot-verify`), unless
+ * `check.allowUnverifiedFalcon` says to take it unverified. So what a wallet
+ * puts into a multisig or sends on is a signature it has checked, not one
+ * it trusts the file for, unless it asked for that.
  */
 export async function matchSignedToRequest(
   request: TxnsFile,
@@ -608,11 +673,11 @@ export async function matchSignedToRequest(
         throw bad();
       }
       if (by !== item.signer) throw bad();
-      if (
-        check.verifyFalcon &&
-        !(await check.verifyFalcon(message, pqsig!.sig, pqsig!.pk))
-      )
-        throw bad();
+      if (check.verifyFalcon) {
+        if (!(await check.verifyFalcon(message, pqsig!.sig, pqsig!.pk)))
+          throw bad();
+      } else if (!check.allowUnverifiedFalcon)
+        throw new FormatError(NO_FALCON_VERIFIER, "cannot-verify");
     }
     out.push(entry.blob);
   }
@@ -671,8 +736,11 @@ export function fileFormat(contents: FileContents): string | undefined {
   }
 }
 
+/** The signature schemes a sign-in can ask for; ed25519 when it names none. */
+export const DATA_SCHEMES = ["ed25519", "falcon-1024-det"] as const;
+
 function checkDataFields(f: DataFields) {
-  if (!isValidAddress(f.signer))
+  if (!isCanonicalAddress(f.signer))
     throw new FormatError("The request has an invalid signer", "malformed");
   const data = b64(f.data, "The data to sign");
   if (data.length === 0 || data.length > MAX_DATA_BYTES)
@@ -696,6 +764,14 @@ function checkDataFields(f: DataFields) {
     if (v !== undefined && (typeof v !== "string" || !v || byteLength(v) > max))
       throw new FormatError(`Malformed ${k}`, "malformed");
   }
+  if (
+    f.scheme !== undefined &&
+    !(DATA_SCHEMES as readonly string[]).includes(f.scheme)
+  )
+    throw new FormatError(
+      `The device does not know the ${f.scheme} signature scheme`,
+      "malformed"
+    );
   if (!Number.isInteger(f.scope))
     throw new FormatError("The request has no scope", "malformed");
   if (
@@ -713,11 +789,14 @@ export function buildDataFile(
   extra: Pick<DataFile, "origin" | "created"> = {}
 ): DataFile {
   checkDataFields(fields);
+  const created = optionalString(extra.created, "created", 64);
+  const origin = optionalString(extra.origin, "origin", 128);
   const file: DataFile = {
     format: DATA_FORMAT,
     v: FORMAT_VERSION,
     id: checkId(id),
-    ...extra,
+    ...(created !== undefined ? { created } : {}),
+    ...(origin !== undefined ? { origin } : {}),
     signer: fields.signer,
     data: fields.data,
     domain: fields.domain,
@@ -739,12 +818,8 @@ export function parseDataFile(contents: FileContents): DataFile {
   const fields = data as unknown as DataFields;
   checkDataFields(fields);
   const file = buildDataFile(checkId(data.id), fields, {
-    ...(data.created !== undefined
-      ? { created: optionalString(data.created, "created", 64) }
-      : {}),
-    ...(data.origin !== undefined
-      ? { origin: optionalString(data.origin, "origin", 128) }
-      : {}),
+    created: data.created as string | undefined,
+    origin: data.origin as string | undefined,
   });
   if (data.signature !== undefined) {
     const sig = b64(data.signature, "The signature");
@@ -755,7 +830,11 @@ export function parseDataFile(contents: FileContents): DataFile {
   return file;
 }
 
-/** The fields the device echoes back, which must come back unchanged. */
+/**
+ * The fields the device echoes back, which must come back unchanged: all
+ * that the signature or the review depends on. `created` and `origin` are
+ * notes for troubleshooting and are not compared.
+ */
 const ECHOED = [
   "signer",
   "data",
@@ -770,8 +849,9 @@ const ECHOED = [
 
 /**
  * The wallet's check that a signed sign-in answers the request it made:
- * same id, every field as it was sent, and a signature. Returns the
- * signature. It does not verify it: see verifyDataSignature.
+ * same id, every field the device signs or shows as it was sent, and a
+ * signature. Returns the signature. It does not verify it: see
+ * verifyDataSignature, or use DataSigningRequest.submit, which does both.
  */
 export function matchSignedData(request: DataFile, signed: DataFile) {
   if (signed.id !== request.id)
@@ -810,13 +890,21 @@ export async function dataBytesToSign(file: DataFile) {
 /**
  * Whether an ed25519 signature on a sign-in verifies under the signer's
  * key, with the host's own Ed25519. A Falcon signature (scheme
- * "falcon-1024-det") is not checked here: undefined.
+ * "falcon-1024-det") cannot be checked here, since the file does not carry
+ * the public key: undefined, which a caller must not take for a pass.
+ * DataSigningRequest.submit refuses it unless the wallet verifies it.
  */
 export async function verifyDataSignature(
   file: DataFile,
   signature: Uint8Array
 ): Promise<boolean | undefined> {
-  if ((file.scheme ?? "ed25519") !== "ed25519") return undefined;
+  const scheme = file.scheme ?? "ed25519";
+  if (!(DATA_SCHEMES as readonly string[]).includes(scheme))
+    throw new FormatError(
+      `The device does not know the ${scheme} signature scheme`,
+      "malformed"
+    );
+  if (scheme !== "ed25519") return undefined;
   return ed25519Verify(
     decodeAddress(file.signer).publicKey,
     await dataBytesToSign(file),
@@ -828,25 +916,60 @@ export function buildAccountsFile(accounts: AirgapAccount[]): AccountsFile {
   return { format: ACCOUNTS_FORMAT, v: FORMAT_VERSION, accounts };
 }
 
+/** Most accounts an accounts file may list. */
+export const MAX_ACCOUNTS = 1024;
+/** Longest account name, in UTF-8 bytes. The device allows 40 characters. */
+export const MAX_ACCOUNT_NAME_BYTES = 64;
+
+// Characters that show as nothing, or as a plain space, in a name: controls
+// and format characters (zero-width and bidirectional marks among them),
+// line and paragraph separators, every space but U+0020, the Hangul fillers,
+// the braille blank and the variation selectors.
+const INVISIBLE_RE =
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u115f\u1160\u3164\uffa0\u2800\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+
+/** Why a name cannot be an account's, or undefined if it can. */
+function accountNameProblem(name: string): string | undefined {
+  if (INVISIBLE_RE.test(name)) return "control or invisible characters";
+  if (name !== name.trim()) return "a space at its start or end";
+  // Combining marks alone draw nothing to tell the name by.
+  if (!/[\p{L}\p{N}\p{P}\p{S}]/u.test(name)) return "nothing to read";
+  return undefined;
+}
+
+/** How the device compares names: compatibility forms, case and spacing aside. */
+function nameKey(name: string) {
+  return name.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 /**
  * Reads the accounts file the device writes. A Falcon entry must carry the
  * public key its address is a hash of, so a mismatched pair is refused here
  * instead of producing an account that can never be signed for. An address
- * may appear once, and a name may hold no control or invisible formatting
- * characters, which could make two names look alike or reorder the text
- * around them.
+ * may appear once, in its standard spelling, and so may a name (compared
+ * as the device compares them, without regard to case). A name may hold no
+ * control or invisible characters and no space at either end, which could
+ * make two names look alike or reorder the text around them. Names that
+ * differ only by look-alike letters of another script cannot be told
+ * apart here: show the address beside the name wherever it matters.
  */
 export function parseAccountsFile(contents: FileContents): AccountsFile {
   const data = parseJson(contents, "Accounts file");
   checkHeader(data, ACCOUNTS_FORMAT, "a Lute Airgap accounts file");
-  if (!Array.isArray(data.accounts) || data.accounts.length > 1024)
+  if (!Array.isArray(data.accounts))
     throw new FormatError("Accounts file has no account list", "malformed");
+  if (data.accounts.length > MAX_ACCOUNTS)
+    throw new FormatError(
+      `Accounts file lists more than ${MAX_ACCOUNTS} accounts`,
+      "malformed"
+    );
   const seen = new Set<string>();
+  const names = new Set<string>();
   const accounts = data.accounts.map((raw: unknown, i: number) => {
     const n = i + 1;
     if (!isObject(raw))
       throw new FormatError(`Account ${n} is malformed`, "malformed");
-    if (typeof raw.addr !== "string" || !isValidAddress(raw.addr))
+    if (!isCanonicalAddress(raw.addr))
       throw new FormatError(`Account ${n} has an invalid address`, "malformed");
     if (raw.type !== "falcon25" && raw.type !== "algo25" && raw.type !== "xhd")
       throw new FormatError(
@@ -860,13 +983,27 @@ export function parseAccountsFile(contents: FileContents): AccountsFile {
       );
     seen.add(raw.addr);
     const acct: AirgapAccount = { addr: raw.addr, type: raw.type };
-    const name = optionalString(raw.name, "account name", 64);
-    if (name && /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name))
-      throw new FormatError(
-        `Account ${n} has a name with control or invisible characters`,
-        "malformed"
-      );
-    if (name) acct.name = name;
+    const name = optionalString(
+      raw.name,
+      "account name",
+      MAX_ACCOUNT_NAME_BYTES
+    );
+    if (name) {
+      const problem = accountNameProblem(name);
+      if (problem)
+        throw new FormatError(
+          `Account ${n} has a name with ${problem}`,
+          "malformed"
+        );
+      const key = nameKey(name);
+      if (names.has(key))
+        throw new FormatError(
+          `Two accounts are named ${name}. Rename one on the device and export the accounts again.`,
+          "malformed"
+        );
+      names.add(key);
+      acct.name = name;
+    }
     if (raw.type === "falcon25") {
       const pk = b64(raw.falconPk, `Account ${n} public key`);
       let derived: string;

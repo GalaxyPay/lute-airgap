@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         refusal(ev)?.let { why ->
-            // A gesture already under way (a slide) is cancelled, not left
+            // A gesture already under way (a slide) is canceled, not left
             // half done.
             val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
             super.dispatchTouchEvent(cancel)

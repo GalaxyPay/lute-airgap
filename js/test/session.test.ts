@@ -14,6 +14,7 @@ import {
   group,
   other,
   pay,
+  verifyFalcon,
 } from "./helpers.ts";
 
 describe("a signing request", () => {
@@ -21,6 +22,7 @@ describe("a signing request", () => {
     const g = group(pay(falconAddr, 1), pay(other, 2), pay(edAddr, 3));
     const req = createSigningRequest(g, [falconAddr, null, edAddr], {
       origin: "test",
+      verifyFalcon,
     });
     const sent = parseTxnsFile(req.bytes);
     expect(sent.items.map((i) => i.signer)).toEqual([falconAddr, null, edAddr]);
@@ -61,7 +63,7 @@ describe("a signing request", () => {
     );
   });
 
-  it("rejects with ARC-1's 4001 when cancelled", async () => {
+  it("rejects with ARC-1's 4001 when canceled", async () => {
     const req = createSigningRequest([pay(edAddr, 1)], [edAddr]);
     req.cancel();
     req.cancel(new Error("ignored, already settled"));

@@ -19,7 +19,8 @@
 //
 // Every frame is checked before it is used, sizes are capped before anything
 // is allocated, and the rebuilt message must match the CRC-32 its frames
-// carry and inflate within a caller's limit. None of that makes the payload
+// carry and inflate within a caller's limit, with no bytes after the end of
+// the DEFLATE stream. None of that makes the payload
 // trustworthy: it is checked again by whatever reads it, as a file would be.
 package qrstream
 
@@ -355,13 +356,21 @@ func (d *Decoder) finish() (Progress, error) {
 	if crc32.ChecksumIEEE(message) != d.crc {
 		return d.restart(ErrCorrupt)
 	}
-	r := flate.NewReader(bytes.NewReader(message))
+	// flate reads a bytes.Reader one byte at a time, so what is left in it
+	// once the stream has ended is what followed the stream.
+	in := bytes.NewReader(message)
+	r := flate.NewReader(in)
 	payload, err := io.ReadAll(io.LimitReader(r, int64(d.maxPayload)+1))
 	if err != nil {
 		return d.restart(ErrCorrupt)
 	}
 	if len(payload) > d.maxPayload {
 		return d.restart(ErrTooLarge)
+	}
+	// The message is the DEFLATE stream and nothing else: bytes after its
+	// end are an error, as they are to the wallet's decoder.
+	if in.Len() != 0 {
+		return d.restart(ErrCorrupt)
 	}
 	d.payload = payload
 	return d.Progress(), nil

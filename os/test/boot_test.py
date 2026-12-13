@@ -18,6 +18,7 @@ Run through ./build.sh test, which builds the image this needs: the test
 image also shows the signer on the serial port, which release images do not.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -313,13 +314,26 @@ def fourth_boot(stick, work):
     power_off(child, at_menu=True)
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def fifth_boot(stick, work):
     other = os.path.join(work, "ext4-lutekeys.img")
     make_lookalike_keys_stick(other)
+    before = [file_digest(stick), file_digest(other)]
     child = qemu(stick, other)
     child.expect("More than one stick with a Lute Airgap key partition")
-    step("two ext4 LUTEKEYS partitions: refused before either is mounted")
     child.close(force=True)
+    # Mounting an ext4 file system writes its superblock (the mount count
+    # and time), so images that are byte for byte as they were show that
+    # neither key partition was mounted at /data, or anywhere.
+    assert [file_digest(stick), file_digest(other)] == before, "a key partition was mounted"
+    step("two ext4 LUTEKEYS partitions: refused, and neither was mounted")
 
 
 def third_boot(stick, transfer):

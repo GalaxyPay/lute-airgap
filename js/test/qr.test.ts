@@ -203,6 +203,23 @@ describe("transfer", () => {
     expect(dec.progress.complete).toBe(false);
   });
 
+  it("refuses bytes after the end of the compressed stream", async () => {
+    // As the Go signer does (TestBytesAfterTheStream): the two must agree
+    // on which streams hold a payload.
+    const message = new Uint8Array([
+      ...deflateRawSync(text.encode("lute ".repeat(200))),
+      1,
+      2,
+      3,
+      4,
+      5,
+    ]);
+    const enc = new QrEncoder(message);
+    const dec = new QrDecoder(MB);
+    while (!dec.progress.complete) dec.add(enc.next());
+    await expect(dec.payload()).rejects.toMatchObject({ code: "unreadable" });
+  });
+
   it("refuses a message too large for the loop", () => {
     expect(() => new QrEncoder(new Uint8Array(4097), 1)).toThrow(
       expect.objectContaining({ code: "too-big-for-qr" })

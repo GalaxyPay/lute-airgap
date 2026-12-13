@@ -43,12 +43,19 @@ var (
 // Plain strips styling.
 func Plain(s string) string { return ansiRE.ReplaceAllString(s, "") }
 
-// Cells is how many screen columns unstyled text takes: East Asian wide
-// and fullwidth characters take two, combining marks and other zero-width
-// characters none, everything else one. Text is measured this way, not by
-// counting runes, wherever it is wrapped, cut or padded, so that a line of
-// wide characters from a request cannot run past the edge of the screen
-// and push the lines below it, or the prompt, off the bottom.
+// Cells is how many screen columns unstyled text takes on the stick's
+// console. Text is measured this way, not by counting runes, wherever it is
+// wrapped, cut or padded, so that a line from a request cannot run past the
+// edge of the screen and push the lines below it, or the prompt, off the
+// bottom.
+//
+// The measure is the Linux console's own (drivers/tty/vt in the kernel the
+// image ships), not Unicode's: the console has no combining, so a combining
+// mark is drawn in a cell of its own, as a replacement glyph, like any
+// other character its font lacks. Where another terminal would draw less
+// (a development terminal joins marks to their letter), the count is too
+// high, which only makes a line shorter than it had to be. It must never be
+// too low.
 func Cells(s string) int {
 	n := 0
 	for _, r := range s {
@@ -57,18 +64,84 @@ func Cells(s string) int {
 	return n
 }
 
+// consoleWide are the ranges the Linux console gives two cells
+// (is_double_width in vt.c). Unassigned code points and combining marks
+// inside them count too, as they do there.
+var consoleWide = [...][2]rune{
+	{0x1100, 0x115F}, {0x2329, 0x232A}, {0x2E80, 0x303E},
+	{0x3040, 0xA4CF}, {0xAC00, 0xD7A3}, {0xF900, 0xFAFF},
+	{0xFE10, 0xFE19}, {0xFE30, 0xFE6F}, {0xFF00, 0xFF60},
+	{0xFFE0, 0xFFE6}, {0x20000, 0x2FFFD}, {0x30000, 0x3FFFD},
+}
+
 func runeCells(r rune) int {
-	switch {
-	case r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfeff:
-		return 0
-	case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
+	// The only characters the console draws nothing for (conv_uni_to_pc in
+	// consolemap.c).
+	if r == 0xfeff || (r >= 0x200b && r <= 0x200f) {
 		return 0
 	}
+	for _, w := range consoleWide {
+		if r >= w[0] && r <= w[1] {
+			return 2
+		}
+	}
+	// Wide by Unicode's tables but not the console's (emoji, say): two, so
+	// that the count is not too low on a terminal that follows Unicode.
 	switch width.LookupRune(r).Kind() {
 	case width.EastAsianWide, width.EastAsianFullwidth:
 		return 2
 	}
 	return 1
+}
+
+// Cut shortens unstyled text to at most n cells, ending it with "..." when
+// anything was left out.
+func Cut(s string, n int) string {
+	if Cells(s) <= n {
+		return s
+	}
+	if n <= 3 {
+		return strings.Repeat(".", max(n, 0))
+	}
+	head, _ := cutCells(s, n-3)
+	if Cells(head) > n-3 {
+		head = ""
+	}
+	return head + "..."
+}
+
+// tailCells is the end of s that fits in n cells.
+func tailCells(s string, n int) string {
+	used := 0
+	for i := len(s); i > 0; {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		if used += runeCells(r); used > n {
+			return s[i:]
+		}
+		i -= size
+	}
+	return s
+}
+
+// clip cuts a styled line to cols cells, keeping its SGR sequences, so that
+// no line drawn can reach past the right edge, whatever built it. Lines are
+// made to fit before they get here; this is the backstop.
+func clip(line string, cols int) string {
+	used := 0
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			if m := leadingSGR.FindStringIndex(line[i:]); m != nil {
+				i += m[1]
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if used += runeCells(r); used > cols {
+			return line[:i] + esc + "0m"
+		}
+		i += size
+	}
+	return line
 }
 
 // cutCells splits s after at most n cells, and after at least one rune, so
@@ -220,7 +293,7 @@ func (u *UI) Toast(text string, paint func(string) string) {
 
 // ToastLasting is Toast for a note that stays for d instead, such as one
 // with steps to follow. Any plain parts of text are drawn without paint,
-// in the console's ordinary light grey, to set them apart: a file name,
+// in the console's ordinary light gray, to set them apart: a file name,
 // say. A part split across lines by wrapping is painted like the rest.
 func (u *UI) ToastLasting(text string, paint func(string) string, d time.Duration, plain ...string) {
 	u.toast = &toast{text, paint, time.Now().Add(d), plain}
@@ -247,7 +320,7 @@ func (u *UI) clearToast() {
 	}
 }
 
-// toastLines lays the toast out as a box of at most room rows, centred in
+// toastLines lays the toast out as a box of at most room rows, centered in
 // total columns and clear of the screen's last column: a border, a blank
 // row, the text, a blank row, a border. The border is plain ASCII, which
 // every console font has.
@@ -258,7 +331,7 @@ func (u *UI) toastLines(total, room int) []string {
 	}
 	// The text is wrapped narrower than the screen, so the box reads as a
 	// box and not a band.
-	width := min(56, total-10)
+	width := max(8, min(56, total-10))
 	text := Wrap(t.text, width, "")
 	if fit := room - 4; len(text) > fit {
 		text = text[:fit]
@@ -273,7 +346,7 @@ func (u *UI) toastLines(total, room int) []string {
 	if paint == nil {
 		paint = Bold
 	}
-	indent := strings.Repeat(" ", (total-1-(block+6))/2)
+	indent := strings.Repeat(" ", max(0, (total-1-(block+6))/2))
 	rule := indent + paint("+"+strings.Repeat("-", block+4)+"+")
 	empty := indent + paint("|") + strings.Repeat(" ", block+4) + paint("|")
 	out := []string{rule, empty}
@@ -358,16 +431,16 @@ func (u *UI) SetTextSize(i int) {
 	}
 }
 
-// Cols is the usable text width: the screen, capped so lines stay readable.
+// Cols is the usable text width: the screen less its margins, capped so
+// lines stay readable. It is never more than the screen has, however narrow
+// (the largest text on a small display gives 40 columns); the floor is only
+// what wrapping needs to make progress, for a terminal no one could use.
 func (u *UI) Cols() int {
 	cols, _ := u.Term.Size()
 	if cols > 96 {
 		cols = 96
 	}
-	if cols-4 < 40 {
-		return 40
-	}
-	return cols - 4
+	return max(cols-4, 12)
 }
 
 // BodyRows is the number of rows between the header and the footer.
@@ -584,8 +657,14 @@ func (u *UI) draw(title string, body []string, legend []string, scroll int) {
 		copy(lines[4+(rows-len(toast))/2:], toast)
 	}
 	lines = append(lines, legend...)
+	// Nothing drawn may wrap at the right edge or run past the bottom: a
+	// line that did would scroll the top of the screen away, and with it
+	// what the user is asked to check.
+	if _, height := u.Term.Size(); len(lines) > height && height > 0 {
+		lines = lines[:height]
+	}
 	for i := range lines {
-		lines[i] = Safe(lines[i])
+		lines[i] = clip(Safe(lines[i]), total)
 	}
 	u.Term.Write(esc + "H" + strings.Join(lines, esc+"K\r\n") + esc + "K" + esc + "J")
 }
@@ -663,11 +742,13 @@ func Menu[T any](u *UI, title string, items []MenuItem[T], opts MenuOpts) (value
 		}
 		selLine := 0
 		for i, item := range items {
+			// A label is one line: a long one (a file's name) is cut.
+			label := Cut(item.Label, u.Cols()-4)
 			if i == sel {
 				selLine = len(body)
-				body = append(body, Reverse(">  "+item.Label+" "))
+				body = append(body, Reverse(">  "+label+" "))
 			} else {
-				body = append(body, "   "+item.Label+" ")
+				body = append(body, "   "+label+" ")
 			}
 			if item.Hint != "" {
 				for _, l := range Wrap(item.Hint, u.Cols()-5, "     ") {
@@ -756,7 +837,8 @@ func (u *UI) Input(title string, opts InputOpts) (string, bool) {
 		if len(body) > 0 {
 			body = append(body, "")
 		}
-		body = append(body, opts.Label+":", "> "+shown+Reverse(" "), "")
+		// A value longer than the line shows its end, where the typing is.
+		body = append(body, opts.Label+":", "> "+tailCells(shown, u.Cols()-3)+Reverse(" "), "")
 		if problem != "" {
 			body = append(body, u.Para(problem, Red)...)
 		}
@@ -1070,12 +1152,9 @@ func (u *UI) Words(title string, count int, wordlist []string, intro []string) [
 // WordGrid lays numbered words out in columns, with blanks for those not
 // yet entered.
 func (u *UI) WordGrid(words []string, count int) []string {
-	perRow := 3
-	if c := u.Cols(); c >= 75 {
-		perRow = 5
-	} else if c >= 60 {
-		perRow = 4
-	}
+	// Each word takes 15 columns; a narrow screen gets fewer to a row, so
+	// none is cut off.
+	perRow := min(5, max(1, u.Cols()/15))
 	var lines []string
 	for i := 0; i < count; i += perRow {
 		line := ""

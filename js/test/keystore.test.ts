@@ -32,6 +32,7 @@ import {
   group,
   other,
   pay,
+  verifyFalcon,
 } from "./helpers.ts";
 
 function memoryDriver(): KeyStoreDriver<void> {
@@ -82,7 +83,7 @@ async function setup(accounts = deviceAccounts) {
   const inner = memoryDriver();
   const driver = withAirgap(inner, {
     present,
-    request: { origin: "keystore test" },
+    request: { origin: "keystore test", verifyFalcon },
   });
   const store = new Store<KeyStoreState>({
     keys: [],

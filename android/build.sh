@@ -19,7 +19,9 @@
 #   ./build.sh sign IN OUT    signs a release APK with the APK signing key, from
 #                             $LUTE_AIRGAP_APK_KEY (base64 of the PKCS#12 file)
 #                             and $LUTE_AIRGAP_APK_KEY_PASSWORD, and checks its
-#                             certificate against release/lute-airgap-apk.sha256
+#                             certificate against release/lute-airgap-apk.sha256;
+#                             in a container with no network and no access
+#                             to the repository
 #   ./build.sh verify-apk APK rebuilds a published APK from this source and
 #                             checks it is the same app, signed with that key
 #   ./build.sh apk-keygen OUT makes the APK signing key (PKCS#12) at OUT, outside
@@ -213,11 +215,21 @@ sign)
 	[ $# -eq 3 ] || { echo "usage: $0 sign IN.apk OUT.apk" >&2; exit 2; }
 	: "${LUTE_AIRGAP_APK_KEY:?set LUTE_AIRGAP_APK_KEY to the base64 of the PKCS#12 key}"
 	: "${LUTE_AIRGAP_APK_KEY_PASSWORD:?set LUTE_AIRGAP_APK_KEY_PASSWORD}"
-	in=$(repopath "$2")
-	out=$(repopath "$3")
+	[ -f "$2" ] || { echo "build.sh: $2 is missing" >&2; exit 1; }
+	indir=$(cd "$(dirname "$2")" && pwd)
+	outdir=$(cd "$(dirname "$3")" && pwd)
 	want=$(tr -d ' \r\n' <"$repo/release/lute-airgap-apk.sha256" 2>/dev/null || true)
-	run -e LUTE_AIRGAP_APK_KEY -e LUTE_AIRGAP_APK_KEY_PASSWORD -- \
-		sh /repo/android/tools/sign-apk.sh "$in" "$out" "$want"
+	# The one container that holds the APK key gets no network and none of
+	# the repository: only the script, the APK to read and the directory
+	# to write the signed one in. Whatever is in the image (the JDK and
+	# apksigner are not pinned by a hash here) can then neither send the
+	# key anywhere nor change what the later release steps run.
+	docker run --rm --network none \
+		-v "$(host "$here/tools/sign-apk.sh"):/sign-apk.sh:ro" \
+		-v "$(host "$indir"):/in:ro" \
+		-v "$(host "$outdir"):/out" \
+		-e LUTE_AIRGAP_APK_KEY -e LUTE_AIRGAP_APK_KEY_PASSWORD \
+		lute-airgap-android sh /sign-apk.sh "/in/$(basename "$2")" "/out/$(basename "$3")" "$want"
 	;;
 verify-apk)
 	[ $# -eq 2 ] || { echo "usage: $0 verify-apk PUBLISHED.apk" >&2; exit 2; }

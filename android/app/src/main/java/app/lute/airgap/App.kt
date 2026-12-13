@@ -199,12 +199,17 @@ class App(
         }
     }
 
-    /** Called now and then: notices the auto-lock without counting as activity. */
+    /**
+     * Called every few seconds. It notices the auto-lock without counting
+     * as activity, and has the core check the phone again while the keys
+     * are open: Android announces airplane mode and networks changing, but
+     * not debugging or an accessibility service being switched on.
+     */
     fun poll() {
-        if (screen.needsKeys && busy == null && !backend.unlocked()) lockedOut()
+        if (!screen.needsKeys || busy != null) return
+        if (!backend.unlocked()) lockedOut() else airgapChanged()
     }
 
-    /** Called when the airplane mode or radios change. */
     /** Whether airplane mode is on, as of the last airgapChanged. */
     var airplaneOn by mutableStateOf(device.airplaneMode)
         private set
@@ -213,14 +218,22 @@ class App(
     var connected by mutableStateOf(device.connected)
         private set
 
+    /** Called when the airplane mode or a network changes, and by [poll]. */
     fun airgapChanged() {
         airplaneOn = device.airplaneMode
         connected = device.connected
         if (!screen.needsKeys) return
         scope.launch {
-            val error = withContext(Dispatchers.Default) { runCatching { backend.checkAirgap(facts()) }.exceptionOrNull() }
+            val error = withContext(Dispatchers.Default) {
+                runCatching { backend.checkAirgap(facts()) }
+                    // The core locks when the facts fail. If they could not
+                    // even be gathered, it was never asked: lock here.
+                    .onFailure { backend.lock() }
+                    .exceptionOrNull()
+            }
             // Unlocking again fails, and says why, until the airgap is back.
-            if (error != null) lockedOut()
+            // A note already on Unlock stands.
+            if (error != null && screen !is Screen.Unlock) lockedOut()
         }
     }
 
@@ -234,7 +247,7 @@ class App(
         message = note
     }
 
-    fun newKey(type: String) = run("Generating the key", { backend.newKey(type) }) { screen = Screen.ShowWords(it) }
+    fun newKey(type: String) = run("Generating the key", { backend.newKey(type, facts()) }) { screen = Screen.ShowWords(it) }
 
     fun discardNewKey() {
         backend.discardNewKey()
@@ -286,7 +299,7 @@ class App(
         withContext(Dispatchers.Default) { runCatching { backend.restoreAddress(words, account) }.getOrNull() }
 
     fun restore(type: String, words: List<String>, name: String, account: Int = 0) =
-        run("Encrypting and saving the key", { backend.restore(type, words, account, name) }) {
+        run("Encrypting and saving the key", { backend.restore(type, words, account, name, facts()) }) {
             refreshed("Account \"${it.name}\" restored.")
         }
 
@@ -407,7 +420,7 @@ class App(
     /** Shows an account's recovery phrase, once the passphrase is typed again. */
     fun showPhrase(account: Account, passphrase: String) = run(
         "Checking the passphrase",
-        { backend.recoveryPhrase(account.addr, passphrase) },
+        { backend.recoveryPhrase(account.addr, passphrase, facts()) },
         onError = { e -> refused(e) },
     ) { screen = Screen.Phrase(account, it) }
 
@@ -423,7 +436,11 @@ class App(
         { backend.review(bytes) },
         onError = { e ->
             screen = Screen.Home
-            message = "That code did not hold a signing request. " + e.text()
+            message = if (e is UnreadableReview) {
+                "The review could not be read, so nothing was shown or signed. Update Lute Airgap, then scan the request again."
+            } else {
+                "That code did not hold a signing request. " + e.text()
+            }
         },
     ) { review ->
         if (review.canSign) {

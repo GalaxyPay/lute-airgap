@@ -26,7 +26,9 @@ import (
 // Accounts is the accounts file's entries for every key in ks: public data
 // only.
 func Accounts(ks *keystore.Keystore) []format.Account {
-	var out []format.Account
+	// Never nil: a device with no accounts writes an empty list, which the
+	// wallet's package reads, not null, which it refuses.
+	out := []format.Account{}
 	for _, k := range ks.List() {
 		a := format.Account{Addr: k.Addr, Type: string(k.Type), Name: k.Name, FalconPK: k.FalconPK}
 		if k.Path != nil {

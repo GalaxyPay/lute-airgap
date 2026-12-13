@@ -43,7 +43,7 @@ func TestDocsDemo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Restore(string(a.kt), mn, 0, a.name); err != nil {
+		if _, err := s.Restore(string(a.kt), mn, 0, a.name, offline); err != nil {
 			t.Fatal(err)
 		}
 	}

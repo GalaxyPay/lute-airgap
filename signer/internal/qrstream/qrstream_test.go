@@ -228,6 +228,27 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+// The message must be the DEFLATE stream and nothing after it, as the
+// wallet's decoder (js/src/qr.ts) requires: the two must agree on which
+// streams hold a payload.
+func TestBytesAfterTheStream(t *testing.T) {
+	message := append(Compress([]byte(strings.Repeat("lute ", 200))), 1, 2, 3, 4, 5)
+	enc, err := newEncoder(7, message, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := NewDecoder(1 << 20)
+	for range enc.Blocks() {
+		_, err = dec.Add(enc.Next())
+	}
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("got %v", err)
+	}
+	if dec.Progress().Done || dec.Payload() != nil {
+		t.Fatal("kept a payload with bytes after its stream")
+	}
+}
+
 func TestPayloadLimit(t *testing.T) {
 	// Compresses to almost nothing: the limit is on the inflated size.
 	enc, _ := NewEncoder(bytes.Repeat([]byte{0}, 100000), 0)

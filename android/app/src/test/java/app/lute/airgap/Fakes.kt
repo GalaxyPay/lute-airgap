@@ -34,13 +34,17 @@ internal class FakeBackend : Backend {
     override fun hasKeystore() = keystore
     override fun passphraseProblem(passphrase: String) = if (passphrase.length < 10) "too short" else ""
     override fun setup(passphrase: String, facts: String) { keystore = true; open = true }
+    /** Why the policy keeps the keys locked, whatever the passphrase. */
+    var blocked: String? = null
     override fun unlock(passphrase: String, facts: String) {
+        blocked?.let { throw Exception(it) }
         if (!airgapOk) throw Exception("Airplane mode is off. Turn it on to use your keys.")
         if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
         open = true
         expired = false
     }
-    override fun lock() { open = false }
+    var lockCalls = 0
+    override fun lock() { open = false; lockCalls++ }
     override fun unlocked(): Boolean {
         if (expired) open = false
         return open
@@ -64,7 +68,7 @@ internal class FakeBackend : Backend {
         live()
     }
     override fun exportAccounts(): ByteArray { live(); return ByteArray(1) }
-    override fun newKey(type: String): NewKey { live(); return NewKey(List(25) { "word$it" }, "ADDR", "Ed25519", listOf(3, 11, 20)) }
+    override fun newKey(type: String, facts: String): NewKey { live(); return NewKey(List(25) { "word$it" }, "ADDR", "Ed25519", listOf(3, 11, 20)) }
     override fun checkQuiz(answers: List<String>) {
         live()
         if (answers != listOf("word2", "word10", "word19")) throw Exception("that is not word 3; check your paper against the screen")
@@ -82,7 +86,7 @@ internal class FakeBackend : Backend {
         if (words.size != 24) throw Exception("type all 24 words")
         return Account("HD$account", "xhd", "HD", "", "m/44'/283'/$account'/0/0")
     }
-    override fun restore(type: String, words: List<String>, account: Int, name: String): Account {
+    override fun restore(type: String, words: List<String>, account: Int, name: String, facts: String): Account {
         live()
         restored += account
         return Account("ADDR", type, type, name)
@@ -116,7 +120,7 @@ internal class FakeBackend : Backend {
         if (String(data) != "signed update") throw Exception("This update is not signed by a Lute Airgap release key.")
         return UpdateInfo("9.9.9", "ABCD", byteArrayOf(1, 2, 3))
     }
-    override fun recoveryPhrase(addr: String, passphrase: String): List<String> {
+    override fun recoveryPhrase(addr: String, passphrase: String, facts: String): List<String> {
         live()
         if (passphrase != "right passphrase") throw Exception("Wrong passphrase")
         return List(25) { "word$it" }

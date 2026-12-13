@@ -6,6 +6,8 @@ import android.app.admin.DeviceAdminReceiver
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
@@ -20,6 +22,7 @@ import android.content.Intent
  *
  * As device owner the app locks the phone down at every start: the user
  * restrictions the Go policy names, lock-task mode so only this app runs,
+ * itself as the home screen so a restarted phone comes up in it,
  * no third-party accessibility services or keyboards, no screen capture,
  * and no Android lock screen, so the phone wakes into the app's own Unlock
  * screen. Factory reset stays allowed. "Release this phone" undoes all of
@@ -87,6 +90,8 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
     private val dpm = activity.getSystemService(DevicePolicyManager::class.java)
     private val admin = ComponentName(activity, AdminReceiver::class.java)
     private val pkg = activity.packageName
+    /** The manifest's home-screen alias of MainActivity, off in tier 1. */
+    private val home = ComponentName(pkg, "app.lute.airgap.HomeAlias")
 
     override val airplaneMode
         get() = Settings.Global.getInt(activity.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
@@ -144,7 +149,25 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
                 DevicePolicyManager.LOCK_TASK_FEATURE_GLOBAL_ACTIONS or DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD,
             )
         }
+        makeHome()
         if (!lockTask(activity)) activity.startLockTask()
+    }
+
+    /**
+     * Makes this app the home screen, for good: lock-task mode starts only
+     * once the app is in front, and after a restart that would otherwise
+     * be the stock launcher, with every preinstalled app a tap away.
+     */
+    private fun makeHome() {
+        val pm = activity.packageManager
+        if (pm.getComponentEnabledSetting(home) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return
+        pm.setComponentEnabledSetting(home, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+        val filter = IntentFilter(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        dpm.clearPackagePersistentPreferredActivities(admin, pkg)
+        dpm.addPersistentPreferredActivity(admin, filter, home)
     }
 
     override fun beginReadingStick(picker: Intent) {
@@ -177,6 +200,11 @@ class AndroidDevice(private val activity: Activity, private val required: List<S
         dpm.setPermittedInputMethods(admin, null)
         dpm.setScreenCaptureDisabled(admin, false)
         dpm.setKeyguardDisabled(admin, false)
+        // The stock launcher is the home screen again.
+        dpm.clearPackagePersistentPreferredActivities(admin, pkg)
+        activity.packageManager.setComponentEnabledSetting(
+            home, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP,
+        )
         dpm.clearDeviceOwnerApp(pkg)
     }
 

@@ -41,14 +41,33 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
             android:exported="true"
+            android:resizeableActivity="false"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="stateAlwaysHidden"
             android:lockTaskMode="if_whitelisted">
+            <!-- Not resizeable: in split screen the app would stay started
+                 beside another, and leaving it would not lock the keys. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Tier 2: the app as the phone's home screen, so a restart comes
+             up in it and not in the stock launcher. Off unless the app is
+             device owner, which turns it on (Lockdown.kt); a plain install
+             never shows up as a launcher. -->
+        <activity-alias
+            android:name=".HomeAlias"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Tier 2: inert unless the app is made device owner (Lockdown.kt). -->
         <receiver

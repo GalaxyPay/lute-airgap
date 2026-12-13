@@ -252,3 +252,15 @@ func TestAccountsCarryPaths(t *testing.T) {
 		t.Fatalf("a classic account has a path:\n%s", got)
 	}
 }
+
+// A device with no accounts exports an empty list, not null: the wallet's
+// package refuses a file whose accounts are not a list.
+func TestNoAccountsIsAnEmptyList(t *testing.T) {
+	ks, err := keystore.Create(t.TempDir(), "correct horse", keystore.KDF{Name: "argon2id", M: 1024, T: 1, P: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(format.BuildAccounts(Accounts(ks))); !strings.Contains(got, `"accounts": []`) && !strings.Contains(got, `"accounts":[]`) {
+		t.Fatalf("accounts file of an empty device:\n%s", got)
+	}
+}

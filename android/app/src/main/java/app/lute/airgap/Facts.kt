@@ -32,8 +32,7 @@ object Facts {
             .put("bluetoothOn", setting(context, Settings.Global.BLUETOOTH_ON) == BLUETOOTH_RADIO_ON)
             .put("nfcOn", NfcAdapter.getDefaultAdapter(context)?.isEnabled == true)
             .put("accessibilityServices", JSONArray(accessibilityServices(context)))
-            // Wireless debugging (Android 11) is adb too, with its own switch.
-            .put("debuggingEnabled", global(context, Settings.Global.ADB_ENABLED) || global(context, ADB_WIFI_ENABLED))
+            .put("debuggingEnabled", debugging(context))
             .put("deviceOwner", dpm?.isDeviceOwnerApp(context.packageName) == true)
             .put("lockTask", AndroidDevice.lockTask(context))
             .put("restrictions", JSONArray(AndroidDevice.restrictions(context)))
@@ -47,6 +46,17 @@ object Facts {
     private fun connected(context: Context): Boolean {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
         return cm.activeNetwork != null
+    }
+
+    /**
+     * USB debugging, or wireless debugging (Android 11), which is adb too,
+     * with its own switch. If Android refuses to say, it counts as on: the
+     * keys stay locked.
+     */
+    private fun debugging(context: Context): Boolean = try {
+        global(context, Settings.Global.ADB_ENABLED) || global(context, ADB_WIFI_ENABLED)
+    } catch (e: Exception) {
+        true
     }
 
     private fun setting(context: Context, name: String) = Settings.Global.getInt(context.contentResolver, name, 0)
@@ -78,29 +88,31 @@ object Facts {
     }
 
     /**
-     * Enabled accessibility services that are not part of the phone's
-     * system image. Any of them could read the screen and slide to sign.
+     * Every enabled accessibility service, each with whether it is part of
+     * the phone's system image. Any of them could read the screen and slide
+     * to sign; the core decides which keep the keys locked.
      *
      * Two sources, together: the services running now, and the setting
      * that lists every enabled one. The first misses a service that is
      * enabled but not bound at this moment, or that declares no feedback
      * type, on some Android versions; the second misses nothing enabled.
      * A service named in the setting that cannot be found installed is
-     * reported too. If accessibility cannot be asked at all, that is
-     * reported as a service, so the keys stay locked.
+     * reported too, as not the system's. If accessibility cannot be asked
+     * at all, that is reported as such a service, so the keys stay locked.
      */
-    private fun accessibilityServices(context: Context): List<String> {
+    private fun accessibilityServices(context: Context): List<JSONObject> {
+        fun service(name: String, system: Boolean) = JSONObject().put("name", name).put("system", system)
         val am = context.getSystemService(AccessibilityManager::class.java)
-            ?: return listOf("(accessibility services could not be checked)")
+            ?: return listOf(service("(accessibility services could not be checked)", false))
         fun system(info: AccessibilityServiceInfo) =
             (info.resolveInfo.serviceInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
         fun component(info: AccessibilityServiceInfo) =
             ComponentName(info.resolveInfo.serviceInfo.packageName, info.resolveInfo.serviceInfo.name)
 
-        val found = linkedSetOf<String>()
+        // By name; a service seen both ways is listed once.
+        val found = linkedMapOf<String, Boolean>()
         am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .filterNot(::system)
-            .mapTo(found) { it.id }
+            .forEach { found[it.id] = system(it) }
 
         val cr = context.contentResolver
         if (Settings.Secure.getInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 0) {
@@ -109,9 +121,9 @@ object Facts {
                 .split(':').filter { it.isNotBlank() }
                 .forEach { entry ->
                     val info = ComponentName.unflattenFromString(entry)?.let { installed[it] }
-                    if (info == null || !system(info)) found += info?.id ?: entry
+                    if (info == null) found[entry] = false else found[info.id] = system(info)
                 }
         }
-        return found.toList()
+        return found.map { (name, system) -> service(name, system) }
     }
 }

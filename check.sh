@@ -87,15 +87,17 @@ bash js/test.sh
 step "Docs site build"
 # As docs.yml builds it; VitePress fails on a dead link. The full Node image
 # has git, for each page's "last updated" time, so the whole repository is
-# mounted. node_modules and the pnpm store live in volumes, apart from any
-# made on the host.
+# mounted, read-only outside docs/ (as js/test.sh mounts it, and pinned by
+# digest in the same way). node_modules and the pnpm store live in volumes,
+# apart from any made on the host.
 MSYS_NO_PATHCONV=1 docker run --rm \
-	-v "$here:/repo" \
+	-v "$here:/repo:ro" \
+	-v "$here/docs:/repo/docs" \
 	-v lute-airgap-docs-modules:/repo/docs/node_modules \
 	-v lute-airgap-pnpm-store:/pnpm-store \
 	-w /repo/docs -e CI=true \
 	-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-	node:24-bookworm \
+	node:24-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
 	sh -c 'corepack enable >/dev/null && pnpm install --frozen-lockfile --store-dir /pnpm-store >/dev/null && pnpm build >/dev/null 2>&1 || pnpm build'
 
 step "App tests"

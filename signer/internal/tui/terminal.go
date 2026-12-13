@@ -206,8 +206,11 @@ func OpenConsole(arrived func()) (*Console, error) {
 	}
 	c := &Console{in: os.Stdin, out: os.Stdout, state: state, keys: make(chan Key, 256), start: time.Now(), arrived: arrived}
 	c.vt = isVirtualConsole(c.out)
-	// Alternate screen where there is one, and no cursor.
-	c.Write("\x1b[?1049h\x1b[?25l")
+	// Alternate screen where there is one, no cursor, and no wrapping at the
+	// right edge: a line too long for the screen is cut there by the
+	// terminal, where wrapping would scroll the top of the screen away. The
+	// UI cuts its lines to fit as well; this holds if it ever counts wrong.
+	c.Write("\x1b[?1049h\x1b[?25l\x1b[?7l")
 	if c.vt {
 		c.Write(brandPalette)
 	}
@@ -328,6 +331,6 @@ func (c *Console) Close() {
 	if c.vt {
 		c.Write("\x1b]R")
 	}
-	c.Write("\x1b[0m\x1b[2J\x1b[H\x1b[?25h\x1b[?1049l")
+	c.Write("\x1b[0m\x1b[2J\x1b[H\x1b[?7h\x1b[?25h\x1b[?1049l")
 	term.Restore(int(c.in.Fd()), c.state)
 }

@@ -1,6 +1,7 @@
 package app.lute.airgap
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 // What the Go core returns, parsed from its JSON (signer/mobile). The core
@@ -95,8 +96,9 @@ data class Review(
     companion object {
         fun parse(json: String): Review {
             val o = JSONObject(json)
-            // Fields that decide what is shown in red or as known are read
-            // strictly: a missing one is an error, never a default.
+            // Fields that decide what is shown in red or as known, the
+            // warnings, and the kinds and statuses are read strictly: a
+            // missing or unknown one is an error, never a default.
             val net = o.getJSONObject("network")
             return Review(
                 id = o.getString("id"),
@@ -105,7 +107,7 @@ data class Review(
                 toSign = o.getInt("toSign"),
                 total = o.getInt("total"),
                 fee = o.optString("fee", ""),
-                warnings = o.optJSONArray("warnings")?.warnings().orEmpty(),
+                warnings = o.getJSONArray("warnings").warnings(),
                 flagged = o.getInt("flagged"),
                 needsCare = o.getBoolean("needsCare"),
                 canSign = o.getBoolean("canSign"),
@@ -116,12 +118,16 @@ data class Review(
                         status = status(t.getString("status")),
                         signer = t.optString("signer", ""),
                         group = t.optJSONObject("group")?.let { Group(it.getInt("position"), it.getInt("size")) },
-                        warnings = t.optJSONArray("warnings")?.warnings().orEmpty(),
+                        warnings = t.getJSONArray("warnings").warnings(),
                         fields = t.getJSONArray("fields").fields(),
                         raw = t.optString("raw", ""),
                     )
                 },
-                data = if (o.optString("kind") != "data") null else o.getJSONObject("data").let { d ->
+                data = when (val kind = o.getString("kind")) {
+                    "txns" -> null
+                    "data" -> o.getJSONObject("data")
+                    else -> throw JSONException("unknown review kind $kind")
+                }?.let { d ->
                     DataReview(
                         headline = d.getString("headline"),
                         status = status(d.getString("status")),
@@ -152,7 +158,10 @@ data class Policy(val ok: Boolean, val lockedDown: Boolean, val findings: List<F
                         when (it.getString("level")) {
                             "block" -> Level.Block
                             "warn" -> Level.Warn
-                            else -> Level.Ok
+                            "ok" -> Level.Ok
+                            // Never read as "ok": a level this app does
+                            // not know may be one that locks the keys.
+                            else -> throw JSONException("unknown policy level")
                         },
                         it.getString("text"),
                     )
@@ -175,7 +184,8 @@ private fun JSONArray.fields() = objects().map {
 private fun status(s: String) = when (s) {
     "sign" -> TxnStatus.Sign
     "noKey" -> TxnStatus.NoKey
-    else -> TxnStatus.Context
+    "context" -> TxnStatus.Context
+    else -> throw JSONException("unknown status $s")
 }
 
 private fun JSONArray.ints() = (0 until length()).map { getInt(it) }

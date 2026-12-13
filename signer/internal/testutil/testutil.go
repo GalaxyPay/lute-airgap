@@ -123,3 +123,30 @@ func SignIn(id, signer, account, domain, scheme string) []byte {
 	}
 	return out
 }
+
+// ConsoleCells is how many columns text takes on the Linux console of the
+// kernel the image ships (6.12: vc_con_write_normal and is_double_width in
+// drivers/tty/vt/vt.c, conv_uni_to_pc in consolemap.c), written out here
+// from the kernel's rule and independent of the signer's own measure, so
+// that tests check that measure against the console and not against
+// itself. The console has no combining: every character it is sent takes a
+// cell, or two in the ranges below, a combining mark included; only U+FEFF
+// and U+200B to U+200F draw nothing.
+func ConsoleCells(text string) int {
+	n := 0
+	for _, r := range text {
+		switch {
+		case r == 0xFEFF || (r >= 0x200B && r <= 0x200F):
+		case r >= 0x1100 && r <= 0x115F, r >= 0x2329 && r <= 0x232A,
+			r >= 0x2E80 && r <= 0x303E, r >= 0x3040 && r <= 0xA4CF,
+			r >= 0xAC00 && r <= 0xD7A3, r >= 0xF900 && r <= 0xFAFF,
+			r >= 0xFE10 && r <= 0xFE19, r >= 0xFE30 && r <= 0xFE6F,
+			r >= 0xFF00 && r <= 0xFF60, r >= 0xFFE0 && r <= 0xFFE6,
+			r >= 0x20000 && r <= 0x2FFFD, r >= 0x30000 && r <= 0x3FFFD:
+			n += 2
+		default:
+			n++
+		}
+	}
+	return n
+}

@@ -4,7 +4,8 @@ This page starts at the Lute Airgap welcome screen on the phone. If you
 are not there yet, [set up the phone](set-up-the-phone.md) first.
 
 Before you start, check that the phone is offline: airplane mode on, and
-Wi-Fi off. Lute Airgap keeps your keys locked until it is.
+Wi-Fi off. Lute Airgap keeps your keys locked until airplane mode is on
+and no network is connected, and it warns you while Wi-Fi is switched on.
 
 ## 1. Choose a passphrase
 
@@ -13,8 +14,9 @@ the keys on the phone, and you will type it every time you open the app.
 
 - Use several unrelated words, such as four or five picked at random, like
   `violin tundra pebble mosaic`. Long and typeable beats short and clever.
-  It must be at least 16 characters, and common passwords, keyboard runs
-  such as `qwerty`, and well-known phrases are refused.
+  It must be at least 16 characters, not counting spaces, and the most
+  obvious choices are refused: repeated patterns, keyboard runs such as
+  `qwerty`, a few very common words, and well-known phrases.
 - Make it new. It is not your recovery phrase, and should not be a
   password you use anywhere else.
 - It protects you if the phone is lost or stolen.
@@ -178,8 +180,9 @@ See
 [Staying safe](safety.md#what-it-cannot-protect-you-from).
 
 If the phone is lost, broken or reset, or you forget the passphrase, set
-up a phone again, then on **Accounts** tap **Restore** and type the 24 or 25
-words. A few letters of each are usually enough; to fix a word, tap it.
+up a phone again, then on **Accounts** tap **Restore**. It asks first for
+the kind of key, then for the 24 or 25 words. A few letters of each are
+usually enough; to fix a word, tap it.
 Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the phone shows the address
 so you can check.

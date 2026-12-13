@@ -46,9 +46,12 @@ signature proves the image is the one the project published, not one
 changed on the way or on your computer.
 
 1. Install [minisign](https://jedisct1.github.io/minisign/).
-2. Download `lute-airgap-stick-<version>.img.minisig` next to the image, and the public key
-   [lute-airgap.pub](https://github.com/GalaxyPay/lute-airgap/blob/main/release/lute-airgap.pub).
-3. Run `minisign -Vm lute-airgap-stick-<version>.img -p lute-airgap.pub`.
+2. Download `lute-airgap-stick-<version>.img.minisig` next to the image.
+3. Run this, with the release key written out in full:
+
+   ```sh
+   minisign -Vm lute-airgap-stick-<version>.img -P RWSC09uePcj7QBO+BD0Lt23SDD6lDq2/jtSGX0y9M97i26YvKYzTzjjN
+   ```
 
 It must say **Signature and comment signature verified**, followed by
 `lute-airgap-stick` and the version you meant to download. Anything else:
