@@ -576,66 +576,96 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
-// TestWideTextStaysOnScreen shows a sign-in whose statement is fullwidth
-// and CJK text, with no spaces to wrap at, on the screen sizes of the
-// stick's three text sizes. Every line must fit the screen, and the last
+// TestWideTextStaysOnScreen shows sign-ins whose text is made to run off
+// the screen, on the screen sizes of the stick's three text sizes: a
+// statement of fullwidth and CJK text with no spaces to wrap at, and a
+// statement and address of combining marks, which the stick's console
+// draws in a cell (or two) each although Unicode gives them no width.
+// Lines are measured as that console draws them (testutil.ConsoleCells),
+// not with the signer's own measure. Every line must fit the screen, so
+// nothing wraps and scrolls the top away; the sign-in's first screen must
+// show whom it signs in to, the account and the cautions; and the last
 // question must show the code to type and the prompt, however much is
 // above it.
 func TestWideTextStaysOnScreen(t *testing.T) {
-	for _, size := range [][2]int{{80, 25}, {102, 42}, {136, 42}} {
-		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			root := t.TempDir()
-			addr, _ := createAccount(t, root)
-			var file map[string]any
-			json.Unmarshal(testutil.SignIn("signinwide", addr, addr, "example.com", "falcon-1024-det"), &file)
-			msg, _ := base64.StdEncoding.DecodeString(file["data"].(string))
-			wide := "Ｓｉｇｎ ｉｎ ｔｏ ｔｈｅ ｅｘａｍｐｌｅ ｓｉｔｅ " + strings.Repeat("署名", 70)
-			msg = []byte(strings.Replace(string(msg), "Sign in to the example site", wide, 1))
-			file["data"] = base64.StdEncoding.EncodeToString(msg)
-			raw, _ := json.Marshal(file)
-			os.WriteFile(lutePath(root, "lute-signinwide.json"), raw, 0o644)
+	marks := strings.Repeat("\u3099", 330)
+	for name, change := range map[string]func(msg string) string{
+		"wide": func(msg string) string {
+			return strings.Replace(msg, "Sign in to the example site", "Ｓｉｇｎ ｉｎ ｔｏ ｔｈｅ ｅｘａｍｐｌｅ ｓｉｔｅ "+strings.Repeat("署名", 70), 1)
+		},
+		"marks": func(msg string) string {
+			msg = strings.Replace(msg, "Sign in to the example site", marks, 1)
+			return strings.Replace(msg, "/login", "/"+strings.Repeat("\u3099", 300)+strings.Repeat("\u0301\u20dd", 150), 1)
+		},
+	} {
+		for _, size := range [][2]int{{80, 25}, {102, 42}, {136, 42}, {40, 25}} {
+			t.Run(fmt.Sprintf("%s %dx%d", name, size[0], size[1]), func(t *testing.T) {
+				root := t.TempDir()
+				addr, _ := createAccount(t, root)
+				var file map[string]any
+				json.Unmarshal(testutil.SignIn("signinwide", addr, addr, "example.com", "falcon-1024-det"), &file)
+				msg, _ := base64.StdEncoding.DecodeString(file["data"].(string))
+				file["data"] = base64.StdEncoding.EncodeToString([]byte(change(string(msg))))
+				raw, _ := json.Marshal(file)
+				os.WriteFile(lutePath(root, "lute-signinwide.json"), raw, 0o644)
 
-			steps := []step{
-				{when: "Unlock", keys: typed(pass + enter)},
-				{when: "Main menu", keys: pick("Sign a request"), repeat: true},
-				// Enter through the sign-in to the code; reject there.
-				{when: "", repeat: true, keys: func(screen string) string {
-					switch {
-					case strings.Contains(screen, "Main menu"):
-						return quit
-					case strings.Contains(screen, "type this code"):
-						return esc
+				first := ""
+				steps := []step{
+					{when: "Unlock", keys: typed(pass + enter)},
+					{when: "Main menu", keys: pick("Sign a request"), repeat: true},
+					// Enter through the sign-in to the code; reject there.
+					{when: "", repeat: true, keys: func(screen string) string {
+						switch {
+						case strings.Contains(screen, "Main menu"):
+							return quit
+						case strings.Contains(screen, "type this code"):
+							return esc
+						}
+						if first == "" {
+							first = screen
+						}
+						return enter
+					}},
+				}
+				term, _ := runOpts(t, root, steps, runOptions{cols: size[0], rows: size[1], suspect: "A second keyboard was plugged in."})
+				for _, screen := range term.screens {
+					lines := strings.Split(strings.TrimSuffix(screen, "\n"), "\n")
+					if len(lines) > size[1] {
+						t.Fatalf("%d lines on a %d-row screen:\n%s", len(lines), size[1], screen)
 					}
-					return enter
-				}},
-			}
-			term, _ := runOpts(t, root, steps, runOptions{cols: size[0], rows: size[1], suspect: "A second keyboard was plugged in."})
-			for _, screen := range term.screens {
-				lines := strings.Split(strings.TrimSuffix(screen, "\n"), "\n")
-				if len(lines) > size[1] {
-					t.Fatalf("%d lines on a %d-row screen:\n%s", len(lines), size[1], screen)
-				}
-				for _, l := range lines {
-					if n := tui.Cells(l); n > size[0] {
-						t.Fatalf("line of %d cells on a %d-column screen: %q", n, size[0], l)
+					for _, l := range lines {
+						if n := testutil.ConsoleCells(l); n > size[0] {
+							t.Fatalf("line of %d cells on a %d-column screen: %q", n, size[0], l)
+						}
 					}
 				}
-			}
-			if !strings.Contains(term.shown(), "署名署名") {
-				t.Fatal("the statement was never shown")
-			}
-			var sign string
-			for _, screen := range term.screens {
-				if strings.Contains(screen, "Sign?") {
-					sign = screen
+				if name == "wide" && !strings.Contains(term.shown(), "署名署名") {
+					t.Fatal("the statement was never shown")
 				}
-			}
-			for _, want := range []string{"LUTE AIRGAP", "Sign?", "type this code", "Code:", "Enter  Confirm"} {
-				if !strings.Contains(sign, want) {
-					t.Errorf("%q not on the last question:\n%s", want, sign)
+				// The narrowest screen has no room for the address on the
+				// first page; it is on the next, which must be read.
+				wants := []string{"LUTE AIRGAP", "Sign in to example.com", "CHECK", "Domain: example.com", "Account"}
+				if size[0] >= 80 {
+					wants = append(wants, addr[:20])
 				}
-			}
-		})
+				for _, want := range wants {
+					if !strings.Contains(first, want) {
+						t.Errorf("%q not on the sign-in's first screen:\n%s", want, first)
+					}
+				}
+				var sign string
+				for _, screen := range term.screens {
+					if strings.Contains(screen, "Sign?") {
+						sign = screen
+					}
+				}
+				for _, want := range []string{"LUTE AIRGAP", "Sign?", "type this code", "Code:", "Enter  Confirm"} {
+					if !strings.Contains(sign, want) {
+						t.Errorf("%q not on the last question:\n%s", want, sign)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1384,6 +1414,62 @@ func TestKeystoreChangesNeedThePassphrase(t *testing.T) {
 	}
 	if m, ok := ks.Get(planted); !ok || m.Name != "Attacker" || len(ks.List()) != 2 {
 		t.Fatalf("restored with the passphrase: %+v, %v, %d accounts", m, ok, len(ks.List()))
+	}
+}
+
+// Keeping the keys open for longer, and renaming an account, take the
+// passphrase too: without it the auto-lock time stays, and two of the
+// owner's accounts cannot have their names changed about.
+func TestAutoLockAndRenameNeedThePassphrase(t *testing.T) {
+	root := t.TempDir()
+	addr, _ := createAccount(t, root)
+	wrong := []step{
+		{when: "Type your passphrase again", keys: typed("not the passphrase" + enter)},
+		{when: "not right", keys: typed(enter)},
+	}
+	steps := []step{
+		{when: "Unlock", keys: typed(pass + enter)},
+		{when: "Main menu", keys: pick("Device"), repeat: true},
+	}
+	for _, longer := range []string{"30 minutes", "Disabled"} {
+		steps = append(steps,
+			step{when: "Locks after 5 minutes", keys: pick("Auto-lock"), repeat: true},
+			step{when: "How long the device waits", keys: pick(longer), repeat: true})
+		steps = append(steps, wrong...)
+	}
+	steps = append(steps,
+		step{when: "Locks after 5 minutes", keys: typed(esc)},
+		step{when: "Main menu", keys: pick("Accounts ("), repeat: true},
+		step{when: "Create a new account", keys: pick("Savings"), repeat: true},
+		step{when: "Remove from this device", keys: pick("Rename"), repeat: true},
+		step{when: "Account name", keys: typed(strings.Repeat("\x7f", 7) + "Spending" + enter)})
+	steps = append(steps, wrong...)
+	steps = append(steps,
+		// The same name asks for nothing and changes nothing.
+		step{when: "Remove from this device", keys: pick("Rename"), repeat: true},
+		step{when: "Account name", keys: typed(enter)},
+		step{when: "Remove from this device", keys: pick("Rename"), repeat: true},
+		step{when: "Account name", keys: typed(" 2" + enter)},
+		step{when: "Type your passphrase again", keys: typed(pass + enter)},
+		step{when: "Savings 2", keys: typed(esc)},
+		step{when: "Create a new account", keys: typed(esc)},
+		step{when: "Main menu", keys: typed(quit)})
+	term, _ := run(t, root, steps)
+	if slices.Contains(term.waits, 30*time.Minute) || term.waits[len(term.waits)-1] != 5*time.Minute {
+		t.Errorf("waits %v: auto-lock changed without the passphrase", term.waits)
+	}
+	if got := loadSettings(filepath.Join(root, "data")).AutoLock; got != "" && got != "5m" {
+		t.Errorf("auto-lock saved as %q without the passphrase", got)
+	}
+	if strings.Contains(term.shown(), "Spending") && strings.Contains(term.shown(), "Name   Spending") {
+		t.Error("the account was renamed without the passphrase")
+	}
+	ks, err := keystore.Open(filepath.Join(root, "data"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := ks.Get(addr); m.Name != "Savings 2" {
+		t.Fatalf("name %q: want the rename made with the passphrase, and only that one", m.Name)
 	}
 }
 

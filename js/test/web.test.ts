@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { createSigningRequest } from "../src/session.ts";
 import { loadFromFolder, pickFile } from "../src/web.ts";
-import { deviceSigns, falconAddr, pay } from "./helpers.ts";
+import { deviceSigns, falconAddr, pay, verifyFalcon } from "./helpers.ts";
 
 function fakeFolder(perm: PermissionState = "granted") {
   const files = new Map<string, string>();
@@ -25,7 +25,9 @@ function fakeFolder(perm: PermissionState = "granted") {
 
 describe("loadFromFolder", () => {
   it("reads the signed file back, submits it and cleans up", async () => {
-    const request = createSigningRequest([pay(falconAddr, 5)], [falconAddr]);
+    const request = createSigningRequest([pay(falconAddr, 5)], [falconAddr], {
+      verifyFalcon,
+    });
     const { files, folder } = fakeFolder();
 
     // Nothing there: the caller falls back to a file picker.
@@ -45,7 +47,9 @@ describe("loadFromFolder", () => {
   });
 
   it("does not ask for access it lost, which would use up the click", async () => {
-    const request = createSigningRequest([pay(falconAddr, 5)], [falconAddr]);
+    const request = createSigningRequest([pay(falconAddr, 5)], [falconAddr], {
+      verifyFalcon,
+    });
     const { files, folder } = fakeFolder("prompt");
     files.set(request.signedFileName, await deviceSigns(request.text));
     expect(await loadFromFolder(request, folder)).toBe(false);

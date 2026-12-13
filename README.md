@@ -146,7 +146,7 @@ minutes; later builds take a minute or two. Build state is kept in the
 `os/build.sh test` builds a variant that also shows the signer on the
 serial port and also trusts a test release key
 ([os/test/release-test.pub](os/test/release-test.pub), whose secret half is
-committed on purpose). It boots the image three times in QEMU with a network
+committed on purpose). It boots the image five times in QEMU with a network
 card attached and drives it through first run, account creation, export,
 unlock, signing, installing an update signed with the test key, and starting
 the updated stick ([boot_test.py](os/test/boot_test.py)). Release images
@@ -182,19 +182,39 @@ that pull request runs the quick checks (the version, the signer, the npm
 package and the app tests), but not the image boot test. The
 full suite ([ci.yml](.github/workflows/ci.yml)) can also be run by hand from
 the Actions tab. On the merge, [release.yml](.github/workflows/release.yml)
-runs the signer tests, the app tests and the boot test, and only if they
-pass builds the release image and the app, signs them, tags the commit
-`v<version>`, and attaches everything to a draft
-release for a maintainer to publish.
+runs the signer tests, the app tests and the boot test, builds the release
+image and the app, and only if all of it passes signs them, tags the
+commit `v<version>`, and attaches everything to a draft release for a
+maintainer to publish.
 
-The jobs that build get no secrets: building runs npm packages, Gradle
-plugins and Buildroot downloads, none of which should be near a key. They
-upload what they built, unsigned, and a separate `sign` job, the only one
-in the `release` environment, signs it from a fresh checkout. That job runs
-only this repository's scripts: the Go signing tool, `apksigner` in the
-Android build image, and `tar`. Restrict the `release` environment to the
-`main` branch and add required reviewers, so a key is only used for a
-merge a maintainer let through.
+The work is split so that code from outside this repository stays away
+from the keys and, where it can, from what gets signed:
+
+- `test` runs every check (Go, the npm package, the app's tests) in a
+  workspace that is thrown away. Test-only downloads, such as npm packages
+  and the Android files Robolectric fetches for itself, never touch the
+  tree a release is built from.
+- `image` and `android` build from fresh checkouts with no secrets, and
+  upload what they built, unsigned.
+- `sign` is the only job that is given the keys, and runs only if the
+  other three passed. It takes the two builds' files by name into separate
+  directories, so one build cannot replace the other's output. It builds
+  two toolchain images (Go, pinned by digest; the Android image, whose JDK
+  and build-tools are pinned by version only) and this repository's Go
+  signing tool, all before any key is in reach. A key is then given only
+  to a container with no network: `apksigner` sees just the APK and an
+  empty output directory, and the signing tool sees the repository
+  read-only.
+- `publish` checks nothing out, and tags through GitHub's API.
+
+What this does not cover: a Gradle plugin or a Buildroot download that
+went bad can still shape the file a build job hands over, and that file
+is then signed. Before publishing the draft, check its APK against a
+build of your own with `android/build.sh verify-apk`. The stick image
+cannot be checked that way yet, because its build is not reproducible.
+
+Restrict the `release` environment to the `main` branch and add required
+reviewers, so a key is only used for a merge a maintainer let through.
 
 The files:
 
@@ -206,6 +226,7 @@ The files:
 | `lute-airgap-stick-<v>.img`           | The stick image, for a new stick.                                |
 | `lute-airgap-stick-<v>.img.minisig`   | Its signature.                                                   |
 | `lute-airgap-stick-update-<v>.tar`    | The stick's update: the system file and its signature, in a tar. |
+| `lute-airgap-stick-sources-<v>.tar`   | Licenses and source of the open-source parts in the stick image. |
 
 Each name says which device the file is for, and the update files say
 `update`, so the assets sort into the phone's and the stick's. The draft's
@@ -251,13 +272,15 @@ with scripts off, never `pnpm install`.
 
 ### Gradle dependencies
 
-Gradle checks every plugin and library it downloads against the SHA-256
+Gradle checks every plugin and library that it downloads against the SHA-256
 in [verification-metadata.xml](android/app/gradle/verification-metadata.xml)
 and fails on any it does not list. After changing a dependency in
 `android/app/build.gradle.kts`, run `android/build.sh gradle-verify` and
 review the diff before committing it: a new version should add entries, and
 a hash that changed for a version that did not is an artifact that was
-swapped.
+swapped. Robolectric, the test library, fetches Android's own jars by
+itself when the tests run, outside this check; that is why the release
+workflow runs the tests in a job apart from the one that builds the APK.
 
 ### Release signatures
 
@@ -278,8 +301,10 @@ it is signed by one of them and is newer than the running version, and
 writes the bytes it checked, unpacked from the tar in memory, not a second
 read of the file
 ([update.go](signer/internal/app/update.go)). The new system file is
-written beside the old one, read back, and renamed over it, so a failed
-update leaves the old system in place. The keys partition is never touched,
+written beside the old one, read back, and renamed over it, so a failure
+before the rename leaves the old system in place; the
+[security model](technical/security-model.md) says what a power cut at the
+rename itself can do. The keys partition is never touched,
 so a new version must keep reading the keystore format of every earlier
 one.
 
@@ -290,8 +315,9 @@ signer/release-tool.sh keygen -public release/lute-airgap.pub -secret ../lute-ai
 ```
 
 Commit `release/lute-airgap.pub`. Put the whole secret key file in the
-repository secret `LUTE_AIRGAP_SIGNING_KEY`, used only by the `release`
-environment (add required reviewers there), keep an offline backup, and
+secret `LUTE_AIRGAP_SIGNING_KEY` of the `release` environment (an
+environment secret, not a repository secret, which every job of every
+workflow could read; add required reviewers to the environment), keep an offline backup, and
 delete other copies. The secret is not password protected, because the
 workflow must use it unattended.
 
@@ -362,6 +388,8 @@ on few real computers. Known gaps are listed in the
 problem, see [SECURITY.md](SECURITY.md).
 
 ## License
+
+Copyright © 2026 Galaxy Pay, LLC.
 
 [AGPL-3.0](LICENSE.md), the same as Lute, except the npm package in
 [js/](js/), which is [MIT](js/LICENSE) so that any wallet can use it. The

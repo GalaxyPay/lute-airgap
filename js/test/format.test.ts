@@ -22,7 +22,7 @@ import {
   serializeBytes,
   truncateBytes,
 } from "../src/format.ts";
-import { ED25519, FALCON, signerFile, XHD } from "./helpers.ts";
+import { ED25519, FALCON, signerFile, verifyFalcon, XHD } from "./helpers.ts";
 
 const fixture = (name: string) => signerFile(`interop/testdata/${name}`);
 
@@ -31,7 +31,9 @@ describe("files written by the Go signer", () => {
   const signed = parseTxnsFile(fixture("request.signed.json"));
 
   it("answer the request that was made", async () => {
-    const blobs = await matchSignedToRequest(request.file, signed);
+    const blobs = await matchSignedToRequest(request.file, signed, {
+      verifyFalcon,
+    });
     expect(blobs.map((b) => !!b)).toEqual([true, true, true, false]);
   });
 
@@ -128,14 +130,12 @@ describe("checks", () => {
       out[at + 10]! ^= 1;
       return out;
     });
-    await expect(matchSignedToRequest(request.file, bad)).rejects.toThrow(
-      expect.objectContaining({ code: "bad-signature" })
-    );
+    await expect(
+      matchSignedToRequest(request.file, bad, { verifyFalcon })
+    ).rejects.toThrow(expect.objectContaining({ code: "bad-signature" }));
   });
 
   it("verify Falcon signatures with the wallet's verifier", async () => {
-    const verifyFalcon = (m: Uint8Array, sig: Uint8Array, pk: Uint8Array) =>
-      verifyCompressed(pk, sig, m);
     await expect(
       matchSignedToRequest(request.file, signed, { verifyFalcon })
     ).resolves.toHaveLength(4);
@@ -153,24 +153,24 @@ describe("checks", () => {
         i === 0 ? { ...t, signer: ED25519 } : t
       ),
     };
-    await expect(matchSignedToRequest(asked, signed)).rejects.toThrow(
-      FormatError
-    );
+    await expect(
+      matchSignedToRequest(asked, signed, { verifyFalcon })
+    ).rejects.toThrow(FormatError);
   });
 
   it("refuse a signed file for another request", async () => {
     const other = parseTxnsFile(
       serialize({ ...signed.file, id: "someotherid" })
     );
-    await expect(matchSignedToRequest(request.file, other)).rejects.toThrow(
-      /different request/
-    );
+    await expect(
+      matchSignedToRequest(request.file, other, { verifyFalcon })
+    ).rejects.toThrow(/different request/);
   });
 
   it("refuse a request that has not been signed", async () => {
-    await expect(matchSignedToRequest(request.file, request)).rejects.toThrow(
-      /not been signed/
-    );
+    await expect(
+      matchSignedToRequest(request.file, request, { verifyFalcon })
+    ).rejects.toThrow(/not been signed/);
   });
 
   it("refuse a signature over a different transaction", async () => {
@@ -183,9 +183,9 @@ describe("checks", () => {
         ),
       })
     );
-    await expect(matchSignedToRequest(request.file, swapped)).rejects.toThrow(
-      /not the transaction that was requested/
-    );
+    await expect(
+      matchSignedToRequest(request.file, swapped, { verifyFalcon })
+    ).rejects.toThrow(/not the transaction that was requested/);
   });
 
   it("compare with the request held, not the file's own transactions", async () => {
@@ -198,9 +198,9 @@ describe("checks", () => {
         ),
       })
     );
-    await expect(matchSignedToRequest(request.file, forged)).rejects.toThrow(
-      FormatError
-    );
+    await expect(
+      matchSignedToRequest(request.file, forged, { verifyFalcon })
+    ).rejects.toThrow(FormatError);
   });
 
   it("refuse a signed transaction that is not canonically encoded", async () => {
@@ -218,9 +218,9 @@ describe("checks", () => {
         ),
       })
     );
-    await expect(matchSignedToRequest(request.file, recoded)).rejects.toThrow(
-      /standard encoding/
-    );
+    await expect(
+      matchSignedToRequest(request.file, recoded, { verifyFalcon })
+    ).rejects.toThrow(/standard encoding/);
   });
 
   it("refuse an accounts file with an address twice or a hidden character", () => {
@@ -338,9 +338,15 @@ describe("checks", () => {
       id: await codeOf(() =>
         parseTxnsFile(text.replace(/"id": "[^"]*"/, '"id": "!"'))
       ),
-      other: await codeOf(() => matchSignedToRequest(request.file, other)),
-      unsigned: await codeOf(() => matchSignedToRequest(request.file, request)),
-      swapped: await codeOf(() => matchSignedToRequest(request.file, swapped)),
+      other: await codeOf(() =>
+        matchSignedToRequest(request.file, other, { verifyFalcon })
+      ),
+      unsigned: await codeOf(() =>
+        matchSignedToRequest(request.file, request, { verifyFalcon })
+      ),
+      swapped: await codeOf(() =>
+        matchSignedToRequest(request.file, swapped, { verifyFalcon })
+      ),
       falcon: await codeOf(() => parseAccountsFile(serialize(falcon))),
     }).toEqual({
       big: "too-big",

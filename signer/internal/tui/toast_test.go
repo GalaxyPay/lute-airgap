@@ -130,7 +130,7 @@ func TestToastIsABoxInTheMiddle(t *testing.T) {
 	}
 	top, bottom := box[0], box[len(box)-1]
 	if above, below := top-4, 4+ui.BodyRows()-1-bottom; above-below > 1 || below-above > 1 {
-		t.Errorf("box not centred: %d rows above, %d below", above, below)
+		t.Errorf("box not centered: %d rows above, %d below", above, below)
 	}
 	if !strings.Contains(lines[len(lines)-1], "Continue") {
 		t.Errorf("legend covered: %q", lines[len(lines)-1])
@@ -140,7 +140,7 @@ func TestToastIsABoxInTheMiddle(t *testing.T) {
 		lead := len(l) - len(strings.TrimLeft(l, " "))
 		trail := 80 - len(l)
 		if len(l) >= 80 || lead-trail > 2 || trail-lead > 2 {
-			t.Errorf("box row %q is not centred clear of the last column", l)
+			t.Errorf("box row %q is not centered clear of the last column", l)
 		}
 	}
 	if !strings.Contains(strings.Join(lines, " "), "Account not created.") {

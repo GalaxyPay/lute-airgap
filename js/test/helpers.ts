@@ -7,7 +7,7 @@ import {
   makePaymentTxnWithSuggestedParamsFromObject,
   type Transaction,
 } from "algosdk";
-import { generateKey, signCompressed } from "falcon-1024";
+import { generateKey, signCompressed, verifyCompressed } from "falcon-1024";
 import { readFileSync } from "node:fs";
 import {
   addSignatures,
@@ -70,6 +70,13 @@ export function pay(sender: string, amount: number, note?: string) {
     },
   });
 }
+
+/** The wallet's Falcon verifier, as it passes one to a request. */
+export const verifyFalcon = (
+  message: Uint8Array,
+  signature: Uint8Array,
+  publicKey: Uint8Array
+) => verifyCompressed(publicKey, signature, message);
 
 export const group = (...txns: Transaction[]) => assignGroupID(txns);
 

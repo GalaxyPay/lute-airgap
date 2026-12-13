@@ -268,6 +268,16 @@ func TestFileHidesAndBindsEverything(t *testing.T) {
 	tamper("wrapped key", func(f *file) { flip(&f.MK) }, true)
 	tamper("memory cost", func(f *file) { f.KDF.M *= 2 }, true)
 	tamper("passes", func(f *file) { f.KDF.T++ }, true)
+	tamper("lanes", func(f *file) { f.KDF.P++ }, true)
+	tamper("salt", func(f *file) {
+		salt, _ := base64.StdEncoding.DecodeString(f.KDF.Salt)
+		salt[0] ^= 1
+		f.KDF.Salt = base64.StdEncoding.EncodeToString(salt)
+	}, true)
+	// A cost no build writes is damage, refused before any memory is asked
+	// for.
+	tamper("memory beyond any build's", func(f *file) { f.KDF.M = maxKDFMemory + 1 }, false)
+	tamper("passes beyond any build's", func(f *file) { f.KDF.T = maxKDFPasses + 1 }, false)
 	tamper("format version", func(f *file) { f.V = 1 }, false)
 	os.WriteFile(path, raw, 0o600)
 	if _, err := Open(dir, "a passphrase"); err != nil {
@@ -340,9 +350,106 @@ func TestRenameRemoveAndLock(t *testing.T) {
 	if names := dirNames(t, dir); names != File {
 		t.Fatalf("left in the folder: %s", names)
 	}
+	mk := ks.mk
 	ks.Lock()
-	if !bytes.Equal(ks.mk, make([]byte, 32)) {
-		t.Fatal("master key not zeroed")
+	if !bytes.Equal(mk, make([]byte, 32)) || ks.mk != nil {
+		t.Fatal("master key not zeroed and dropped")
+	}
+	// A locked keystore writes nothing: a save under the zeroed key would
+	// leave a file no passphrase opens.
+	before, _ := os.ReadFile(filepath.Join(dir, File))
+	if _, err := ks.Add(keys.Algo25, seed(1), keys.Path{}, "Late"); err == nil {
+		t.Fatal("a locked keystore took an account")
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, File)); !bytes.Equal(before, after) {
+		t.Fatal("a locked keystore wrote the file")
+	}
+	if _, err := Open(dir, "a passphrase"); err != nil {
+		t.Fatalf("after a write refused while locked: %v", err)
+	}
+}
+
+// A name must be something a person can see and tell apart: Add and Rename
+// both refuse the rest, whichever front end asks.
+func TestNamesAreChecked(t *testing.T) {
+	ks, _ := Create(t.TempDir(), "a passphrase", fastKDF)
+	a, err := ks.Add(keys.Algo25, seed(1), keys.Path{}, "  Savings  ")
+	if err != nil || a.Name != "Savings" {
+		t.Fatalf("a name is trimmed: %q %v", a.Name, err)
+	}
+	long := strings.Repeat("S", MaxName)
+	for name, want := range map[string]error{
+		"":                      ErrNameEmpty,
+		"   ":                   ErrNameEmpty,
+		"\u3000":                ErrNameEmpty,
+		long + "1":              ErrNameLong,
+		strings.Repeat("語", 22): ErrNameLong, // 66 bytes
+		"Sav\x00ings":           ErrNameChars,
+		"Sav\u200bings":         ErrNameChars,
+		"Sav\u00adings":         ErrNameChars,
+		"Sav\u202eings":         ErrNameChars,
+		"Sav\u2028ings":         ErrNameChars,
+		"Sav\ufe0fings":         ErrNameChars,
+		"Sav\u3164ings":         ErrNameChars,
+		"Sav\xffings":           ErrNameChars,
+		"My\u00a0Savings":       ErrNameChars,
+		"My\u3000Savings":       ErrNameChars,
+		"\u0301\u0302":          ErrNameChars,
+	} {
+		if _, err := ks.Add(keys.Algo25, seed(2), keys.Path{}, name); !errors.Is(err, want) {
+			t.Errorf("Add %q: %v, want %v", name, err, want)
+		}
+		if err := ks.Rename(a.Addr, name); !errors.Is(err, want) {
+			t.Errorf("Rename %q: %v, want %v", name, err, want)
+		}
+	}
+	// Space between the words does not make a new name.
+	if _, err := ks.Add(keys.Algo25, seed(2), keys.Path{}, "My  Savings"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"my savings", "MY   SAVINGS", "Ｍｙ Ｓａｖｉｎｇｓ"} {
+		if _, err := ks.Add(keys.Algo25, seed(3), keys.Path{}, name); !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	if err := ks.Rename(a.Addr, long); err != nil {
+		t.Fatalf("a name of the longest length: %v", err)
+	}
+}
+
+// The keystore is never written or read through a link someone left on the
+// key partition.
+func TestLinksAreNotFollowed(t *testing.T) {
+	dir := t.TempDir()
+	ks, _ := Create(dir, "a passphrase", fastKDF)
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.WriteFile(victim, []byte("untouched"), 0o600)
+	if err := os.Symlink(victim, filepath.Join(dir, File+".tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Add(keys.Algo25, seed(1), keys.Path{}, "A"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "untouched" {
+		t.Fatal("the save went through the planted link")
+	}
+	if st, err := os.Lstat(filepath.Join(dir, File)); err != nil || !st.Mode().IsRegular() {
+		t.Fatalf("the keystore is not an ordinary file: %v", err)
+	}
+	ks.Lock()
+	// A link in the keystore's own place is reported, not followed and not
+	// taken for an empty device.
+	real := filepath.Join(dir, "elsewhere.json")
+	os.Rename(filepath.Join(dir, File), real)
+	os.Symlink(real, filepath.Join(dir, File))
+	if !Exists(dir) {
+		t.Fatal("a link in the keystore's place reads as no keystore")
+	}
+	if _, err := Open(dir, "a passphrase"); err == nil || !strings.Contains(err.Error(), "not an ordinary file") {
+		t.Fatalf("opened through a link: %v", err)
+	}
+	if _, err := Create(dir, "a passphrase", fastKDF); err == nil {
+		t.Fatal("created over a link")
 	}
 }
 
@@ -352,6 +459,15 @@ func TestPassphraseProblem(t *testing.T) {
 		"1234567890123456", "qwertyuiopasdfgh", "Password12345678!",
 		"abcabcabcabcabcabc", "Correct Horse Battery Staple", "aabbccddeeaabbccdd",
 		"iloveyou iloveyou", "zxcvbnm1234567890", "P@ssw0rd2024abcdef",
+		// Eight characters, padded with what does not count.
+		"Zq7#mV2p        ", "x q z j k w v p ", "abcdefgh\u200b\u200b\u200b\u200b\u200b\u200b\u200b\u200bzzq",
+		"z\u0301q\u0301x\u0301j\u0301k\u0301w\u0301v\u0301p\u0301",
+		// Keyboard and keypad walks, doubled digits, swapped letters.
+		"1q2w3e4r5t6y7u8i", "1122334455667788", "1472583691472583",
+		"ppaasswwoorrdd1122", "Adm1n1strat0r2024",
+		// Common words and names with a little added.
+		"administrator123", "passwordsummer26", "jennifer12345678",
+		"manchesterunited", "ｐａｓｓｗｏｒｄｐａｓｓｗｏｒｄ1",
 	} {
 		if PassphraseProblem(weak) == "" {
 			t.Errorf("%q accepted", weak)

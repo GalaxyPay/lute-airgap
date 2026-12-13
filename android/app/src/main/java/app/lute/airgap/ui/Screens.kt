@@ -166,6 +166,11 @@ fun AppRoot(app: App) {
           }
         }
     }
+    // A dialog is a window of its own: its touches do not pass through
+    // MainActivity.dispatchTouchEvent, so the refusal of touches under an
+    // overlay or from an external device does not cover it. Dialogs here
+    // only dismiss a message or leave a screen; nothing that signs, shows
+    // a phrase or changes keys may be put in one.
     app.message?.let { text ->
         AlertDialog(
             onDismissRequest = { app.message = null },
@@ -1021,7 +1026,7 @@ private fun Scan(app: App) = Page("Scan the request", { app.go(Screen.Home) }) {
 private fun Signed(app: App, bytes: ByteArray, count: Int, signIn: Boolean) = Page("Signed", action = PageAction("Done") { app.go(Screen.Home) }) {
     Text(
         (if (signIn) "Sign-in signed." else "$count ${if (count == 1) "transaction" else "transactions"} signed.") +
-            " In Lute, click Scan signed code and hold this screen up to the camera.",
+            " In Lute, click Next until the step Scan the signed code, and hold this screen up to its camera.",
         color = MaterialTheme.colorScheme.primary,
     )
     QrLoop(remember(bytes) { app.backend.qrSource(bytes) })

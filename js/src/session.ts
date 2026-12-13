@@ -11,6 +11,7 @@ import {
   type DataFile,
   dataBytesToSign,
   type FalconVerifier,
+  type SignatureCheck,
   fileFormat,
   FormatError,
   matchSignedData,
@@ -51,10 +52,15 @@ export interface RequestOptions {
   assets?: Record<string, AssetHint>;
   /**
    * Verifies Falcon signatures before the request completes; see
-   * SignatureCheck. Without it, a Falcon signature is only checked to be
-   * by the signer's key.
+   * SignatureCheck. A wallet with Falcon accounts must pass it: without it,
+   * submit() refuses a Falcon signature with `cannot-verify`.
    */
   verifyFalcon?: FalconVerifier;
+  /**
+   * Takes Falcon signatures unverified when there is no verifyFalcon; see
+   * SignatureCheck. Only the network then checks them.
+   */
+  allowUnverifiedFalcon?: boolean;
 }
 
 /**
@@ -91,13 +97,13 @@ export class SigningRequest implements CarriedRequest {
   /**
    * Resolves with the signed transactions by group index, as canonical
    * msgpack SignedTransactions, null where the device was not asked to
-   * sign. Rejects with RejectedError when cancelled.
+   * sign. Rejects with RejectedError when canceled.
    */
   readonly result: Promise<(Uint8Array | null)[]>;
   private resolve!: (blobs: (Uint8Array | null)[]) => void;
   private reject!: (err: Error) => void;
   private done = false;
-  private readonly verifyFalcon?: FalconVerifier;
+  private readonly check: SignatureCheck;
 
   constructor(
     readonly group: readonly Transaction[],
@@ -126,13 +132,16 @@ export class SigningRequest implements CarriedRequest {
     });
     this.text = serialize(this.file);
     this.lastValid = lastValidOf(group);
-    this.verifyFalcon = options.verifyFalcon;
+    this.check = {
+      verifyFalcon: options.verifyFalcon,
+      allowUnverifiedFalcon: options.allowUnverifiedFalcon,
+    };
     this.result = new Promise((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
     });
     // A wallet that only awaits result through a presenter must not see an
-    // unhandled rejection when the request is cancelled before it does.
+    // unhandled rejection when the request is canceled before it does.
     this.result.catch(() => {});
   }
 
@@ -155,16 +164,16 @@ export class SigningRequest implements CarriedRequest {
     return signedFileName(this.id);
   }
 
-  /** Whether the request has been answered or cancelled. */
+  /** Whether the request has been answered or canceled. */
   get settled() {
     return this.done;
   }
 
   /**
    * Checks a file from the device against this request and, if it answers
-   * it, completes the request with its signatures, each verified. Rejects
-   * with FormatError, leaving the request open, if it does not: the user
-   * can try another.
+   * it, completes the request with its signatures, each verified (a Falcon
+   * one by the options' verifyFalcon). Rejects with FormatError, leaving
+   * the request open, if it does not: the user can try another.
    */
   async submit(contents: FileContents): Promise<(Uint8Array | null)[]> {
     if (this.done)
@@ -172,7 +181,7 @@ export class SigningRequest implements CarriedRequest {
     const blobs = await matchSignedToRequest(
       this.file,
       parseTxnsFile(contents),
-      { verifyFalcon: this.verifyFalcon }
+      this.check
     );
     if (this.done)
       throw new FormatError("This request is already closed", "closed");
@@ -222,7 +231,9 @@ export interface DataRequestOptions extends Omit<
 > {
   /**
    * Checks a Falcon signature before the request completes, so a bad one
-   * leaves it open for another try, as a bad ed25519 one does.
+   * leaves it open for another try, as a bad ed25519 one does. A Falcon
+   * sign-in (scheme "falcon-1024-det") needs it: without it the request
+   * cannot be built, unless allowUnverifiedFalcon is set.
    */
   verify?: DataVerifier;
 }
@@ -231,22 +242,25 @@ export interface DataRequestOptions extends Omit<
  * A sign-in (ARC-60, AUTH scope) out for signing. The device signs
  * sha256(data) || sha256(authenticatorData) with the signer's key, after
  * showing the message. submit() resolves with the signature once it is
- * checked: every field must come back as it was sent, and the signature
- * must verify (ed25519 here; Falcon with the options' verify). `result`
- * then resolves with the same signature.
+ * checked: every field the device signs or shows must come back as it was
+ * sent, and the signature must verify (ed25519 here; Falcon with the
+ * options' verify, or not at all when allowUnverifiedFalcon is set).
+ * `result` then resolves with the same signature.
  */
 export class DataSigningRequest implements CarriedRequest {
   readonly file: DataFile;
   readonly text: string;
-  /** Resolves with the signature; rejects with RejectedError when cancelled. */
+  /** Resolves with the signature; rejects with RejectedError when canceled. */
   readonly result: Promise<Uint8Array>;
   private resolve!: (sig: Uint8Array) => void;
   private reject!: (err: Error) => void;
   private done = false;
   private readonly verify?: DataVerifier;
+  private readonly allowUnverified: boolean;
 
   constructor(fields: DataFields, options: DataRequestOptions = {}) {
     this.verify = options.verify;
+    this.allowUnverified = options.allowUnverifiedFalcon === true;
     const created =
       options.created === false
         ? undefined
@@ -255,6 +269,17 @@ export class DataSigningRequest implements CarriedRequest {
       ...(options.origin ? { origin: options.origin } : {}),
       ...(created ? { created } : {}),
     });
+    // Said now, not after the trip to the device: this request could never
+    // be completed.
+    if (
+      (this.file.scheme ?? "ed25519") !== "ed25519" &&
+      !this.verify &&
+      !this.allowUnverified
+    )
+      throw new FormatError(
+        "A Falcon sign-in needs a verifier: pass verify, or allowUnverifiedFalcon",
+        "cannot-verify"
+      );
     this.text = serialize(this.file);
     this.result = new Promise((resolve, reject) => {
       this.resolve = resolve;
@@ -298,9 +323,11 @@ export class DataSigningRequest implements CarriedRequest {
       );
     const sig = matchSignedData(this.file, parseDataFile(contents));
     let ok = await verifyDataSignature(this.file, sig);
-    if (ok === undefined && this.verify)
-      ok = await this.verify(await dataBytesToSign(this.file), sig);
-    if (ok === false)
+    if (ok === undefined)
+      ok = this.verify
+        ? await this.verify(await dataBytesToSign(this.file), sig)
+        : this.allowUnverified;
+    if (!ok)
       throw new FormatError(
         "The signature on this sign-in does not verify. Sign it on the device again.",
         "bad-signature"

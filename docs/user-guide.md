@@ -10,8 +10,9 @@ keys on the stick, and you will type it at every start.
 
 - Use several unrelated words, such as four or five picked at random, like
   `violin tundra pebble mosaic`. Long and typeable beats short and clever.
-  It must be at least 16 characters, and common passwords, keyboard runs
-  such as `qwerty`, and well-known phrases are refused.
+  It must be at least 16 characters, not counting spaces, and the most
+  obvious choices are refused: repeated patterns, keyboard runs such as
+  `qwerty`, a few very common words, and well-known phrases.
 - Make it new. It is not your recovery phrase, and should not be a
   password you use anywhere else.
 - It protects you if the stick is lost or stolen.
@@ -52,8 +53,9 @@ On your everyday computer:
 1. Plug in the transfer stick.
 2. In Lute, choose **Add account**, then **Airgap account**.
 3. Choose the file `accounts.json` in the `lute-airgap` folder on the stick.
-4. Compare each address with the one on the offline screen
-   (**Accounts** in the main menu), then choose **Add**.
+4. Compare each address with the one on the offline screen: choose
+   **Accounts** in the main menu and open the account to see its whole
+   address. Then choose **Add**.
 
 The account now appears in Lute, marked _Airgap_. You can receive funds
 to it straight away.
@@ -125,7 +127,8 @@ how long. If it runs out, cancel and start again. Nothing is lost.
 
 If Lute was closed or reloaded before you loaded the signed file, open
 the menu beside your Airgap account in Lute's account list and choose
-**Finish a signed request**. This works for transactions you started in
+**Finish a signed request**. Lute shows the request it matched and asks
+before sending it. This works for transactions you started in
 Lute and signed entirely on the device. One that a site asked for is gone
 when Lute closes: start it again from the site.
 
@@ -197,7 +200,8 @@ supported. See
 [Staying safe](safety.md#what-it-cannot-protect-you-from).
 
 If the key stick is lost, damaged or you forget the passphrase, make a new
-key stick, then choose **Restore an account** and type the 24 or 25 words.
+key stick, then choose **Restore an account**. It asks first for the kind
+of key, then for the 24 or 25 words.
 Pick the same kind of key the account was created with: the same words
 give a different address for each kind, and the screen shows the address
 so you can check. Before the account is saved, you type your passphrase
@@ -216,6 +220,12 @@ A recovery phrase also works in Lute itself (Add account, then _Falcon25
 account_, _Algo25 account_ or an HD wallet, Import). Doing that puts the
 key on an online computer, which is exactly what Lute Airgap exists to
 avoid; treat it as a last resort.
+
+## Renaming an account
+
+Choose the account under **Accounts**, then **Rename**, and type your
+passphrase. A name has at most 40 characters, and no two accounts on the
+stick can share one.
 
 ## Removing an account
 

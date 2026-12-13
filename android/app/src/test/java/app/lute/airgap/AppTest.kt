@@ -56,6 +56,57 @@ class AppTest {
         assertTrue((app.screen as Screen.Unlock).note!!.contains("Airplane mode"))
     }
 
+    @Test fun debuggingKeepsKeysLockedAndUnlockSaysWhy() {
+        // The words are the core's (signer/mobile/policy.go).
+        backend.blocked = "USB or wireless debugging is on: a connected computer could read the screen and tap for you, so keys stay locked. Turn it off in Settings > System > Developer options."
+        app.unlock("right passphrase")
+        settle()
+        assertTrue((app.screen as Screen.Unlock).note!!.contains("debugging is on"))
+        assertTrue(!backend.open)
+    }
+
+    @Test fun thePhoneIsCheckedAgainWhileKeysAreOpen() {
+        unlocked()
+        app.poll()
+        settle()
+        assertEquals(Screen.Home, app.screen)
+        // Debugging switched on, say: nothing announces it.
+        backend.airgapOk = false
+        app.poll()
+        settle()
+        assertTrue(app.screen is Screen.Unlock)
+    }
+
+    @Test fun factsThatCannotBeGatheredLockTheKeys() {
+        var broken = false
+        val app = App(backend, { if (broken) throw IllegalStateException("no facts") else "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings)
+        app.unlock("right passphrase")
+        settle()
+        assertEquals(Screen.Home, app.screen)
+        broken = true
+        val before = backend.lockCalls
+        app.airgapChanged()
+        settle()
+        assertTrue(app.screen is Screen.Unlock)
+        assertEquals("the core is told to lock", before + 1, backend.lockCalls)
+        assertTrue(!backend.open)
+    }
+
+    @Test fun aReviewThatCannotBeReadSaysSoPlainly() {
+        unlocked()
+        val failing = object : Backend by backend {
+            override fun review(request: ByteArray): Review = throw UnreadableReview()
+        }
+        val app = App(failing, { "{}" }, CoroutineScope(job + Dispatchers.Unconfined), settings)
+        app.unlock("right passphrase")
+        settle()
+        app.reviewScanned("request".toByteArray())
+        settle()
+        assertEquals(Screen.Home, app.screen)
+        assertTrue(app.message!!.startsWith("The review could not be read"))
+        assertTrue("no parser text for the user", !app.message!!.contains("No value"))
+    }
+
     @Test fun lockingFromAnyScreenGoesToUnlock() {
         unlocked()
         app.go(Screen.Settings)
@@ -290,10 +341,10 @@ class AppTest {
         app.reviewScanned("request".toByteArray())
         settle()
         val r = (app.screen as Screen.Reviewing).review
-        app.sign(r, 0)
+        app.sign(r, 3)
         settle()
         assertEquals(2, (app.screen as Screen.Signed).count)
-        assertEquals("the count reaches the core", 0, backend.acknowledged)
+        assertEquals("the count reaches the core", 3, backend.acknowledged)
     }
 
     @Test fun aRequestWithNothingToSignIsDiscarded() {
@@ -320,7 +371,7 @@ class AppTest {
 class ModelsTest {
     @Test fun parsesAReview() {
         val json = """
-            {"id":"abc","request":"k3m9x2pq7h","network":{"name":"Algorand TestNet","known":true,"unit":"ALGO"},
+            {"id":"abc","kind":"txns","request":"k3m9x2pq7h","network":{"name":"Algorand TestNet","known":true,"unit":"ALGO"},
              "toSign":1,"total":2,"fee":"0.001 ALGO","warnings":[{"text":"MIXED NETWORKS","danger":true}],"flagged":2,"dangers":2,"needsCare":true,"canSign":true,
              "txns":[{"kind":"Payment","headline":"Send 1 ALGO","status":"sign","signer":"S","group":{"position":1,"size":2},
                       "warnings":[{"text":"REKEY","danger":true},{"text":"App call","danger":false}],
@@ -346,6 +397,18 @@ class ModelsTest {
         )) {
             assertThrows(org.json.JSONException::class.java) { Review.parse(json.replace(missing.first, missing.second)) }
         }
+        // Nor is a kind, a status or a list of warnings: a caution left out
+        // would just not be shown.
+        for (changed in listOf(
+            "\"kind\":\"txns\"," to "",
+            "\"kind\":\"txns\"" to "\"kind\":\"other\"",
+            "\"status\":\"context\"" to "\"status\":\"later\"",
+            "\"warnings\":[]," to "",
+            "\"warnings\":[{\"text\":\"MIXED NETWORKS\",\"danger\":true}]," to "",
+        )) {
+            assertTrue(changed.first, changed.first in json)
+            assertThrows(org.json.JSONException::class.java) { Review.parse(json.replace(changed.first, changed.second)) }
+        }
     }
 
     @Test fun parsesASignIn() {
@@ -368,5 +431,8 @@ class ModelsTest {
     @Test fun parsesAPolicy() {
         val p = Policy.parse("""{"ok":false,"lockedDown":false,"findings":[{"level":"block","text":"Airplane mode is off."},{"level":"warn","text":"x"}]}""")
         assertEquals(listOf(Level.Block, Level.Warn), p.findings.map { it.level })
+        assertThrows(org.json.JSONException::class.java) {
+            Policy.parse("""{"ok":true,"lockedDown":false,"findings":[{"level":"stop","text":"x"}]}""")
+        }
     }
 }

@@ -7,14 +7,29 @@ name: Release
 # draft release for a maintainer to review and publish. A push that keeps an
 # already released version builds nothing.
 #
-# Building runs a great deal of code from elsewhere: npm packages, Gradle
-# plugins and libraries, Buildroot's package downloads. So the jobs that
-# build (image, android) get no secrets at all, and only upload what they
-# made, unsigned. The sign job alone holds the keys. It starts from a fresh
-# checkout, downloads those files as data, and runs nothing but this
-# repository's own scripts: the Go signing tool (its modules checked
-# against go.sum), apksigner in the Android build image, and tar. No npm,
-# Gradle or Buildroot runs where a key is present.
+# Building and testing run a great deal of code from elsewhere: npm
+# packages, Gradle plugins and libraries, Robolectric's Android jars,
+# Buildroot's package downloads. So:
+#
+# - test runs everything that only checks (the signer's, the npm package's
+#   and the app's tests) in a workspace of its own, which is thrown away.
+#   Code that tests pull in (npm's, and Robolectric's, which Gradle's
+#   dependency verification does not cover) never touches a tree that is
+#   built from.
+# - image and android build from fresh checkouts, get no secrets, and only
+#   upload what they made, unsigned. Their own third-party code (Buildroot's
+#   downloads, checked against its hashes; Gradle's, checked against
+#   verification-metadata.xml) can still shape what they build: the APK
+#   can be rebuilt and compared (android/build.sh verify-apk), the stick
+#   image cannot yet.
+# - sign alone holds the keys, and runs only if the other three passed. It
+#   starts from a fresh checkout and takes the two jobs' files as data, each
+#   by name into a directory of its own. It builds two toolchain images
+#   (signer/Dockerfile: Go, by digest; android/Dockerfile: Debian's JDK and
+#   Google's build-tools, by version only) and the Go signing tool (its
+#   modules checked against go.sum). A key is only ever given to a
+#   container with no network: apksigner sees just the APK, the signing
+#   tool the repository read-only. No npm, Gradle or Buildroot runs there.
 #
 # Needs, in the release environment:
 # - LUTE_AIRGAP_SIGNING_KEY: the minisign secret key made by
@@ -23,13 +38,16 @@ name: Release
 # - LUTE_AIRGAP_APK_KEY and LUTE_AIRGAP_APK_KEY_PASSWORD: the APK signing
 #   key made by `android/build.sh apk-keygen` (base64 of the PKCS#12 file)
 #   and its password, whose certificate is release/lute-airgap-apk.sha256.
-# See README, Releasing.
+# They must be secrets of the release environment, not of the repository
+# (any workflow on any branch can read a repository secret), and the
+# environment must allow only the main branch. See README, Releasing.
 on:
   push:
     branches: [main]
 
-# Read-only by default, and no job keeps a token on disk; only version (to
-# see draft releases) and publish (to tag and draft) can write.
+# Read-only by default, and no job keeps a token on disk (version and
+# publish talk to GitHub through gh, and publish checks nothing out); only
+# version (to see draft releases) and publish (to tag and draft) can write.
 permissions:
   contents: read
 
@@ -48,14 +66,21 @@ jobs:
       new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(cat signer/VERSION)
+          v=$(tr -d ' \r\n' <signer/VERSION)
+          # It goes into file names and shell commands in the jobs below.
+          if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=signer/VERSION::not a version: x.y.z"
+            exit 1
+          fi
           echo "version=$v" >>"$GITHUB_OUTPUT"
           # A draft release has no tag yet, so check for both.
-          if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null ||
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" >/dev/null 2>&1 ||
              gh release view "v$v" >/dev/null 2>&1; then
             echo "::notice::v$v is already released; bump signer/VERSION to release this."
             echo "new=false" >>"$GITHUB_OUTPUT"
@@ -63,19 +88,16 @@ jobs:
             echo "new=true" >>"$GITHUB_OUTPUT"
           fi
 
-  image:
+  # Everything that only checks. Nothing here is uploaded or built from.
+  test:
     needs: version
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # Tests run locally during development; this is the gate before a
-      # release, so nothing is built or signed unless they pass.
       - name: Build the Go container
         run: docker build -t lute-airgap-go signer
       - name: Signer formatting
@@ -86,8 +108,22 @@ jobs:
         run: signer/go.sh test ./...
       - name: npm package tests
         run: bash js/test.sh
+      - name: App tests
+        run: bash android/build.sh app-test
+
+  image:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Allow the build container to use KVM
         run: sudo chmod 666 /dev/kvm || true
+      # The boot test stays here: it needs the image's build, and runs
+      # nothing from elsewhere that the build does not.
       - name: Test image boots, signs and updates
         run: os/build.sh test
       - name: Release image
@@ -114,14 +150,9 @@ jobs:
           persist-credentials: false
       - name: APK signing certificate is recorded
         run: test -s release/lute-airgap-apk.sha256
-      - name: Signer tests
-        run: |
-          docker build -t lute-airgap-go signer
-          signer/go.sh test ./...
-      - name: App tests
-        run: bash android/build.sh app-test
       # Unsigned and reproducible: anyone can rebuild it from this commit
-      # and compare (android/build.sh verify-apk).
+      # and compare (android/build.sh verify-apk). The app's tests run in
+      # the test job, not in this tree.
       - name: Release APK
         run: bash android/build.sh release
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -133,7 +164,7 @@ jobs:
   # The only job with the release keys. See the top of this file for what
   # it may run.
   sign:
-    needs: [version, image, android]
+    needs: [version, test, image, android]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -146,32 +177,54 @@ jobs:
       - name: APK signing certificate is recorded
         run: test -s release/lute-airgap-apk.sha256
       # Outside the checkout, so nothing downloaded can stand in for a
-      # script of this repository.
+      # script of this repository; and each job's files by name into a
+      # directory of their own, so a file one build job uploaded cannot
+      # stand in for the other's.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          path: ${{ runner.temp }}/unsigned
-          merge-multiple: true
-      - name: Sign
+          name: image-unsigned
+          path: ${{ runner.temp }}/unsigned/image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/unsigned/android
+      # Built before any step is given a key. The Go modules of the signing
+      # tool are fetched here too, so the step that signs needs no network.
+      - name: Build the toolchain images
+        run: |
+          docker build -t lute-airgap-go signer
+          docker build -t lute-airgap-android android
+          signer/go.sh build -o /dev/null ./cmd/lute-airgap-release
+      - name: Sign the APK
         env:
-          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
           LUTE_AIRGAP_APK_KEY: ${{ secrets.LUTE_AIRGAP_APK_KEY }}
           LUTE_AIRGAP_APK_KEY_PASSWORD: ${{ secrets.LUTE_AIRGAP_APK_KEY_PASSWORD }}
           UNSIGNED: ${{ runner.temp }}/unsigned
+          SIGNED: ${{ runner.temp }}/signed
+        run: |
+          # In a container with no network that sees only these two
+          # directories. Checked against release/lute-airgap-apk.sha256.
+          mkdir -p "$SIGNED"
+          bash android/build.sh sign "$UNSIGNED/android/lute-airgap-$VERSION-unsigned.apk" \
+            "$SIGNED/lute-airgap-android-$VERSION.apk"
+      - name: Sign the release files
+        env:
+          LUTE_AIRGAP_SIGNING_KEY: ${{ secrets.LUTE_AIRGAP_SIGNING_KEY }}
+          UNSIGNED: ${{ runner.temp }}/unsigned
+          SIGNED: ${{ runner.temp }}/signed
         run: |
           v=$VERSION
-          # The tools take paths inside the repository.
+          # The signing tool takes paths inside the repository, which it
+          # sees read-only apart from this directory.
           out=dist
           mkdir -p "$out"
           img="$out/lute-airgap-stick-$v.img"
           efi="$out/lute-airgap-stick-update-$v.efi"
           apk="$out/lute-airgap-android-$v.apk"
-          cp "$UNSIGNED/lute-airgap.img" "$img"
-          cp "$UNSIGNED/lute-airgap.efi" "$efi"
-          cp "$UNSIGNED/lute-airgap-sources.tar" "$out/lute-airgap-stick-sources-$v.tar"
-          cp "$UNSIGNED/lute-airgap-$v-unsigned.apk" "$out/unsigned.apk"
-          # The APK signature, checked against release/lute-airgap-apk.sha256.
-          bash android/build.sh sign "$out/unsigned.apk" "$apk"
-          rm "$out/unsigned.apk"
+          cp "$UNSIGNED/image/lute-airgap.img" "$img"
+          cp "$UNSIGNED/image/lute-airgap.efi" "$efi"
+          cp "$UNSIGNED/image/lute-airgap-sources.tar" "$out/lute-airgap-stick-sources-$v.tar"
+          cp "$SIGNED/lute-airgap-android-$v.apk" "$apk"
           # The release signatures, which the devices check before an update.
           for f in "img lute-airgap-stick" "efi lute-airgap-stick-update" "apk lute-airgap-android"; do
             set -- $f
@@ -206,7 +259,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # No checkout: this job needs only the signed files and GitHub's API.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
@@ -214,10 +267,10 @@ jobs:
       - name: Tag and draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           v=$VERSION
-          git tag "v$v" "$GITHUB_SHA"
-          git push origin "v$v"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$v" -f sha="$GITHUB_SHA" >/dev/null
           # The files, named by what they are for, so they sort into the
           # phone's and the stick's; the table says which one to take.
           cat >notes.md <<EOF

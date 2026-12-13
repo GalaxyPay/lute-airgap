@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"github.com/GalaxyPay/lute-airgap/signer/internal/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -122,12 +123,21 @@ func TestF9AndF10Parse(t *testing.T) {
 type sizedTerm struct {
 	cols, rows int
 	frame      string
+	// keys are answered in turn; after them, a key that does nothing.
+	keys []Key
 }
 
-func (s *sizedTerm) Size() (int, int)      { return s.cols, s.rows }
-func (s *sizedTerm) Write(text string)     { s.frame = text }
-func (s *sizedTerm) ReadKey() (Key, error) { return Key{}, nil }
-func (s *sizedTerm) Close()                {}
+func (s *sizedTerm) Size() (int, int)  { return s.cols, s.rows }
+func (s *sizedTerm) Write(text string) { s.frame = text }
+func (s *sizedTerm) ReadKey() (Key, error) {
+	if len(s.keys) == 0 {
+		return Key{}, nil
+	}
+	k := s.keys[0]
+	s.keys = s.keys[1:]
+	return k, nil
+}
+func (s *sizedTerm) Close() {}
 
 func (s *sizedTerm) lines() []string {
 	text := Plain(strings.NewReplacer("\x1b[H", "", "\x1b[K", "", "\x1b[J", "", "\r", "").Replace(s.frame))
@@ -290,4 +300,66 @@ func TestLegendNamesTheArrows(t *testing.T) {
 	u, term = ui(KeyEnter)
 	u.Final("T", []string{"x"}, "Power off")
 	check("final", term.frames[0], []string{" Enter  Power off"}, []string{"Right/", "Esc"})
+}
+
+// Nothing drawn reaches past the right edge or the bottom of the screen,
+// whatever a screen is given: a line that did would wrap on the console
+// and scroll the top of the screen away. Lines are measured as the stick's
+// console draws them.
+func TestNoLineLeavesTheScreen(t *testing.T) {
+	marks := strings.Repeat("゙", 200)
+	wide := strings.Repeat("署", 200)
+	for _, size := range [][2]int{{136, 42}, {80, 25}, {40, 12}, {14, 11}, {5, 11}} {
+		term := &sizedTerm{cols: size[0], rows: size[1]}
+		ui := &UI{Term: term, Status: func() Status { return Status{Text: "AIRGAP OK", OK: true} }}
+		check := func(what string) {
+			t.Helper()
+			lines := strings.Split(strings.TrimSuffix(strings.NewReplacer("\x1b[H", "", "\x1b[K", "", "\x1b[J", "", "\r", "").Replace(Plain(term.frame)), "\n"), "\n")
+			if len(lines) > size[1] {
+				t.Errorf("%dx%d %s: %d lines", size[0], size[1], what, len(lines))
+			}
+			for _, l := range lines {
+				if n := testutil.ConsoleCells(l); n > size[0] {
+					t.Errorf("%dx%d %s: line of %d cells: %q", size[0], size[1], what, n, l)
+				}
+			}
+		}
+		body := []string{Red(marks), wide, Bold("plain") + Yellow(wide+marks), strings.Repeat("x", 300)}
+		ui.Draw(wide+marks, body, []Hint{{"Enter", "Continue"}}, 0)
+		check("draw")
+		ui.Toast(wide+" "+marks+" a note to read", nil)
+		ui.Draw("Title", body, nil, 0)
+		check("toast")
+		ui.toast = nil
+		term.keys = []Key{{Name: KeyEscape}}
+		Menu(ui, "Menu", []MenuItem[int]{{Label: wide}, {Label: marks, Hint: wide}}, MenuOpts{Intro: body})
+		check("menu")
+		term.keys = []Key{{Name: KeyEscape}}
+		ui.Input("Input", InputOpts{Label: "Passphrase", Initial: strings.Repeat("p", 200) + wide, Mask: false})
+		check("input")
+	}
+}
+
+func TestCutAndClip(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"short", 10, "short"}, {"exactly ten", 11, "exactly ten"}, {"a long file name", 10, "a long ..."},
+		{"署名署名署名", 7, "署名..."}, {"署名署名署名", 8, "署名..."}, {"abc", 2, ".."}, {"abc", 0, ""},
+	} {
+		if got := Cut(c.in, c.n); got != c.want || Cells(got) > c.n {
+			t.Errorf("Cut(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+	if got := clip(Red("abcdef")+"gh", 4); Plain(got) != "abcd" || !strings.HasSuffix(got, "\x1b[0m") {
+		t.Errorf("clip = %q", got)
+	}
+	if got := clip(Red("abc"), 3); got != Red("abc") {
+		t.Errorf("clip changed a line that fits: %q", got)
+	}
+	if got := tailCells("abc署名", 5); got != "c署名" {
+		t.Errorf("tailCells = %q", got)
+	}
 }

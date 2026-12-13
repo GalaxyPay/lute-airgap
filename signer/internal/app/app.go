@@ -830,7 +830,7 @@ func (a *app) signedNote(res signedResult) {
 		note += fmt.Sprintf(" In Lute, click \"Load signed file\" to send %s.", plural(res.count, "it", "them"))
 	}
 	// It says what to do next, so it stays long enough to be read.
-	// The file name is in plain light grey, apart from the green: it is
+	// The file name is in plain light gray, apart from the green: it is
 	// all that someone who knows the way needs.
 	a.ui.ToastLasting(note, tui.Green, 20*time.Second, res.name)
 }
@@ -1290,11 +1290,16 @@ func (a *app) fieldLines(fields []review.Field) []string {
 	var lines []string
 	for _, f := range fields {
 		if f.Address {
-			label := tui.Cyan(f.Label)
+			// The name of one of this device's accounts goes beside the
+			// label, wrapped like any other text: a long name must not run
+			// past the edge.
+			text := f.Label
 			if f.Name != "" {
-				label += fmt.Sprintf("  %q, an account on this device", f.Name)
+				text += fmt.Sprintf("  %q, an account on this device", f.Name)
 			}
-			lines = append(lines, label)
+			label := tui.Wrap(text, ui.Cols(), "    ")
+			label[0] = tui.Cyan(f.Label) + label[0][4+len(f.Label):]
+			lines = append(lines, label...)
 			for _, l := range tui.AddressLines(f.Value, ui.Cols()-4) {
 				lines = append(lines, "    "+l)
 			}
@@ -1343,10 +1348,9 @@ func (a *app) addressBlock(addr string) []string {
 }
 
 func (a *app) accountLines(k keystore.Meta) []string {
-	lines := []string{
-		"Name   " + review.Printable(k.Name, 64),
-		"Type   " + k.Type.Label(),
-	}
+	lines := tui.Wrap(review.Printable(k.Name, 64), a.ui.Cols(), "       ")
+	lines[0] = "Name   " + strings.TrimPrefix(lines[0], "       ")
+	lines = append(lines, "Type   "+k.Type.Label())
 	if k.Path != nil {
 		lines = append(lines, "Path   "+k.Path.String())
 	}
@@ -1372,7 +1376,9 @@ func (a *app) accountsFlow() error {
 		items := make([]tui.MenuItem[string], len(list), len(list)+3)
 		for i, k := range list {
 			items[i] = tui.MenuItem[string]{
-				Label: fmt.Sprintf("%s   %s...%s", review.Printable(k.Name, 40), k.Addr[:8], k.Addr[len(k.Addr)-8:]),
+				// The name gives way, not the address: 22 columns are the
+				// address's and the gap, 4 the menu's own.
+				Label: fmt.Sprintf("%s   %s...%s", tui.Cut(review.Printable(k.Name, 40), ui.Cols()-26), k.Addr[:8], k.Addr[len(k.Addr)-8:]),
 				Value: k.Addr,
 				Hint:  typeHint(k),
 			}
@@ -1426,7 +1432,10 @@ func (a *app) accountFlow(addr string) error {
 		}
 		switch action {
 		case "rename":
-			if name, ok := a.askName(k.Name, addr); ok {
+			// A name is what a review shows for one of the device's own
+			// accounts, so a device posing as a keyboard must not be able
+			// to swap two of them: it cannot type the passphrase.
+			if name, ok := a.askName(k.Name, addr); ok && name != k.Name && a.reauth("Rename account") {
 				if err := a.ks.Rename(addr, name); err != nil {
 					return err
 				}
@@ -1479,7 +1488,8 @@ func (a *app) accountFlow(addr string) error {
 	}
 }
 
-// reauth asks for the passphrase again before showing secrets.
+// reauth asks for the passphrase again, before showing secrets or changing
+// what the keystore holds.
 func (a *app) reauth(title string) bool {
 	ui := a.ui
 	pass, ok := ui.Input(title, tui.InputOpts{Label: "Device passphrase", Mask: true, Intro: ui.Para("Type your passphrase again to continue.", nil)})
@@ -1501,11 +1511,11 @@ func (a *app) askName(initial, except string) (string, bool) {
 	name, ok := a.ui.Input("Account name", tui.InputOpts{
 		Label:     "Name",
 		Initial:   initial,
-		MaxLength: 40,
+		MaxLength: keystore.MaxName,
 		Intro:     a.ui.Para("A name to tell your accounts apart, such as Savings. It is also shown in Lute.", nil),
 		Validate: func(v string) string {
-			if strings.TrimSpace(v) == "" {
-				return "Give the account a name"
+			if err := keystore.CheckName(v); err != nil {
+				return err.Error()
 			}
 			if a.ks.NameInUse(v, except) {
 				return "Another account has that name"

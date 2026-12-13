@@ -17,17 +17,23 @@ npm install @galaxypay/lute-airgap algosdk
 
 `algosdk` 3.9 or later is a peer dependency.
 
+It needs WebCrypto (`crypto.subtle`) with SHA-256 and Ed25519, which
+verifies the device's Ed25519 signatures: current Chrome, Edge, Firefox and
+Safari on a secure (https) page, and Node 20 or later. Where it is missing,
+checking a signature fails with a `FormatError` (`cannot-verify`); a
+signature is never passed unchecked for want of it.
+
 ## Entry points
 
 | Import                            | What                                                                  | Runs in    |
 | --------------------------------- | --------------------------------------------------------------------- | ---------- |
-| `@galaxypay/lute-airgap`          | `format`, `qr` and `session` together                                 | anywhere   |
-| `@galaxypay/lute-airgap/format`   | Read and write request, signed and accounts files; check signed files | anywhere   |
+| `@galaxypay/lute-airgap`          | `format`, `qr` and `session` together                                 | WebCrypto  |
+| `@galaxypay/lute-airgap/format`   | Read and write request, signed and accounts files; check signed files | WebCrypto  |
 | `@galaxypay/lute-airgap/qr`       | The animated QR codes as text: `QrEncoder`, `QrDecoder`               | anywhere\* |
-| `@galaxypay/lute-airgap/session`  | A signing or sign-in request: build, present, accept the answer       | anywhere   |
+| `@galaxypay/lute-airgap/session`  | A signing or sign-in request: build, present, accept the answer       | WebCrypto  |
 | `@galaxypay/lute-airgap/web`      | Save to and read from the transfer stick, download, file picker       | browser    |
 | `@galaxypay/lute-airgap/qr-dom`   | Draw the QR loop on a canvas; scan the device's loop with a camera    | browser    |
-| `@galaxypay/lute-airgap/keystore` | Airgap keys in the Algorand Foundation keystore, via `key.store.sign` | anywhere   |
+| `@galaxypay/lute-airgap/keystore` | Airgap keys in the Algorand Foundation keystore, via `key.store.sign` | WebCrypto  |
 
 \* The QR codes are compressed with `CompressionStream` by default. Where
 that is missing, as on React Native, pass a `Codec` (see below).
@@ -45,7 +51,7 @@ import { createSigningRequest } from "@galaxypay/lute-airgap/session";
 const request = createSigningRequest(group, [airgapAddr, null, airgapAddr], {
   origin: "My Wallet 1.4.0",
   assets: { "31566704": { name: "USDC", unit: "USDC", decimals: 6 } },
-  // Optional: verifies Falcon signatures too (see below).
+  // Needed when a signer may be a Falcon account (see below).
   verifyFalcon: (message, signature, publicKey) =>
     verifyCompressed(publicKey, signature, message),
 });
@@ -84,13 +90,21 @@ try {
 the wallet holds, never with the transactions written in the returned file.
 It then checks each signature is the kind the device makes, by the key asked
 for: one Ed25519 signature, verified here, or one Falcon signature whose
-public key hashes to the signer's address, verified when you pass
-`verifyFalcon` (this package has no Falcon of its own); a multisig or logic
+public key hashes to the signer's address, verified with the `verifyFalcon`
+you pass (this package has no Falcon of its own); a multisig or logic
 signature is refused, and `sgnr` must name the signer exactly when it is not
 the sender. So what you put into a multisig, or send, has been checked.
+
+Without `verifyFalcon`, a Falcon signature is refused with `cannot-verify`:
+nothing passes unverified by default. A wallet with no Falcon verifier that
+sends the result straight to the network, which checks it, can say so with
+`allowUnverifiedFalcon: true`; the signature bytes are then not checked
+here.
+
 Lengths (names, units, origin) are counted in UTF-8 bytes, as the device
-counts them, and `createSigningRequest` refuses a request the device would
-refuse.
+counts them, and addresses must be in their standard spelling
+(`isCanonicalAddress`), so `createSigningRequest` refuses a request the
+device would refuse.
 
 `requestSignatures(group, signers, present, options)` does the same in one
 call, given a `Presenter`: a function that opens your dialog for a request
@@ -181,12 +195,16 @@ authenticator data that starts with `sha256(domain)`, a SIWA message in
 canonical JSON (RFC 8785) for that domain, and a scheme that matches the
 key. It shows the message and signs `sha256(data) || sha256(authenticatorData)`.
 It cannot see which site asked; the wallet must check the domain against
-the site, as Lute does. `submit` checks that every field came back as it
-was sent and that an ed25519 signature verifies (`bad-signature` if not).
-For a Falcon account, pass `verify` in the options, a function of the 64
+the site, as Lute does. `submit` checks that every field the device signs
+or shows came back as it was sent and that an ed25519 signature verifies
+(`bad-signature` if not). For a Falcon account (`scheme:
+"falcon-1024-det"`), pass `verify` in the options, a function of the 64
 bytes signed and the signature, with the account's public key in it: then
-a bad Falcon signature leaves the request open too. The web and QR transports take a
-sign-in request as they take a transaction request.
+a bad Falcon signature leaves the request open too. Without `verify`,
+`createDataRequest` refuses a Falcon sign-in (`cannot-verify`) unless you
+pass `allowUnverifiedFalcon: true`, and it refuses any other scheme. The
+web and QR transports take a sign-in request as they take a transaction
+request.
 
 ## Adding the device's accounts
 
@@ -200,7 +218,10 @@ const { accounts } = parseAccountsFile(textOrBytes);
 ```
 
 A Falcon account must carry the public key its address is a hash of, and a
-mismatched pair is refused. An `xhd` account (an HD wallet's, from a
+mismatched pair is refused. So is a file that lists an address or a name
+twice, or a name with invisible characters or a space at either end. Names
+that differ only by look-alike letters of another script cannot be caught:
+show the address beside the name wherever the user chooses an account. An `xhd` account (an HD wallet's, from a
 24-word phrase) signs as Ed25519 and carries the `account` and `index` of
 its path, m/44'/283'/account'/0/index. Keep `falconPk`: you need it to simulate
 transactions before any signature exists.
@@ -226,7 +247,8 @@ import {
 
 const driver = withAirgap(platformDriver, {
   present: openAirgapDialog, // your Presenter
-  request: { origin: "My Wallet 1.4.0" },
+  // verifyFalcon is needed for Falcon keys, as in createSigningRequest.
+  request: { origin: "My Wallet 1.4.0", verifyFalcon },
 });
 const keystore = createKeyStore({
   driver,
@@ -255,8 +277,10 @@ Through the keystore, keys sign only transactions, given as `bytesToSign()`
 ("TX" and the transaction); sign-ins go through `createDataRequest`. Without a batch, each `sign` call becomes its own request for
 one transaction, and the device warns that the rest of its group is missing.
 The context can also carry a `present` of its own, which overrides the
-driver's, and a `signal` to cancel. `keystore.verify` checks ed25519
-signatures. Falcon signatures are left to the network.
+driver's, and a `signal` to cancel. A Falcon key's signature is verified
+with the `verifyFalcon` in the driver's `request` options before `sign`
+returns, and refused without one (or pass `allowUnverifiedFalcon`).
+`keystore.verify` checks ed25519 signatures only.
 
 How it works: for an airgap key, the wrapped driver's `use()` gives the
 engine a key handle instead of key material, and that handle carries the
@@ -273,7 +297,9 @@ gives the text of each code to show, and `QrDecoder.add(text)` takes each
 code scanned. Hermes has no `CompressionStream`, so pass a `Codec` doing raw
 DEFLATE, for example with [fflate](https://github.com/101arrowz/fflate).
 `inflate` must stop once the output passes `max`: the codes come from outside
-the wallet, and a small message can inflate to gigabytes.
+the wallet, and a small message can inflate to gigabytes. It should also
+return `undefined` for a message with bytes after the end of the DEFLATE
+stream, as the default codec and the device do.
 
 ```ts
 import { deflateSync, Inflate } from "fflate";
@@ -305,6 +331,31 @@ const codec: Codec = {
 const encoder = await QrEncoder.create(request.bytes, { codec });
 const decoder = new QrDecoder(undefined, codec);
 ```
+
+## Changes
+
+### 0.6.0
+
+Stricter checks, some of which change what callers must pass:
+
+- **Falcon signatures are no longer accepted unverified by default.**
+  `matchSignedToRequest`, `SigningRequest.submit` and the keystore adapter
+  refuse a Falcon signature with the new `FormatError` code `cannot-verify`
+  unless given `verifyFalcon`, or `allowUnverifiedFalcon: true`.
+  `createDataRequest` refuses a Falcon sign-in without `verify` (or
+  `allowUnverifiedFalcon: true`), and any scheme other than `ed25519` and
+  `falcon-1024-det` (`DATA_SCHEMES`).
+- A runtime without WebCrypto Ed25519 gets `cannot-verify`, not a plain
+  error.
+- Addresses must be in their standard spelling; `isCanonicalAddress` is
+  exported. Base64 must be padded and encode back to itself.
+- `buildDataFile` and `createDataRequest` check `origin` and `created`, and
+  copy no other extra keys.
+- `parseAccountsFile` refuses duplicate names, names with a space at either
+  end, more invisible characters, and non-standard addresses.
+  `MAX_ACCOUNTS` and `MAX_ACCOUNT_NAME_BYTES` are exported.
+- A file given as a string is measured in UTF-8 bytes.
+- `qr` is pinned to an exact version.
 
 ## License
 

@@ -3,9 +3,15 @@
 //
 // The rule it enforces is that Go decides and Kotlin lays out. Seeds and the
 // master key never leave this package. A request is signed only as it was
-// reviewed, by an id this package hands out. Auto-lock and the airgap policy
-// are checked here on every call that touches keys, so a mistake in the UI
-// cannot keep keys open or sign on a phone that is online.
+// reviewed, by an id this package hands out. Auto-lock is checked here on
+// every call that touches keys. The airgap policy is checked, on facts the
+// app gathers fresh, by the calls that open the keys, sign, show or take
+// recovery words (Setup, Unlock, Sign, RecoveryPhrase, NewKey, Restore), and
+// by CheckAirgap, which the app calls on a timer and whenever the phone's
+// state changes; the other calls rely on those. So a mistake in the UI
+// cannot keep keys open, or sign or show a phrase on a phone that is online.
+// The facts themselves are the app's word: Go cannot see the phone, only
+// refuse facts that are missing.
 //
 // gomobile can only pass strings, byte slices, numbers, booleans, errors and
 // pointers to exported structs, so structured results cross as JSON. The
@@ -81,6 +87,9 @@ type Signer struct {
 	// hardware.go). deriver puts the two together.
 	stretch keystore.Derive
 	hw      HardwareKey
+	// setup is held through Setup, so two calls cannot both find no
+	// keystore and each replace the hardware key under the other's.
+	setup sync.Mutex
 
 	ks *keystore.Keystore
 	// locks counts calls to lock. Unlock and Setup derive the key without
@@ -217,6 +226,8 @@ func (s *Signer) Setup(passphrase, facts string) error {
 	if p := PassphraseProblem(passphrase); p != "" {
 		return errors.New(p)
 	}
+	s.setup.Lock()
+	defer s.setup.Unlock()
 	if s.HasKeystore() {
 		// Checked before the hardware key is replaced, which would leave
 		// the keystore there unopenable.
@@ -404,8 +415,13 @@ func (s *Signer) Accounts() (string, error) {
 
 // RecoveryPhrase returns an account's recovery words, as a JSON array,
 // once the passphrase has been typed again: as the stick's "Show recovery
-// phrase", for writing down a phrase that was lost.
-func (s *Signer) RecoveryPhrase(addr, passphrase string) (string, error) {
+// phrase", for writing down a phrase that was lost. facts are the airgap
+// facts now: no phrase is shown on a phone that fails the policy, and the
+// keys lock.
+func (s *Signer) RecoveryPhrase(addr, passphrase, facts string) (string, error) {
+	if err := s.CheckAirgap(facts); err != nil {
+		return "", err
+	}
 	ks, err := s.checkPassphrase(passphrase)
 	if err != nil {
 		return "", err
@@ -580,11 +596,15 @@ type NewKeyJSON struct {
 
 // NewKey makes a key of keyType ("falcon25", "algo25" or "xhd") from the kernel's
 // randomness and the touch timings, and returns its words to write down. It
-// replaces any earlier unsaved key. Nothing is saved until SaveNewKey.
-func (s *Signer) NewKey(keyType string) (string, error) {
+// replaces any earlier unsaved key. Nothing is saved until SaveNewKey. facts
+// are the airgap facts now, checked as for RecoveryPhrase.
+func (s *Signer) NewKey(keyType, facts string) (string, error) {
 	t := keys.Type(keyType)
 	if !t.Valid() {
 		return "", fmt.Errorf("unknown account type %q", keyType)
+	}
+	if err := s.CheckAirgap(facts); err != nil {
+		return "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -773,8 +793,12 @@ func (s *Signer) RestoreAddress(words string, account int) (string, error) {
 // Restore saves account number account of the phrase words of keyType,
 // under name, and returns it as AccountJSON. Only an "xhd" phrase has an
 // account other than 0. It fails with ErrExists when the
-// account is already on this device.
-func (s *Signer) Restore(keyType, words string, account int, name string) (string, error) {
+// account is already on this device. facts are the airgap facts now,
+// checked as for RecoveryPhrase.
+func (s *Signer) Restore(keyType, words string, account int, name, facts string) (string, error) {
+	if err := s.CheckAirgap(facts); err != nil {
+		return "", err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.live(); err != nil {

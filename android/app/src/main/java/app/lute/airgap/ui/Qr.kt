@@ -58,7 +58,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.EncodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
@@ -247,7 +246,9 @@ private fun decode(reader: QRCodeReader, image: ImageProxy): String? {
     )
     return try {
         reader.decode(BinaryBitmap(HybridBinarizer(source))).text
-    } catch (e: ReaderException) {
+    } catch (e: Exception) {
+        // No code in this frame (ReaderException), or one zxing choked on:
+        // a code made to break the reader must not stop the app.
         null
     } finally {
         reader.reset()

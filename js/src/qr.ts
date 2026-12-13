@@ -223,7 +223,10 @@ export interface Codec {
   deflate(payload: Uint8Array): Promise<Uint8Array>;
   /**
    * The inflated message, or undefined if it is not DEFLATE or would exceed
-   * max bytes. It must stop at max rather than inflate a bomb whole.
+   * max bytes. It must stop at max rather than inflate a bomb whole. Bytes
+   * after the end of the DEFLATE stream make it not a message: the default
+   * codec and the device refuse them, and a codec of the wallet's own
+   * should too.
    */
   inflate(message: Uint8Array, max: number): Promise<Uint8Array | undefined>;
 }

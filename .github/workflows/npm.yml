@@ -123,11 +123,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Through GitHub's API, so nothing is checked out and no token is
+      # written to disk.
       - name: Tag
         # Through the environment, not pasted into the script.
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git tag "js-v$VERSION" "$GITHUB_SHA"
-          git push origin "js-v$VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/js-v$VERSION" -f sha="$GITHUB_SHA" >/dev/null

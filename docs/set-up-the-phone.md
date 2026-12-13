@@ -16,8 +16,9 @@ Lute Airgap does what an app can:
 - It keeps your keys locked unless airplane mode is on and the phone is
   connected to no network at all. If either changes while the keys are
   open, it locks them at once.
-- It keeps your keys locked while any accessibility service (an app that
-  can read the screen and tap for you) is turned on.
+- It keeps your keys locked while an accessibility service that you
+  installed (an app that can read the screen and tap for you) is turned
+  on, and warns you about one that came with the phone.
 
 What it cannot do is stop the phone itself from going online. **The phone
 stays offline because you set it up as this page describes and keep it
@@ -31,8 +32,10 @@ easier to keep.
   best choice is a **recent Google Pixel**, ideally running
   [GrapheneOS](https://grapheneos.org/), a hardened version of Android
   whose installer starts the phone afresh. A Pixel with Google's own
-  Android, fully updated, is a good choice too. Any other phone works:
+  Android, fully updated, is a good choice too. Most other phones work:
   a recent one that has had its latest updates is better than an old one.
+  A phone that cannot keep keys in secure hardware is refused when you
+  choose your passphrase.
 - **No SIM card.** Take it out and keep it out. If the phone has an eSIM,
   delete it.
 - **Your everyday computer**, with [Lute](https://lute.app) and a
@@ -76,10 +79,12 @@ signature proves the app is the one the project published, not one
 changed on the way or on your computer.
 
 1. Install [minisign](https://jedisct1.github.io/minisign/).
-2. Download `lute-airgap-android-<version>.apk.minisig` next to the app,
-   and the public key
-   [lute-airgap.pub](https://github.com/GalaxyPay/lute-airgap/blob/main/release/lute-airgap.pub).
-3. Run `minisign -Vm lute-airgap-android-<version>.apk -p lute-airgap.pub`.
+2. Download `lute-airgap-android-<version>.apk.minisig` next to the app.
+3. Run this, with the release key written out in full:
+
+   ```sh
+   minisign -Vm lute-airgap-android-<version>.apk -P RWSC09uePcj7QBO+BD0Lt23SDD6lDq2/jtSGX0y9M97i26YvKYzTzjjN
+   ```
 
 It must say **Signature and comment signature verified**, followed by
 `lute-airgap-android` and the version you meant to download. Anything
@@ -138,8 +143,10 @@ On your computer:
 
 Open **Lute Airgap** on the phone. It locks the phone down straight away:
 
-- Only Lute Airgap runs. The phone opens into it, and other apps cannot be
-  opened.
+- Only Lute Airgap runs. It becomes the phone's home screen, so the phone
+  opens into it, also after a restart, and other apps cannot be opened.
+  Android's own network settings and file picker still open from inside
+  it, where a step needs them.
 - Wi-Fi, Bluetooth and mobile networks cannot be set up, and Bluetooth is
   kept off.
 - No other app can be installed, and no second user added.
@@ -170,7 +177,8 @@ can never be locked away from you.
    permission off again.
 4. Uninstall or disable every app you can do without, and install nothing
    else. Turn off any accessibility service: Lute Airgap keeps your keys
-   locked while one is on.
+   locked while one you installed is on, and warns about one that came
+   with the phone.
 5. If you turned on **Developer options** (for USB debugging, say), turn
    USB debugging and wireless debugging off, then Developer options
    itself, in **Settings** > **System** > **Developer options**. A
@@ -210,6 +218,7 @@ your keys locked until you fix it.
 - **Sign**, in the middle, opens the camera to read a request from Lute.
 - **Device**, at the bottom right, shows the airgap check, the version,
   updates and, from the cog at the top right, the settings.
-- **Back** is at the bottom of every page, next to the page's main button.
+- **Back**, where a page has one, is at the bottom, next to the page's
+  main button.
 
 Next: [create your first account](use-the-phone.md).

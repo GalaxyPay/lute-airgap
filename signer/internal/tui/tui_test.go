@@ -8,6 +8,7 @@ import (
 
 	"github.com/algorand/go-algorand-sdk/v2/mnemonic"
 
+	"github.com/GalaxyPay/lute-airgap/signer/internal/testutil"
 	"github.com/GalaxyPay/lute-airgap/signer/internal/wordlist"
 )
 
@@ -51,17 +52,31 @@ func TestWrapAndAddressLines(t *testing.T) {
 
 func TestCellsAndWideWrap(t *testing.T) {
 	for s, want := range map[string]int{
-		"abc": 3, "署名": 4, "ＡＢ": 4, "e\u0301": 1, "a\u200bb": 2, "한국": 4, "": 0,
+		"abc": 3, "署名": 4, "ＡＢ": 4, "a\u200bb": 2, "\ufeff": 0, "한국": 4, "": 0,
+		// The stick's console has no combining: a mark takes a cell, and
+		// two inside the ranges the console draws wide.
+		"e\u0301": 2, "か\u3099": 4, "\u3099\u309a\u302a": 6, "a\u2060b": 3, "a\u00adb": 3,
+		// Wide for Unicode but not for the console: two, the larger.
+		"\U0001f600": 2,
 	} {
 		if got := Cells(s); got != want {
 			t.Errorf("Cells(%q) = %d, want %d", s, got, want)
 		}
 	}
-	text := "Ｓｉｇｎ ｉｎ " + strings.Repeat("署名", 50) + " ok " + strings.Repeat("x", 45)
+	// Never fewer cells than the console draws, for any character.
+	for r := rune(0x20); r <= 0x3ffff; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		if s := string(r); Cells(s) < testutil.ConsoleCells(s) {
+			t.Fatalf("U+%04X counted as %d cells; the console draws %d", r, Cells(s), testutil.ConsoleCells(s))
+		}
+	}
+	text := "Ｓｉｇｎ ｉｎ " + strings.Repeat("署名", 50) + " ok " + strings.Repeat("x", 45) + " " + strings.Repeat("\u3099", 40) + strings.Repeat("e\u0301", 40)
 	for _, cols := range []int{10, 30, 31, 76} {
 		lines := Wrap(text, cols, "  ")
 		for _, line := range lines {
-			if Cells(line) > cols {
+			if testutil.ConsoleCells(line) > cols {
 				t.Fatalf("cols %d: line of %d cells: %q", cols, Cells(line), line)
 			}
 		}

@@ -45,12 +45,15 @@ interface Backend {
     fun removeNote(addr: String): String
     /** Throws unless [passphrase] is the current one. */
     fun checkPassphrase(passphrase: String)
-    /** An account's recovery words, once the passphrase is typed again. */
-    fun recoveryPhrase(addr: String, passphrase: String): List<String>
+    /**
+     * An account's recovery words, once the passphrase is typed again. The
+     * core checks the airgap on [facts] first, as for [newKey] and [restore].
+     */
+    fun recoveryPhrase(addr: String, passphrase: String, facts: String): List<String>
     fun changePassphrase(current: String, next: String)
     fun exportAccounts(): ByteArray
 
-    fun newKey(type: String): NewKey
+    fun newKey(type: String, facts: String): NewKey
     fun checkQuiz(answers: List<String>)
     fun saveNewKey(answers: List<String>, name: String): Account
     fun discardNewKey()
@@ -63,7 +66,7 @@ interface Backend {
      */
     fun restoreAddress(words: List<String>, account: Int): Account
     /** Saves account number [account] (0 but for "xhd") of the phrase [words]. */
-    fun restore(type: String, words: List<String>, account: Int, name: String): Account
+    fun restore(type: String, words: List<String>, account: Int, name: String, facts: String): Account
     /** How many words a phrase of [type] has: 25, or 24 for "xhd". */
     fun phraseWords(type: String): Int
     /** The account number to offer next under the phrase of the "xhd" account [addr]. */
@@ -97,6 +100,9 @@ interface Backend {
     fun qrSource(payload: ByteArray): QrSource
     fun qrSink(): QrSink
 }
+
+/** The core's review was not in the shape this app reads: nothing is shown or signed. */
+class UnreadableReview : Exception("The review could not be read")
 
 /** An update whose signature checked out; install [apk] as it is. */
 class UpdateInfo(val version: String, val keyId: String, val apk: ByteArray)
@@ -149,12 +155,12 @@ class GoBackend(dataDir: File, kdfMiB: Long, hardwareKey: HardwareKey, deriver: 
     override fun rename(addr: String, name: String) = signer.rename(addr, name)
     override fun delete(addr: String, passphrase: String) = signer.delete(addr, passphrase)
     override fun checkPassphrase(passphrase: String) = signer.checkPassphrase(passphrase)
-    override fun recoveryPhrase(addr: String, passphrase: String) =
-        JSONArray(signer.recoveryPhrase(addr, passphrase)).let { a -> (0 until a.length()).map { a.getString(it) } }
+    override fun recoveryPhrase(addr: String, passphrase: String, facts: String) =
+        JSONArray(signer.recoveryPhrase(addr, passphrase, facts)).let { a -> (0 until a.length()).map { a.getString(it) } }
     override fun changePassphrase(current: String, next: String) = signer.changePassphrase(current, next)
     override fun exportAccounts(): ByteArray = signer.exportAccounts()
 
-    override fun newKey(type: String) = NewKey.parse(signer.newKey(type))
+    override fun newKey(type: String, facts: String) = NewKey.parse(signer.newKey(type, facts))
     override fun checkQuiz(answers: List<String>) = signer.checkQuiz(answers.joinToString(" "))
     override fun saveNewKey(answers: List<String>, name: String) =
         Account.parse(org.json.JSONObject(signer.saveNewKey(answers.joinToString(" "), name)))
@@ -163,8 +169,8 @@ class GoBackend(dataDir: File, kdfMiB: Long, hardwareKey: HardwareKey, deriver: 
         Account.parse(org.json.JSONObject(signer.restorePreview(type, words.joinToString(" "))))
     override fun restoreAddress(words: List<String>, account: Int) =
         Account.parse(org.json.JSONObject(signer.restoreAddress(words.joinToString(" "), account.toLong())))
-    override fun restore(type: String, words: List<String>, account: Int, name: String) =
-        Account.parse(org.json.JSONObject(signer.restore(type, words.joinToString(" "), account.toLong(), name)))
+    override fun restore(type: String, words: List<String>, account: Int, name: String, facts: String) =
+        Account.parse(org.json.JSONObject(signer.restore(type, words.joinToString(" "), account.toLong(), name, facts)))
     override fun phraseWords(type: String) = Mobile.phraseWords(type).toInt()
     override fun nextAccount(addr: String) = signer.nextAccount(addr).toInt()
     override fun deriveAddress(addr: String, account: Int) =
@@ -172,7 +178,16 @@ class GoBackend(dataDir: File, kdfMiB: Long, hardwareKey: HardwareKey, deriver: 
     override fun addDerived(addr: String, account: Int, name: String) =
         Account.parse(org.json.JSONObject(signer.addDerived(addr, account.toLong(), name)))
 
-    override fun review(request: ByteArray) = Review.parse(signer.review(request))
+    override fun review(request: ByteArray): Review {
+        val json = signer.review(request)
+        return try {
+            Review.parse(json)
+        } catch (e: org.json.JSONException) {
+            // Not the request's fault, and not for the user to decode. The
+            // core holds one review at a time; the next replaces this one.
+            throw UnreadableReview()
+        }
+    }
     override fun discard(reviewId: String) = signer.discard(reviewId)
     override fun sign(reviewId: String, acknowledged: Int, facts: String): ByteArray =
         signer.sign(reviewId, acknowledged.toLong(), facts)

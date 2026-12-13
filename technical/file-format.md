@@ -24,14 +24,16 @@ package must accept in turn
 There is one file per request. The signer adds its signatures to the
 request, writes it as `lute-<id>.signed.json`, and then deletes
 `lute-<id>.json`. If signing is cut short between the two steps, both may
-be present; they are the same request, and the signed one wins. The name
-tells the user which state a file is in, but a reader goes by its contents.
+be present; they are the same request. The signer then lists it once and
+reads the unsigned file, the original, so it can be signed again; a wallet
+reads the signed one and removes both. The name tells the user which state
+a file is in, but a reader goes by its contents.
 
 Nothing secret is ever written to the transfer stick.
 
 With the phone app, the same files can travel as animated QR codes instead;
-see [QR transfer](#qr-transfer-la1). The only files that go the other way,
-from the online computer to the device, are updates; see
+see [QR transfer](#qr-transfer-la1). Besides requests, the only files that
+go from the online computer to the device are updates; see
 [Update packages](#update-packages).
 
 ## Transactions: `lute-airgap/txns`
@@ -71,9 +73,17 @@ This is a request after signing. Before signing there is no `stxn`.
   bytes. Neither is shown when the request is reviewed.
 - At most 256 transactions and 4 MiB.
 
-Every length limit in these files is in bytes of UTF-8, as the signer (in
-Go) counts them, not in characters: a name of 30 CJK characters is 90
-bytes.
+Every length limit in these files, the 4 MiB of the file itself included,
+is in bytes of UTF-8, as the signer (in Go) counts them, not in characters:
+a name of 30 CJK characters is 90 bytes.
+
+Addresses are written in their standard spelling. The last character of an
+address carries two unused bits, so some decoders accept four spellings of
+each address; both sides refuse all but the one an encoder writes, so that
+two spellings can never stand for two accounts. Base64 is the standard
+alphabet with padding, and must be what an encoder would write for the
+bytes it decodes to: unpadded text, or stray bits in the last character,
+are refused.
 
 A wallet must put **every** transaction of an atomic group in the file, in
 group order, whether or not the device signs it. The signer recomputes each
@@ -92,8 +102,9 @@ signatures replace the old.
 
 ### Signatures
 
-The signer writes the request back with everything it said, adding to each
-transaction it signed a `stxn`: base64 of the canonical msgpack
+The signer writes the request back with every field described here as it
+was (a field it does not know is dropped), adding to each transaction it
+signed a `stxn`: base64 of the canonical msgpack
 `SignedTransaction`. A transaction has no `stxn` where the device did not
 sign it: it was context only, or the device holds no key for its `signer`.
 
@@ -103,8 +114,9 @@ the sender's own, `sgnr` is set.
 
 The whole `SignedTransaction` is carried, rather than the bare signature,
 because a Falcon signature is more than one value, and because it keeps the
-Go SDK the only code that encodes one: the wallet only compares bytes, and
-any Algorand tool can send the result as it is.
+Go SDK the only code that encodes one: the wallet compares bytes and
+verifies the signature, without building anything, and any Algorand tool
+can send the result as it is.
 
 A wallet accepting this file must check that the `id` and length match its
 request, that each `stxn` is the canonical encoding of what it decodes to
@@ -117,9 +129,11 @@ signature: exactly one of `sig` and `pqsig`, never `msig` or `lsig`;
 Ed25519 signature that verifies under the signer's address; a Falcon
 signature whose public key hashes to the signer's address, and that
 verifies. `matchSignedToRequest` in the npm package
-([js/src/format.ts](../js/src/format.ts)) does all of this (Falcon
-verification with a verifier the wallet passes in), and
-`SigningRequest.submit` calls it.
+([js/src/format.ts](../js/src/format.ts)) does all of this, and
+`SigningRequest.submit` calls it. The package has no Falcon code of its
+own, so the wallet passes in a verifier; without one a Falcon signature is
+refused, unless the wallet asks to accept it unverified
+(`allowUnverifiedFalcon`) and leaves the check to the network.
 
 ## Sign-ins: `lute-airgap/data`
 
@@ -161,15 +175,17 @@ The fields are ARC-60's `StdSigData` and metadata, except `signer`:
 - `authenticatorData`: base64, at most 1024 bytes, starting with
   `sha256(domain)`.
 - `requestId`, `hdPath`, `scheme`: optional, at most 128, 64 and 32 bytes.
-  `scheme` is `ed25519` (the default) or `falcon-1024-det`.
+  `scheme` is `ed25519` (the default) or `falcon-1024-det`; the npm package
+  refuses to build a request with any other.
 - `scope`: `1` (AUTH). `encoding`: `base64`.
 - `signature`: added by the signer: a bare 64-byte Ed25519 signature, or a
-  compressed Falcon-1024 signature, base64.
+  compressed Falcon-1024 signature, base64. The npm package refuses one
+  over 2048 bytes.
 
 ### What the signer checks
 
-[signer/internal/arc60](../signer/internal/arc60/arc60.go), in the order
-Lute checks them (`src/classes/LuteData.ts`):
+[signer/internal/arc60](../signer/internal/arc60/arc60.go) makes the checks
+Lute makes (`src/classes/LuteData.ts`), and some of its own, in this order:
 
 1. `encoding` is `base64` and `scope` is 1.
 2. `authenticatorData` is at least 32 bytes and starts with `sha256(domain)`.
@@ -201,10 +217,17 @@ its prose and its formula differ; every implementation follows the formula.
 Unlike Lute, the signer cannot compare `domain` with the site that asked:
 it shows the domain instead.
 
-A wallet accepting the signed file must check that the `id` and every other
-field are as it sent them, and should verify the signature.
-`matchSignedData` and `verifyDataSignature` in the npm package do this, and
-`DataSigningRequest.submit` calls them.
+A wallet accepting the signed file must check that the `id` and every
+field the signer signs or shows (`signer`, `data`, `domain`,
+`authenticatorData`, `requestId`, `hdPath`, `scheme`, `scope` and
+`encoding`) are as it sent them, and must verify the signature. `created`
+and `origin` are notes, and are not compared. In the npm package,
+`matchSignedData` compares the fields and `verifyDataSignature` verifies an
+Ed25519 signature. It cannot verify a Falcon one, since the file does not
+carry the public key: the wallet, which has the key from the accounts file,
+passes a verifier to `DataSigningRequest`, whose `submit` makes all of
+these checks. Without a verifier the package refuses to build a Falcon
+sign-in, unless the wallet asks to accept the signature unverified.
 
 ## Accounts: `lute-airgap/accounts`
 
@@ -247,9 +270,19 @@ field are as it sent them, and should verify the signature.
   a wallet must derive the address from it and refuse a mismatch, as the npm
   package's `parseAccountsFile` does. A wallet needs the key to shape fee
   simulations before any signature exists.
-- `name`: optional, at most 64 bytes. Names are unique on a device. The npm
-  package refuses a file that lists an address twice, or a name with
-  control or invisible formatting characters.
+- `name`: optional, at most 64 bytes (the signer allows 40 characters and
+  64 bytes).
+  Names are unique on a device, compared without regard to case or
+  compatibility forms (NFKC), and have no space at either end. The npm
+  package refuses a file that lists an address or a name twice, an address
+  not in its standard spelling, or a name with a space at either end or
+  with control or invisible characters: format characters, line and
+  paragraph separators, spaces other than U+0020, the Hangul fillers, the
+  braille blank and variation selectors. Names that differ only by
+  look-alike letters of another script are not caught, so a wallet should
+  show the address with the name.
+- `accounts` is always a list: `[]` for a device with no account yet. The
+  npm package reads at most 1024 accounts.
 
 ## QR transfer: `LA1`
 
@@ -307,7 +340,7 @@ in the subset when bit `b` of `x` (least significant first) is set, for each
 `b < 32` with `32w + b < K`. An empty subset is replaced by block `seq mod K`.
 
 **Sending.** The sender shows frames `0, 1, 2, ...` in a loop that never
-repeats a `seq`, at a few frames a second. Over a clean channel the first `K`
+repeats a `seq`, about 12 frames a second by default. Over a clean channel the first `K`
 frames are the message in order. Any frames missed are made up by the
 mixed frames that follow: on average a frame or two beyond `K` in all,
 whichever were missed.
@@ -316,8 +349,9 @@ whichever were missed.
 fail their check, and frames repeating a `seq` already used. It solves for
 the blocks by Gaussian elimination over GF(2) as frames arrive. With all `K`
 blocks, it cuts the message to `length`, checks its `crc`, and inflates it
-within the size the payload may have (4 MiB). A message that fails either
-check starts the reader over.
+within the size the payload may have (4 MiB). The message must be the
+DEFLATE stream and nothing more: bytes after the end of the stream are an
+error. A message that fails any of these checks starts the reader over.
 
 ## Update packages
 
@@ -370,9 +404,12 @@ Algorand mnemonic encodes.
   generation turns it into the key pair, and the address is the scheme, the
   canonical salt and the public key hashed as the Algorand SDKs define.
 
-The signer uses the Go SDK for this (`mnemonic.ToPQSeed`,
-`crypto.Falcon1024AccountFromPQSeed`, `crypto.PQAddress`) and Lute the
-JavaScript SDK (`pq25WordMnemonicToSeed`, `addressFromPQKey`). Fixed vectors
+The signer computes the Falcon key seed itself (`falconSeed` in
+[keys.go](../signer/internal/keys/keys.go), the same hash as the Go SDK's
+`mnemonic.ToPQSeed`, taken from the seed without writing out the words)
+and uses the Go SDK for the rest (`crypto.Falcon1024AccountFromPQSeed` and
+the account's `Address`). Lute uses the JavaScript SDK
+(`pq25WordMnemonicToSeed`, `addressFromPQKey`). Fixed vectors
 in [keys_test.go](../signer/internal/keys/keys_test.go) pin the two to the
 same results, so an account created on the device can be restored in Lute
 from its recovery phrase, and the other way round.

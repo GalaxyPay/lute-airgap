@@ -49,7 +49,7 @@ one asking for your passphrase.
 It must be formatted as FAT32 or exFAT, which is how sticks are sold.
 Unplug it, plug it in again, wait a few seconds and choose **Look again**.
 
-**"No requests found".**
+**"No requests to sign".**
 The request file must be on the transfer stick, in the `lute-airgap`
 folder, with a name like `lute-k3m9x2pq7h.json`. In Lute, choose **Save
 request** again and choose that folder.
@@ -117,6 +117,11 @@ their recovery phrases.
 
 ## Setting up a phone
 
+**"This phone keeps keys in software only".**
+Lute Airgap ties your keys to the phone's secure hardware, and this phone
+has none that Android will use. Choose another phone: any recent one has
+it.
+
 **`dpm set-device-owner` says there are already accounts on the device.**
 Android lets an app own the phone only while no account of any kind has
 been added. Remove every account in **Settings** > **Passwords & accounts**
@@ -162,7 +167,9 @@ itself.
 
 **The keys stay locked because of an accessibility service.**
 An accessibility service can read the screen and tap for you, so Lute
-Airgap does not open your keys while one is on. The Device page names it.
+Airgap does not open your keys while one that you installed is on. The
+Unlock screen names it after you type your passphrase. One that came with
+the phone, such as a screen reader, only brings a warning.
 Turn it off in **Settings** > **Accessibility**, or uninstall the app it
 belongs to.
 

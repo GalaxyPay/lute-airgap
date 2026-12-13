@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,13 +79,24 @@ const MaxSystemBytes = 30 << 20
 // drive, relative to the boot partition.
 const systemPath = "EFI/BOOT/BOOTX64.EFI"
 
+// systemTemp is the name the new system is written under before it takes
+// the old one's place.
+func systemTemp(root string) string {
+	return strings.TrimSuffix(filepath.Join(root, filepath.FromSlash(systemPath)), ".EFI") + ".NEW"
+}
+
 // writeSystem puts image in place under root, which holds the boot
 // partition's files. The new file is written beside the old one, flushed
 // and read back, and only then renamed over it, so a failure or a power
-// cut at any earlier point leaves the old system in place.
+// cut at any point before the rename leaves the old system in place. The
+// rename itself is not atomic on FAT: a power cut during it can leave the
+// partition with neither name pointing at a whole file, and the stick then
+// has to be written again (technical/security-model.md, "Updates"). The
+// read-back comes from the kernel's cache, so it catches a write the
+// kernel refused, not a flash cell that went bad.
 func writeSystem(root string, image []byte) error {
 	final := filepath.Join(root, filepath.FromSlash(systemPath))
-	tmp := strings.TrimSuffix(final, ".EFI") + ".NEW"
+	tmp := systemTemp(root)
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return err
 	}
@@ -150,6 +162,14 @@ func exists(path string) bool {
 const (
 	dataMount    = "/data"
 	transferRoot = "/run/transfer"
+)
+
+// Where the kernel shows its devices and mounts. Tests point these at a
+// folder laid out the same way, with files standing in for the devices.
+var (
+	sysRoot    = "/sys"
+	devRoot    = "/dev"
+	procMounts = "/proc/mounts"
 )
 
 // Appliance is the booted stick. Its kernel has no networking code and no
@@ -218,7 +238,7 @@ func (*Appliance) Airgap() AirgapReport {
 }
 
 func mountedAt(point string) (device string, ok bool) {
-	for _, line := range strings.Split(read("/proc/mounts"), "\n") {
+	for _, line := range strings.Split(read(procMounts), "\n") {
 		f := strings.Fields(line)
 		if len(f) >= 2 && f[1] == point {
 			return f[0], true
@@ -227,7 +247,9 @@ func mountedAt(point string) (device string, ok bool) {
 	return "", false
 }
 
-// keysLock serializes DataDir between sessions; /run is a tmpfs.
+// keysLock serializes DataDir between sessions; /run is a tmpfs. It is held
+// while the partition is found and mounted, not while the keystore is
+// written: only the test image runs a second session.
 const keysLock = "/run/lute-airgap-keys.lock"
 
 // errNoKeys is DataDir's error when no key partition is found or mounted.
@@ -235,9 +257,10 @@ var errNoKeys = errors.New("The key storage partition of this stick could not be
 
 // DataDir finds this stick's key partition and mounts it at /data, unless
 // it is mounted already (the signer was restarted). Only an ext4 file
-// system labeled LUTEKEYS counts, found by reading superblocks: nothing on
-// another stick is mounted to find it, and when two disks offer one,
-// neither is mounted.
+// system labeled LUTEKEYS counts, found by reading superblocks, and only
+// on a disk that also has this system's boot partition: nothing on another
+// stick is mounted to find it, a partition that merely has the label is
+// never mounted, and when two disks offer one, neither is.
 func (a *Appliance) DataDir() (string, error) {
 	// The test image runs a second session on the serial port: one at a
 	// time decides and mounts.
@@ -246,15 +269,17 @@ func (a *Appliance) DataDir() (string, error) {
 		_ = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
 	}
 	if _, ok := mountedAt(dataMount); !ok {
-		found := waitForKeys(keysPartitions, time.Now, time.Sleep)
-		if err := oneKeysPartition(found); err != nil {
+		found := waitForKeys(scanKeys, time.Now, time.Sleep)
+		if err := oneKeysPartition(found.keys); err != nil {
 			return "", err
 		}
-		if len(found) == 0 {
+		if !found.own {
 			return "", errNoKeys
 		}
-		flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC | unix.MS_NOATIME)
-		if err := unix.Mount("/dev/"+found[0], dataMount, "ext4", flags, ""); err != nil {
+		// No links are followed on it either: the signer makes none, so
+		// one found there was planted, to lead a write somewhere else.
+		flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC | unix.MS_NOATIME | unix.MS_NOSYMFOLLOW)
+		if err := unix.Mount(devRoot+"/"+found.keys[0], dataMount, "ext4", flags, ""); err != nil {
 			return "", errNoKeys
 		}
 		_ = os.Chmod(dataMount, 0o700)
@@ -266,17 +291,17 @@ func (a *Appliance) DataDir() (string, error) {
 }
 
 // CheckKeys confirms that /data is mounted from the only key partition
-// attached.
+// attached, and that it is this stick's own.
 func (*Appliance) CheckKeys() error {
 	dev, ok := mountedAt(dataMount)
 	if !ok {
 		return errNoKeys
 	}
-	found := keysPartitions()
-	if err := oneKeysPartition(found); err != nil {
+	found := scanKeys()
+	if err := oneKeysPartition(found.keys); err != nil {
 		return err
 	}
-	if len(found) != 1 || "/dev/"+found[0] != dev {
+	if !found.own || devRoot+"/"+found.keys[0] != dev {
 		return errNoKeys
 	}
 	return nil
@@ -284,32 +309,50 @@ func (*Appliance) CheckKeys() error {
 
 // Waiting for the key partition: a USB stick can take a few seconds to
 // appear after the kernel starts, and a second one may appear after the
-// first. The search ends when what is found has stayed the same for
-// keysSettle, or at once when two are found, and gives up after keysWait.
+// first. The search ends when the whole list of drives and partitions has
+// stayed the same for keysSettle with this stick's key partition in it, or
+// at once when two key partitions are found, and gives up after keysWait.
+// Waiting on every drive, not only on those with a key partition, gives a
+// stick that is still being read time to show what it holds.
 const (
 	keysSettle = 2 * time.Second
 	keysWait   = 20 * time.Second
 	keysPoll   = 250 * time.Millisecond
 )
 
+// keysScan is one look at the drives attached.
+type keysScan struct {
+	// devices names every drive and partition present.
+	devices string
+	// keys are the partitions with an ext4 file system labeled keysLabel.
+	keys []string
+	// own is true when there is exactly one, on a disk that also has the
+	// boot partition: this stick's.
+	own bool
+}
+
+func (k keysScan) same(o keysScan) bool {
+	return k.devices == o.devices && strings.Join(k.keys, " ") == strings.Join(o.keys, " ") && k.own == o.own
+}
+
 // waitForKeys polls scan until its answer settles. now and sleep are the
 // clock, which tests replace.
-func waitForKeys(scan func() []string, now func() time.Time, sleep func(time.Duration)) []string {
+func waitForKeys(scan func() keysScan, now func() time.Time, sleep func(time.Duration)) keysScan {
 	start := now()
 	last := scan()
 	since := start
 	for {
 		t := now()
 		switch {
-		case len(last) > 1:
+		case len(last.keys) > 1:
 			return last
-		case len(last) == 1 && t.Sub(since) >= keysSettle:
+		case last.own && t.Sub(since) >= keysSettle:
 			return last
 		case t.Sub(start) >= keysWait:
 			return last
 		}
 		sleep(keysPoll)
-		if next := scan(); strings.Join(next, " ") != strings.Join(last, " ") {
+		if next := scan(); !next.same(last) {
 			last, since = next, now()
 		}
 	}
@@ -319,16 +362,19 @@ func waitForKeys(scan func() []string, now func() time.Time, sleep func(time.Dur
 // DataDir finds it and mounts it at /data.
 const keysLabel = "LUTEKEYS"
 
-// keysPartitions lists the block devices holding an ext4 file system
-// labeled keysLabel. Only the superblock is read, from the raw device:
-// nothing is mounted or parsed beyond it.
-func keysPartitions() []string {
-	var out []string
-	for _, name := range list("/sys/class/block") {
+// scanKeys looks at the drives attached: every block device, which of them
+// hold an ext4 file system labeled keysLabel, and whether the only such one
+// shares its disk with the boot partition. Only the superblock and the
+// boot sector are read, from the raw devices: nothing is mounted or parsed
+// beyond them.
+func scanKeys() keysScan {
+	var all, keys []string
+	for _, name := range list(sysRoot + "/class/block") {
 		if notMedia.MatchString(name) {
 			continue
 		}
-		f, err := os.Open("/dev/" + name)
+		all = append(all, name)
+		f, err := os.Open(devRoot + "/" + name)
 		if err != nil {
 			continue
 		}
@@ -336,10 +382,32 @@ func keysPartitions() []string {
 		_, err = f.ReadAt(sb, 1024)
 		f.Close()
 		if err == nil && ext4Label(sb) == keysLabel {
-			out = append(out, name)
+			keys = append(keys, name)
 		}
 	}
-	return out
+	sort.Strings(all)
+	sort.Strings(keys)
+	scan := keysScan{devices: strings.Join(all, " "), keys: keys}
+	if len(keys) == 1 {
+		// Every stick written from the image has both partitions. A label
+		// alone, on some other drive, is not this stick's key partition,
+		// and such a file system is never handed to the kernel to mount.
+		if disk := diskOf(keys[0]); disk != "" {
+			_, err := bootPartitionOn(disk)
+			scan.own = err == nil
+		}
+	}
+	return scan
+}
+
+// diskOf is the disk a partition is on, or "".
+func diskOf(part string) string {
+	for _, d := range list(sysRoot + "/block") {
+		if d != part && exists(filepath.Join(sysRoot, "block", d, part)) {
+			return d
+		}
+	}
+	return ""
 }
 
 // ext4Label is the volume label in an ext2, ext3 or ext4 superblock, or ""
@@ -370,13 +438,7 @@ func bootDisk() string {
 	if !ok {
 		return ""
 	}
-	part := strings.TrimPrefix(dev, "/dev/")
-	for _, d := range list("/sys/block") {
-		if exists(filepath.Join("/sys/block", d, part)) {
-			return d
-		}
-	}
-	return ""
+	return diskOf(strings.TrimPrefix(dev, devRoot+"/"))
 }
 
 var notMedia = regexp.MustCompile(`^(loop|ram|zram|sr|dm-|md)`)
@@ -681,11 +743,16 @@ func bootPartition() (string, error) {
 	if disk == "" {
 		return "", errors.New("This stick's own drive could not be found")
 	}
-	for _, p := range list("/sys/block/" + disk) {
+	return bootPartitionOn(disk)
+}
+
+// bootPartitionOn finds the boot partition among disk's partitions.
+func bootPartitionOn(disk string) (string, error) {
+	for _, p := range list(sysRoot + "/block/" + disk) {
 		if !strings.HasPrefix(p, disk) {
 			continue
 		}
-		f, err := os.Open("/dev/" + p)
+		f, err := os.Open(devRoot + "/" + p)
 		if err != nil {
 			continue
 		}
@@ -695,7 +762,7 @@ func bootPartition() (string, error) {
 		// The FAT32 boot sector keeps the volume label at offset 71 and
 		// the file system type at 82.
 		if err == nil && string(sector[71:82]) == "LUTE-BOOT  " && string(sector[82:90]) == "FAT32   " {
-			return "/dev/" + p, nil
+			return devRoot + "/" + p, nil
 		}
 	}
 	return "", errors.New("This stick's boot partition could not be found")
@@ -722,6 +789,8 @@ func (a *Appliance) InstallSystem(image []byte) error {
 		unix.Sync()
 		_ = unix.Unmount(bootMount, 0)
 	}()
+	// What an update that was cut short left behind is not room taken.
+	_ = os.Remove(systemTemp(bootMount))
 	var st unix.Statfs_t
 	if unix.Statfs(bootMount, &st) == nil && uint64(st.Bavail)*uint64(st.Bsize) < uint64(len(image))+(1<<20) {
 		return errors.New("There is not enough room on the boot partition for the update")

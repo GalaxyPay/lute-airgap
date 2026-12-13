@@ -31,9 +31,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/text/unicode/norm"
@@ -155,10 +159,83 @@ func keyAAD(t keys.Type, addr string) []byte {
 // ErrNameTaken is returned for an account name another account has.
 var ErrNameTaken = errors.New("Another account has that name. Choose a different one.")
 
+// The other things wrong with a name, as CheckName reports them.
+var (
+	ErrNameEmpty = errors.New("Give the account a name")
+	ErrNameLong  = fmt.Errorf("That name is too long. Use at most %d characters.", MaxName)
+	ErrNameChars = errors.New("That name has a character that cannot be shown. Use letters, digits and punctuation.")
+)
+
+const (
+	// MaxName is the longest account name, in characters.
+	MaxName = 40
+	// MaxNameBytes is the longest account name in UTF-8 bytes, which is the
+	// accounts file's limit (technical/file-format.md): a name the device
+	// took must be one the wallet reads.
+	MaxNameBytes = 64
+)
+
+// CheckName says what is wrong with an account name, or returns nil. A name
+// is what a review shows for one of the device's own accounts, so it must
+// be something a person can see and tell from the others: not empty, short
+// enough to be shown whole, and free of characters that draw nothing. Add
+// and Rename apply it, after trimming the space around the name, so every
+// front end has the same rule. It is also the rule the wallet's package
+// applies to the names in an accounts file.
+func CheckName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ErrNameEmpty
+	}
+	if utf8.RuneCountInString(name) > MaxName || len(name) > MaxNameBytes {
+		return ErrNameLong
+	}
+	seen := false
+	for _, r := range name {
+		if r == utf8.RuneError || unseen(r) {
+			return ErrNameChars
+		}
+		seen = seen || unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S)
+	}
+	// Marks alone, with nothing to sit on, show as nothing much.
+	if !seen {
+		return ErrNameChars
+	}
+	return nil
+}
+
+// unseen is true for characters that draw nothing, or a blank that is not
+// the plain space: controls, format characters (zero-width and
+// bidirectional ones among them), line and paragraph separators, the other
+// spaces (no-break, ideographic and the rest of category Zs), variation
+// selectors and the blank fillers. The wallet's package refuses an accounts
+// file with any of them in a name (js/src/format.ts), so the two must
+// agree.
+func unseen(r rune) bool {
+	switch {
+	case unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector):
+		return true
+	case r != ' ' && unicode.Is(unicode.Zs, r):
+		return true
+	case r == 0x115f || r == 0x1160 || r == 0x3164 || r == 0xffa0 || r == 0x2800:
+		return true
+	}
+	return false
+}
+
 // sameName compares names as a person reading them would: ignoring case,
-// surrounding space and the form of each character.
+// the form of each character, characters that draw nothing, and how much
+// space is around and between the words.
 func sameName(a, b string) bool {
-	clean := func(s string) string { return norm.NFKC.String(strings.TrimSpace(s)) }
+	clean := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			if unseen(r) {
+				return -1
+			}
+			return r
+		}, norm.NFKC.String(s))
+		return strings.Join(strings.Fields(s), " ")
+	}
 	return strings.EqualFold(clean(a), clean(b))
 }
 
@@ -223,19 +300,27 @@ func (kdf KDF) Check() error {
 	if kdf.HW != "" && kdf.HW != HWAndroid {
 		return fmt.Errorf("unsupported hardware binding %q", kdf.HW)
 	}
-	// Upper bounds too: a damaged digit could otherwise ask for terabytes,
-	// which ends the process rather than returning an error, or run for
-	// days. They are far above any cost this software chooses.
+	// Upper bounds too: a damaged digit, or someone who wrote the file,
+	// could otherwise ask for more memory than the machine has, which ends
+	// the process rather than returning an error, or for a run of hours.
+	// They are the most this software ever writes, with a little room.
 	salt, err := b64.DecodeString(kdf.Salt)
 	if err != nil || len(salt) < 8 || len(salt) > 64 ||
-		kdf.M < 8 || kdf.M > maxKDFMemory || kdf.T < 1 || kdf.T > 64 || kdf.P < 1 || kdf.P > 64 {
+		kdf.M < 8 || kdf.M > maxKDFMemory || kdf.T < 1 || kdf.T > maxKDFPasses || kdf.P < 1 || kdf.P > maxKDFLanes {
 		return errors.New("keystore file is damaged")
 	}
 	return nil
 }
 
-// maxKDFMemory is 4 GiB, in KiB.
-const maxKDFMemory = 4 * 1024 * 1024
+const (
+	// maxKDFMemory is 2 GiB, in KiB: the most the phone may be set to use.
+	// The stick writes DefaultKDF.
+	maxKDFMemory = 2 * 1024 * 1024
+	// maxKDFPasses and maxKDFLanes are above DefaultKDF's 3 and 4, which
+	// both devices write.
+	maxKDFPasses = 8
+	maxKDFLanes  = 8
+)
 
 // Argon2id derives the key in this process, for a keystore with no
 // hardware step.
@@ -275,27 +360,55 @@ func checkedKEK(derive Derive, passphrase string, kdf KDF) ([]byte, error) {
 // PassphraseProblem returns what is wrong with a new passphrase, or "".
 // A stolen stick can be guessed at offline without limit, so the rule
 // refuses what a guesser tries first: anything short, a pattern, and the
-// long passphrases on published password lists (weak.go).
+// shapes of the long passphrases on published password lists (weak.go).
+//
+// The passphrase is judged as Stretch will hash it, after NFKC, and its
+// length is counted without spaces and without characters that draw
+// nothing: eight characters padded with spaces, or with marks that
+// normalization folds away, are still eight characters to a guesser.
 func PassphraseProblem(passphrase string) string {
-	runes := []rune(passphrase)
-	if len(runes) < MinPassphrase {
-		return fmt.Sprintf("Use at least %d characters: several random words are best", MinPassphrase)
+	counted := countedRunes(passphrase)
+	if len(counted) < MinPassphrase {
+		return fmt.Sprintf("Use at least %d characters, not counting spaces: several random words are best", MinPassphrase)
 	}
-	if strings.Trim(passphrase, string(runes[0])) == "" {
+	if strings.Trim(string(counted), string(counted[0])) == "" {
 		return "That is one character repeated. Use several random words"
 	}
-	if why := weakPassphrase(passphrase); why != "" {
+	if why := weakPassphrase(string(counted)); why != "" {
 		return why + ". Use several random words"
 	}
 	return ""
 }
 
+// countedRunes are the characters of a passphrase that count toward its
+// length: what is left of its NFKC form without spaces, controls, format
+// characters and combining marks.
+func countedRunes(passphrase string) []rune {
+	var out []rune
+	for _, r := range norm.NFKC.String(passphrase) {
+		if unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Mn, unicode.Me, unicode.Zs, unicode.Zl, unicode.Zp) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // writeAtomic writes a temp file, flushes it, and renames it into place, so
 // a power cut leaves either the old file or the new one.
+//
+// The temp file is made new each time and never opened through a link.
+// Someone who had the stick could leave a symbolic link under its name,
+// pointing off the key partition; opening that would write the keystore
+// wherever it led. The rename replaces whatever has the keystore's name
+// without following it.
 func writeAtomic(dir, name string, content []byte) error {
 	path := filepath.Join(dir, name)
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -342,11 +455,39 @@ type Keystore struct {
 // key partition and not on another stick that appeared since.
 func (ks *Keystore) SetWriteGuard(guard func() error) { ks.guard = guard }
 
-// Exists reports whether dir holds a keystore.
+// Exists reports whether dir holds a keystore: anything with its name, an
+// ordinary file or not, so that something planted there is reported when
+// it is opened, not taken for an empty device and set up afresh.
 func Exists(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, File))
+	_, err := os.Lstat(filepath.Join(dir, File))
 	return err == nil
 }
+
+// readFile reads the keystore file, which must be an ordinary file: a link
+// in its place would have the signer read, and later replace, a file
+// somewhere else.
+func readFile(dir string) ([]byte, error) {
+	f, err := os.OpenFile(filepath.Join(dir, File), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, errors.New("it is not an ordinary file")
+		}
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("it is not an ordinary file")
+	}
+	// A keystore is a few kilobytes for each account.
+	raw, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err == nil && len(raw) > maxFile {
+		err = errors.New("it is too big")
+	}
+	return raw, err
+}
+
+// maxFile bounds what Open reads.
+const maxFile = 16 << 20
 
 // Create makes an empty keystore protected by passphrase.
 func Create(dir, passphrase string, kdf KDF) (*Keystore, error) {
@@ -432,7 +573,7 @@ func Open(dir, passphrase string) (*Keystore, error) {
 // OpenWith is Open, deriving keys with derive. An error from derive is
 // returned as it is.
 func OpenWith(dir, passphrase string, derive Derive) (*Keystore, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, File))
+	raw, err := readFile(dir)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot read the keystore: %v", err)
 	}
@@ -485,6 +626,9 @@ func (ks *Keystore) save() error { return ks.saveAs(ks.mk, ks.data) }
 
 // saveAs writes d, sealing its accounts under mk with a fresh nonce.
 func (ks *Keystore) saveAs(mk []byte, d data) error {
+	if len(mk) != 32 || d.Keys == nil {
+		return errors.New("The keys are locked")
+	}
 	if ks.guard != nil {
 		if err := ks.guard(); err != nil {
 			return err
@@ -540,6 +684,10 @@ func (ks *Keystore) Get(addr string) (Meta, bool) {
 // other types. The address is derived here, so a record can never be
 // mislabeled.
 func (ks *Keystore) Add(t keys.Type, seed []byte, p keys.Path, name string) (Meta, error) {
+	name = strings.TrimSpace(name)
+	if err := CheckName(name); err != nil {
+		return Meta{}, err
+	}
 	addr, pk, err := keys.PublicInfo(t, seed, p)
 	if err != nil {
 		return Meta{}, err
@@ -657,6 +805,10 @@ func (ks *Keystore) samePhrase(addr string) ([]Meta, error) {
 
 // Rename changes an account's display name.
 func (ks *Keystore) Rename(addr, name string) error {
+	name = strings.TrimSpace(name)
+	if err := CheckName(name); err != nil {
+		return err
+	}
 	for i := range ks.data.Keys {
 		if ks.data.Keys[i].Addr == addr {
 			if ks.NameInUse(name, addr) {
@@ -781,8 +933,15 @@ func (ks *Keystore) Rewrap(w *NewWrap) error {
 	return nil
 }
 
-// Lock zeroes the master key. The keystore is unusable afterwards.
-func (ks *Keystore) Lock() { zero(ks.mk) }
+// Lock zeroes the master key and lets go of it and of the accounts. The
+// keystore is unusable afterwards: with no key, nothing can be opened and
+// nothing written (a zeroed key left in place would still seal, and a save
+// would write a vault no passphrase opens).
+func (ks *Keystore) Lock() {
+	zero(ks.mk)
+	ks.mk = nil
+	ks.data.Keys = nil
+}
 
 func zero(b []byte) {
 	for i := range b {

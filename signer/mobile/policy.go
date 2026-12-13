@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,9 +23,10 @@ type FactsJSON struct {
 	WifiOn           bool `json:"wifiOn"`
 	BluetoothOn      bool `json:"bluetoothOn"`
 	NFCOn            bool `json:"nfcOn"`
-	// AccessibilityServices are the enabled services not part of Android
-	// itself. Any of them could read the screen and tap Sign.
-	AccessibilityServices []string `json:"accessibilityServices"`
+	// AccessibilityServices are all the enabled accessibility services.
+	// Any of them could read the screen and tap Sign; the app says which
+	// came with the phone, and evaluate decides what each means.
+	AccessibilityServices []ServiceJSON `json:"accessibilityServices"`
 	// DebuggingEnabled is USB or wireless debugging. It keeps keys locked,
 	// except in the dev build.
 	DebuggingEnabled bool `json:"debuggingEnabled"`
@@ -34,6 +36,14 @@ type FactsJSON struct {
 	LockTask bool `json:"lockTask"`
 	// Restrictions are the user restrictions in force, by Android's name.
 	Restrictions []string `json:"restrictions"`
+}
+
+// ServiceJSON is one enabled accessibility service.
+type ServiceJSON struct {
+	Name string `json:"name"`
+	// System is true for a service in the phone's system image, such as
+	// TalkBack, which the owner cannot remove.
+	System bool `json:"system"`
 }
 
 // FindingJSON is one line of the device status screen.
@@ -109,12 +119,23 @@ func evaluate(f FactsJSON) PolicyJSON {
 	} else {
 		add("block", "Airplane mode is off. Turn it on to use your keys.")
 	}
-	if n := len(f.AccessibilityServices); n > 0 {
-		names := make([]string, n)
-		for i, s := range f.AccessibilityServices {
-			names[i] = review.Printable(s, 80)
+	// A service the owner installed blocks. One that came with the phone
+	// only warns: it is as trusted as the rest of the system image, and a
+	// locked-down phone allows no other kind.
+	var added, builtIn []string
+	for _, s := range f.AccessibilityServices {
+		name := review.Printable(s.Name, 80)
+		if s.System {
+			builtIn = append(builtIn, name)
+		} else {
+			added = append(added, name)
 		}
-		add("block", fmt.Sprintf("Accessibility services can read the screen and tap for you, so keys stay locked while any is on. Turn off: %s.", strings.Join(names, ", ")))
+	}
+	if len(added) > 0 {
+		add("block", fmt.Sprintf("Accessibility services can read the screen and tap for you, so keys stay locked while one you installed is on. Turn off: %s.", strings.Join(added, ", ")))
+	}
+	if len(builtIn) > 0 {
+		add("warn", fmt.Sprintf("An accessibility service that came with this phone is on, and can read the screen and tap for you. Turn it off unless you need it: %s.", strings.Join(builtIn, ", ")))
 	}
 	if f.WifiOn {
 		add("warn", "Wi-Fi is on. Turn it off.")
@@ -202,9 +223,10 @@ func (e *AirgapError) Error() string { return strings.Join(e.Reasons, " ") }
 
 // blockingFacts are the facts whose absence would read as "all clear": a
 // missing one is a fact that could not be read, not a false one.
-var blockingFacts = []string{"socketOpened", "networkConnected", "airplaneMode", "accessibilityServices"}
+var blockingFacts = []string{"socketOpened", "networkConnected", "airplaneMode", "accessibilityServices", "debuggingEnabled"}
 
-// parseFacts decodes facts, refusing any that leave out a blocking fact.
+// parseFacts decodes facts, refusing any that leave out a blocking fact or
+// give null for any fact: JSON's null would read as false or as none.
 func parseFacts(facts string) (FactsJSON, error) {
 	var f FactsJSON
 	var present map[string]json.RawMessage
@@ -217,6 +239,11 @@ func parseFacts(facts string) (FactsJSON, error) {
 	for _, k := range blockingFacts {
 		if _, ok := present[k]; !ok {
 			return f, errors.New("missing fact " + k)
+		}
+	}
+	for k, v := range present {
+		if string(bytes.TrimSpace(v)) == "null" {
+			return f, errors.New("null fact " + k)
 		}
 	}
 	return f, nil
