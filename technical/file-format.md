@@ -204,9 +204,9 @@ Lute makes (`src/classes/LuteData.ts`), and some of its own, in this order:
 6. `hdPath`, when present, is the xhd account's own path; it is refused for
    other keys.
 7. The 64 bytes to sign, `sha256(data) || sha256(authenticatorData)`, do
-   not begin with `Program`, `MsigProgram` or `ProgData`, the prefixes
-   under which Algorand verifies an Ed25519 signature for a logic
-   signature or a program. A site that could grind its message to one of
+   not begin with `Program`, `PQProgram`, `MsigProgram` or `ProgData`, the
+   prefixes under which Algorand verifies an account's signature for a
+   logic signature or a program. A site that could grind its message to one of
    them would get a sign-in signature that authorizes spending; see
    [security-model.md, Signing in](security-model.md#signing-in). Lute
    refuses the same prefixes for every sign-in.

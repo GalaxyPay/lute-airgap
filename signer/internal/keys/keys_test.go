@@ -309,14 +309,14 @@ func TestCheckDataPrefixes(t *testing.T) {
 		copy(m[:], prefix)
 		return m
 	}
-	for _, p := range []string{"Program", "MsigProgram", "ProgData", "Program\x0a\x80\x35"} {
+	for _, p := range []string{"Program", "PQProgram", "MsigProgram", "ProgData", "Program\x0a\x80\x35"} {
 		if err := CheckData(msg(p)); err != ErrDataPrefix {
 			t.Errorf("%q: got %v, want ErrDataPrefix", p, err)
 		}
 	}
 	// "TX" cannot be a transaction in 64 bytes, and "MX" is not checked on
 	// chain: neither is refused. Nor is a near miss.
-	for _, p := range []string{"", "TX", "MX", "Progra", "program", "PQProgram"} {
+	for _, p := range []string{"", "TX", "MX", "Progra", "program", "PQProgra"} {
 		if err := CheckData(msg(p)); err != nil {
 			t.Errorf("%q: refused: %v", p, err)
 		}
