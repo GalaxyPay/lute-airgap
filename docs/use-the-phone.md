@@ -111,11 +111,19 @@ below say the same in words.
 A request is only valid for a limited time, about 45 minutes; Lute shows
 how long. If it runs out, cancel and start again. Nothing is lost.
 
-If Lute was closed or reloaded before you loaded the signed code, open
-the menu beside your Airgap account in Lute's account list and choose
-**Finish a signed request**. This works for transactions you started in
-Lute and signed entirely on the device. One that a site asked for is gone
-when Lute closes: start it again from the site.
+If Lute was closed or reloaded before you scanned the signed code, open
+your Airgap account in Lute and choose its **Pending** tab, which shows
+how many requests are waiting. Click **Scan the code** and hold the
+phone up to the camera. Lute shows the transactions it matched; check
+them, then click **Send**. A request Lute already holds signed, as when
+sending failed, is marked **Signed, not yet sent**: click it to check and
+send it. To drop a request you will not send, click the trash can beside
+it, then **Discard**.
+
+This works for transactions you started in Lute and signed entirely on
+the device. Lute keeps them only in that browser, until they are sent,
+discarded or run out of time. One that a site asked for is gone when
+Lute closes: start it again from the site.
 
 If a code will not read, tap **Slower** under it (on the phone or in
 Lute), and check that the screen is bright and not reflecting a light.

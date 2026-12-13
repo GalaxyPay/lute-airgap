@@ -126,11 +126,18 @@ A request is only valid for a limited time, about 45 minutes; Lute shows
 how long. If it runs out, cancel and start again. Nothing is lost.
 
 If Lute was closed or reloaded before you loaded the signed file, open
-the menu beside your Airgap account in Lute's account list and choose
-**Finish a signed request**. Lute shows the request it matched and asks
-before sending it. This works for transactions you started in
-Lute and signed entirely on the device. One that a site asked for is gone
-when Lute closes: start it again from the site.
+your Airgap account in Lute and choose its **Pending** tab, which shows
+how many requests are waiting. Click **Load signed file** and pick the
+file ending in `.signed.json` from the transfer stick. Lute shows the
+transactions it matched; check them, then click **Send**. A request Lute
+already holds signed, as when sending failed, is marked **Signed, not yet
+sent**: click it to check and send it. To drop a request you will not
+send, click the trash can beside it, then **Discard**.
+
+This works for transactions you started in Lute and signed entirely on
+the device. Lute keeps them only in that browser, until they are sent,
+discarded or run out of time. One that a site asked for is gone when
+Lute closes: start it again from the site.
 
 ### Signing in to a site
 
