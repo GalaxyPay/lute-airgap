@@ -25,9 +25,15 @@ class AppTest {
     private val job = SupervisorJob()
     private val app = App(backend, { JSONObject().put("airplaneMode", backend.airgapOk).toString() }, CoroutineScope(job + Dispatchers.Unconfined), settings)
 
-    /** Waits for every call App.run started, result handling included. */
+    /**
+     * Waits for every call App.run started, result handling included, and
+     * for what those start in turn: an unlock's result handling launches
+     * an airgap check (App.opened), which a single pass could miss.
+     */
     private fun settle() = runBlocking {
-        withTimeout(5_000) { job.children.forEach { it.join() } }
+        withTimeout(5_000) {
+            while (job.children.any { it.isActive }) job.children.toList().forEach { it.join() }
+        }
     }
 
     private fun unlocked() {
