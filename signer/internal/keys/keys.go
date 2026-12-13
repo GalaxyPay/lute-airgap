@@ -301,23 +301,33 @@ func (k *Key) Sign(tx types.Transaction) ([]byte, error) {
 	return nil, fmt.Errorf("unknown key type %q", k.Type)
 }
 
-// refusedDataPrefixes are the domains Algorand verifies an Ed25519
-// signature under that 64 bytes of hash output could fall into:
+// refusedDataPrefixes are the domains in which Algorand verifies a
+// signature by an account's key, and which 64 bytes of hash output could
+// fall into:
 //
-//   - "Program" || program: a delegated logic signature, which carries no
-//     address. Grinding the two hashes so the 64 bytes read "Program" and a
-//     tiny program that always approves (about 2^77 SHA-256, done once)
-//     would turn one sign-in by any account into permission to spend all
-//     of that account's funds.
-//   - "MsigProgram" || address || program and "ProgData" || hash || data:
-//     each fixes 40 bytes or more, far out of reach, but refused all the
-//     same: no honest sign-in ever starts with them.
+//   - "Program" || program: a logic signature delegated by an Ed25519
+//     account, which carries no address. Grinding the two hashes so the 64
+//     bytes read "Program" and a tiny program that always approves (at most
+//     about 2^72 SHA-256 with a simple layout, and no less than the 2^56
+//     the tag alone costs; done once) would turn one sign-in by any account
+//     into permission to spend all of that account's funds.
+//   - "PQProgram" || address || program (a logic signature delegated by a
+//     Falcon account), "MsigProgram" || address || program (by a multisig
+//     account) and "ProgData" || hash || data (data an Ed25519 key signs
+//     for a program's ed25519verify): each fixes 40 bytes or more,
+//     including an address or hash the site cannot choose, so they are out
+//     of reach, but refused all the same: no honest sign-in starts with
+//     them.
+//
+// What no prefix can stop: ed25519verify_bare and falcon_verify check a
+// signature over raw bytes, with no domain of their own, so an application
+// that verifies signatures that way could be handed a sign-in signature.
 //
 // Not refused: "TX", since a transaction that the network accepts does not
 // fit in the 62 bytes left; and "MX", which signs arbitrary bytes for
 // applications and is never checked on chain. Each is two bytes, so
 // refusing it would fail about one honest sign-in in 65,000 for no gain.
-var refusedDataPrefixes = []string{"Program", "MsigProgram", "ProgData"}
+var refusedDataPrefixes = []string{"Program", "PQProgram", "MsigProgram", "ProgData"}
 
 // ErrDataPrefix is returned for a sign-in whose bytes to sign start with a
 // prefix Algorand verifies signatures under.

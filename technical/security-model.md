@@ -243,20 +243,26 @@ a site treat the person as the account's owner.
   msgpack transaction, which with a sender and a genesis hash alone is over
   64 bytes. `Key.SignData` in [keys.go](../signer/internal/keys/keys.go)
   takes only those 64 bytes.
-- Those 64 bytes are refused if they begin with `Program`, `MsigProgram`
-  or `ProgData` (`CheckData` in [keys.go](../signer/internal/keys/keys.go),
+- Those 64 bytes are refused if they begin with `Program`, `PQProgram`,
+  `MsigProgram` or `ProgData` (`CheckData` in [keys.go](../signer/internal/keys/keys.go),
   run when the request is checked and again in `SignData`, for every key
   type). The two hashes are the site's to choose, through the message's
-  nonce, so with about 2^77 SHA-256 operations, done once, someone could
+  nonce, so with at most about 2^72 SHA-256 operations (the 7-byte tag
+  alone sets a floor of 2^56), done once, someone could
   find a message whose 64 bytes read `Program` followed by a tiny program
   that always approves. Algorand verifies a delegated logic signature as an
   Ed25519 signature over `Program` and the program, with no address in it:
   one sign-in by any account would then let its holder spend everything in
-  that account. `MsigProgram` (the same for a multisig account) and
-  `ProgData` (data signed for a program to check) are refused as a cheap
-  backstop. `TX` is not, since no transaction is that short, and neither is
-  `MX`, the prefix of the older message signing, which nothing on chain
-  verifies. A refused sign-in simply fails, and the site can ask again: a
+  that account. `PQProgram` and `MsigProgram` (the same for a Falcon
+  account and for a multisig account) and `ProgData` (data signed for a
+  program's `ed25519verify`) put the account's address or the program's
+  hash after the tag, so no grinding reaches them, and they are refused as
+  a cheap backstop. `TX` is not refused, since no transaction is that
+  short, and neither is `MX`, the prefix of the older message signing,
+  which nothing on chain verifies. No prefix can protect an application
+  that checks signatures with `ed25519verify_bare` or `falcon_verify`,
+  which verify raw bytes: such an application could be handed a sign-in
+  signature. A refused sign-in simply fails, and the site can ask again: a
   new one differs. Lute applies the same refusal to every sign-in it
   signs, airgapped or not.
 - Every field of the message is shown, the account and the key that signs
