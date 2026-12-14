@@ -233,8 +233,22 @@ func TestFileHidesAndBindsEverything(t *testing.T) {
 	ks.Lock()
 	path := filepath.Join(dir, File)
 	raw, _ := os.ReadFile(path)
+	// Search the file with its base64 taken out: random ciphertext holds
+	// a short name like "xhd" by chance in about one run in fifty. Each
+	// piece taken out must be base64, so nothing readable hides there.
+	var parsed file
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	plain := raw
+	for _, s := range []string{parsed.MK.IV, parsed.MK.CT, parsed.Vault.IV, parsed.Vault.CT} {
+		if _, err := base64.StdEncoding.DecodeString(s); err != nil || s == "" {
+			t.Fatalf("sealed field %q is not base64", s)
+		}
+		plain = bytes.ReplaceAll(plain, []byte(`"`+s+`"`), []byte(`""`))
+	}
 	for _, secret := range []string{m.Addr, x.Addr, "Savings", "Spending", m.FalconPK[:40], "falcon25", "xhd"} {
-		if bytes.Contains(raw, []byte(secret)) {
+		if bytes.Contains(plain, []byte(secret)) {
 			t.Errorf("the file shows %q", secret)
 		}
 	}
